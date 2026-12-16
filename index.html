@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <!-- three.js für die gebaute Seite (vite.config.ts: external); muss vor jedem Modul-Skript stehen -->
+
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>LiftSim – Aufzug-Service-Simulator</title>
+  <meta name="claude:search" content="Ein 3D-Aufzug-Service-Simulator in Ich-Perspektive: Als Techniker sucht man Störungen an einem Seilaufzug, misst im Schaltschrank, bedient die Aufzugsteuerung und sichert die Anlage, bevor man in den Schacht steigt. Läuft am PC mit Maus und Tastatur und am Handy mit Daumen-Joystick und Touch-Tasten. Ähnlich einem Simulator- oder Escape-Room-Spiel mit Prüfprotokoll am Ende." />
+  <script type="importmap">
+    { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+  </script>
+  <script type="module" crossorigin src="./assets/index-CTUQOEa7.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-BXeZaL4d.css">
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="hud" class="hidden">
+    <!-- Handy: links Daumen-Joystick, rechts wischen = umsehen; Tasten rechts unten. Nur bei Touch sichtbar. -->
+    <div id="tpad" class="touch-only"><div id="stick" class="hidden"><div id="knob"></div></div></div>
+    <div id="tbtns" class="touch-only">
+      <button data-t="tool" class="big">Werkzeug</button>
+      <button data-t="use">✋<small>E</small></button>
+      <button data-t="zoom">🔍<small>Zoom</small></button>
+      <button data-t="crouch">⤓<small>Hocke</small></button>
+      <button data-t="jump">⤒<small>Springen</small></button>
+      <button data-t="glasses">👓<small>Brille</small></button>
+      <button data-t="lampe">🔦<small>Lampe</small></button>
+    </div>
+    <div id="cross"></div>
+    <div id="hover"></div>
+    <div id="toast"></div>
+    <div id="auftrag"></div>
+    <div id="pruef" class="hidden"></div>
+    <div id="meter" class="hidden"></div>
+    <div id="card" class="hidden"></div>
+    <div id="flow" class="hidden"></div>
+    <div id="spur3d" class="hidden"></div>
+    <div id="tools"></div>
+    <div id="keys" class="pc-only">WASD laufen · Maus umsehen · E benutzen · Linksklick Werkzeug · Rechte Maustaste genau hinsehen · 1–6 Werkzeug · B Brille · Strg hocken · C liegen · G Taschenlampe · M Ton · Q/I Ader ab/an · F FreeCam · Esc Maus frei · 2× Esc Menü</div>
+    <div id="glasses"></div>
+    <button id="exit" title="Pause und Menü (am PC: 2× Esc)">✕ Menü</button>
+    <button id="vrbtn" class="hidden" title="In der VR-Brille spielen (WebXR, z. B. Quest 3)">🥽 In VR spielen</button>
+    <button id="fehler" class="hidden" title="Störung einbauen (Taste H)">⚠ Fehler</button>
+    <div id="rotate">Handy quer halten</div>
+    <div id="freecam" class="hidden">FREECAM · WASD/Maus · Leertaste hoch · Strg runter · Shift langsam · Werkzeuge gehen · F zurück</div>
+  </div>
+  <div id="panel" class="hidden"></div>
+  <div id="laden" class="hidden"><div class="rad"></div><b>Anlage wird geladen …</b><small>Schacht, Schaltschrank und Adern werden aufgebaut</small></div>
+  <div id="fstfull" class="hidden">
+    <button id="fstclose">✕ Zurück</button>
+    <div id="fstwrap"><canvas id="fstc"></canvas><div id="fstkey"></div></div>
+    <div id="fsthelp">
+      <h2>FST-Kurzanleitung</h2>
+      <h3>Einzeltasten</h3>
+      <p><b>Enter</b> Menü-Eingabe (Hauptmenü)<br><b>Drive</b> Drive-Menü (Umrichter über DCP)<br><b>►</b> Test-Menü<br>
+      <b>◄</b> Außensteuerung EIN/AUS<br><b>▲</b> Oberster Ruf (Innenruf)<br><b>▼</b> Unterster Ruf (Innenruf)</p>
+      <h3>Mit Shift (zuerst Shift, dann die zweite Taste dazu)</h3>
+      <p><b>Shift + Enter</b> Infoanzeige<br><b>Shift + ►</b> Anzeige rechts ändern<br><b>Shift + ◄</b> Anzeige links ändern<br>
+      <b>Shift + ▲</b> eins auf<br><b>Shift + ▼</b> eins ab<br><b>Shift + ◄ + ►</b> Diagnose in Zeile C<br><b>▲ + ▼ + ◄ + ►</b> Steuerungs-Reset</p>
+      <h3>Im Menü</h3>
+      <p><b>▲ ▼</b> auswählen · <b>Enter</b> ausführen · <b>◄</b> zurück</p>
+      <h3>Bedienung</h3>
+      <p>Klick = Taste drücken.<br><b>Strg gedrückt halten</b>: angeklickte Tasten bleiben gedrückt, z. B. erst Shift, dann ▲.
+      Nochmal klicken löst eine Taste. <b>Strg loslassen</b>: alle Tasten los.<br>
+      <b>Am Handy</b>: mit zwei Fingern gleichzeitig drücken, z. B. Shift halten und ▲ antippen.<br><b>Esc</b> / <b>E</b> / <b>✕</b>: zurück</p>
+    </div>
+  </div>
+  <div id="tod"></div>
+  <div id="fade"></div>
+</body>
+</html>
