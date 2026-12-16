@@ -2056,7 +2056,7 @@ net("MOT.UVW", "Motorleitung U/V/W (Umrichter → Motor M1)", "MOT", { ende: "Mo
 quelle("MOT.UVW", "Umrichter N1 (Ausgang)", (s) => s.on() && s.faehrt() && !(s.k140() && s.k141()));
 net("SIG.ENC", "Geberkabel B1.1 (Motor → Umrichter)", "SIG", { ende: "Umrichter N1" });
 quelle("SIG.ENC", "Drehgeber B1.1 am Motor", (s) => s.on());
-const pe = [
+const pe$1 = [
   ["PE.Tuer", "PE Schranktür (Erdungsband)", "Schranktür"],
   ["PE.Platte", "PE Montageplatte", "Montageplatte"],
   ["PE.G1", "PE Netzteil G1", "G1"],
@@ -2071,7 +2071,7 @@ const pe = [
   ["PE.E72", "PE Schachtleuchten", "Schachtleuchten"],
   ["PE.E123", "Potentialausgleich E123 (Schienen, Maschinenrahmen)", "Führungsschienen, Maschinenrahmen, Begrenzer"]
 ];
-for (const [id, name, ende] of pe) {
+for (const [id, name, ende] of pe$1) {
   net(id, name, "PE", { ende });
   verb("PE.ein", id, "PE-Schiene");
 }
@@ -7185,21 +7185,21 @@ function feld(zone2, t2, net2) {
 }
 const rev = (w) => w.slice().reverse().map((p) => p.slice().reverse());
 function weg(a, b, net2) {
-  const pa = punkt$1(a), pb = punkt$1(b), za = a.d.zone, zb = b.d.zone;
+  const pa2 = punkt$1(a), pb = punkt$1(b), za = a.d.zone, zb = b.d.zone;
   if (za === "cab" && zb === "hv") {
     const y = dy(8, net2);
-    return [[pa, [pa[0], y], [pb[0], y], pb]];
+    return [[pa2, [pa2[0], y], [pb[0], y], pb]];
   }
   if (za === "hv") return rev(weg(b, a, net2));
   if (za === "cab" && zb === "cab") {
     const ka = kanal(a), kb = kanal(b), ya = dy(ka, net2), yb = dy(kb, net2);
-    if (ka === kb) return [[pa, [pa[0], ya], [pb[0], yb], pb]];
-    const links = pa[0] - VL + (pb[0] - VL) <= VR$1 - pa[0] + (VR$1 - pb[0]), vx = (links ? VL : VR$1) + lane(net2) * 1.25;
-    return [[pa, [pa[0], ya], [vx, ya], [vx, yb], [pb[0], yb], pb]];
+    if (ka === kb) return [[pa2, [pa2[0], ya], [pb[0], yb], pb]];
+    const links = pa2[0] - VL + (pb[0] - VL) <= VR$1 - pa2[0] + (VR$1 - pb[0]), vx = (links ? VL : VR$1) + lane(net2) * 1.25;
+    return [[pa2, [pa2[0], ya], [vx, ya], [vx, yb], [pb[0], yb], pb]];
   }
   if (za === "cab") {
     const ya = dy(kanal(a), net2), vx = (zb === "usv" ? VR$1 : VL) + lane(net2) * 1.25;
-    const hin = zb === "usv" ? [pa, [pa[0], ya], [vx, ya], [vx, dy(7, net2)]] : [pa, [pa[0], ya], [vx, ya], [vx, CAB.y0]];
+    const hin = zb === "usv" ? [pa2, [pa2[0], ya], [vx, ya], [vx, dy(7, net2)]] : [pa2, [pa2[0], ya], [vx, ya], [vx, CAB.y0]];
     const f2 = feld(zb, pb, net2);
     return [[...hin, ...f2[0]], ...f2.slice(1)];
   }
@@ -7207,13 +7207,13 @@ function weg(a, b, net2) {
   const l = lane(net2) * 1.1;
   if (za === zb) {
     if (za === "kopf") {
-      const y = Math.min(pa[1], pb[1]) - 8 - l;
-      return [[pa, [pa[0], y], [pb[0], y], pb]];
+      const y = Math.min(pa2[1], pb[1]) - 8 - l;
+      return [[pa2, [pa2[0], y], [pb[0], y], pb]];
     }
     const x = za === "car" ? PBX + l : RX$3 + l;
-    return [[pa, [x, pa[1]], [x, pb[1]], pb]];
+    return [[pa2, [x, pa2[1]], [x, pb[1]], pb]];
   }
-  return rev(feld(za, pa, net2)).concat(feld(zb, pb, net2));
+  return rev(feld(za, pa2, net2)).concat(feld(zb, pb, net2));
 }
 function kanten() {
   var _a3;
@@ -9128,8 +9128,8 @@ function buildInspektion(w, c) {
     ["X19.5", "X19.8"]
   ];
   for (const [a, b] of BAHN) {
-    const pa = fuss(a), pb = fuss(b);
-    ader2(netzAn(a), [pa, V$1(pb.x, pa.y, pa.z), pb]);
+    const pa2 = fuss(a), pb = fuss(b);
+    ader2(netzAn(a), [pa2, V$1(pb.x, pa2.y, pa2.z), pb]);
   }
   for (const [id] of REIHE) {
     const n = netzAn(`K.${id}`);
@@ -12333,10 +12333,10 @@ class Stromweg3D {
   weg(ka, kb, reihe) {
     const A = this.world.anker.get(ka), B2 = this.world.anker.get(kb);
     const a = this.byY(A).at(-1), b = this.byY(B2)[0];
-    const pa = this.hoch(a, ka), pb = this.hoch(b, kb);
+    const pa2 = this.hoch(a, ka), pb = this.hoch(b, kb);
     let pts;
     if (a.zone === "korb" && b.zone === "korb") pts = [a, b].map((x) => ({ p: x.obj.getWorldPosition(new THREE.Vector3()), r: R_OUT }));
-    else pts = [...pa, ...pb.reverse()];
+    else pts = [...pa2, ...pb.reverse()];
     if (reihe && B2.length > 1) {
       const s = this.byY(B2), tuer = kb.startsWith("S130");
       for (let i = 1; i < s.length; i++) pts.push(...tuer ? [...this.tuer(s[i - 1]).slice(1), ...this.tuer(s[i]).reverse()] : [{ p: s[i].obj.getWorldPosition(new THREE.Vector3()), r: R_OUT }]);
@@ -12924,6 +12924,25 @@ function leinwand(w, h, breite) {
   return { g: c.getContext("2d"), tex: tex2, m };
 }
 const basis = (c) => new THREE.MeshBasicMaterial({ color: c, toneMapped: false });
+function modell(was) {
+  const g = new THREE.Group(), dunkel = new THREE.MeshStandardMaterial({ color: 2040358, roughness: 0.6, metalness: 0.2 });
+  const zyl2 = (r1, r2, l, z, mat, n = 14) => g.add(new THREE.Mesh(new THREE.CylinderGeometry(r1, r2, l, n).rotateX(Math.PI / 2).translate(0, 0, z), mat));
+  if (was === "dreikant") {
+    const stahl = new THREE.MeshStandardMaterial({ color: 10791342, roughness: 0.35, metalness: 0.8 });
+    g.add(new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.018, 0.024), dunkel));
+    zyl2(5e-3, 5e-3, 0.08, -0.05, stahl, 10);
+    zyl2(68e-4, 68e-4, 0.02, -0.098, stahl, 3);
+  } else {
+    zyl2(0.016, 0.015, 0.13, -0.02, dunkel);
+    zyl2(0.022, 0.016, 0.035, -0.1, dunkel);
+    g.add(new THREE.Mesh(new THREE.CircleGeometry(0.019, 16).rotateY(Math.PI).translate(0, 0, -0.1185), basis(5592405)));
+  }
+  g.traverse((o) => {
+    o.userData.noHit = true;
+  });
+  g.visible = false;
+  return g;
+}
 document.head.append(Object.assign(document.createElement("style"), { textContent: ".vrtext button,.vrtext canvas,.vrtext select{display:none!important}" }));
 class VR {
   constructor(renderer2, cam) {
@@ -12941,7 +12960,16 @@ class VR {
     __publicField(this, "tafel", leinwand(TW, TH, 0.8));
     __publicField(this, "tafelSrc", null);
     __publicField(this, "tafelT", 0);
+    __publicField(this, "tafelSig", "");
     __publicField(this, "ziele", []);
+    // am Oberschenkel: rechts der Dreikant, links die Lampe. Griff dort = nehmen (solange gehalten), loslassen = zurück ans Bein
+    __publicField(this, "dinge", ["dreikant", "lampe"].map((name, i) => ({ name, m: modell(name), seite: i ? -1 : 1, platz: new THREE.Vector3(), hand: null })));
+    // Bildrate: höchste der Brille bis 120 Hz, kommt sie nicht mit (über 10 % Bilder zu spät), eine Stufe tiefer
+    __publicField(this, "raten", []);
+    __publicField(this, "rateI", 0);
+    __publicField(this, "letzt", 0);
+    __publicField(this, "bilder", 0);
+    __publicField(this, "spaet", 0);
     __publicField(this, "uhr", leinwand(UW, UH, 0.15));
     __publicField(this, "uhrT", 0);
     __publicField(this, "uhrAlt", "");
@@ -12951,7 +12979,7 @@ class VR {
     this.renderer = renderer2;
     this.cam = cam;
     renderer2.xr.enabled = true;
-    this.rig.add(cam, this.tafel.m);
+    this.rig.add(cam, this.tafel.m, ...this.dinge.map((d) => d.m));
     this.blendeK.renderOrder = 999;
     this.blendeK.visible = false;
     this.blendeK.userData.noHit = true;
@@ -13016,6 +13044,11 @@ class VR {
       h.zielt = false;
       h.halt = null;
     }
+    for (const d of this.dinge) {
+      this.rig.add(d.m);
+      d.hand = null;
+      d.m.visible = false;
+    }
     if (this.p) {
       this.p.vrAuge = 0;
       this.p.vrSchritt.set(0, 0, 0);
@@ -13033,17 +13066,33 @@ class VR {
     }
   }
   async start() {
+    var _a3;
     await this.renderer.xr.setSession(await navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor", "bounded-floor"] }));
+    this.raten = [...((_a3 = this.renderer.xr.getSession()) == null ? void 0 : _a3.supportedFrameRates) ?? []].filter((r) => r <= 120).sort((a, b) => b - a);
+    this.rate(0);
   }
   ende() {
     var _a3;
     void ((_a3 = this.renderer.xr.getSession()) == null ? void 0 : _a3.end());
+  }
+  rate(i) {
+    var _a3;
+    this.rateI = i;
+    this.bilder = this.spaet = 0;
+    if (this.raten[i]) (_a3 = this.renderer.xr.getSession()) == null ? void 0 : _a3.updateTargetFrameRate(this.raten[i]).catch(() => {
+    });
   }
   hand(x) {
     return this.hs.find((h) => {
       var _a3;
       return ((_a3 = h.src) == null ? void 0 : _a3.handedness) === x;
     });
+  }
+  /** was die Hand vom Bein genommen hat */
+  inHand(x) {
+    var _a3;
+    const h = this.hand(x);
+    return ((_a3 = this.dinge.find((d) => d.hand && d.hand === h)) == null ? void 0 : _a3.name) ?? null;
   }
   /** Taste i (0 Abzug, 1 Griff, 3 Stick, 4 A/X, 5 B/Y) gerade gedrückt bzw. losgelassen */
   gedrueckt(x, i) {
@@ -13054,12 +13103,13 @@ class VR {
     const h = typeof x === "string" ? this.hand(x) : x;
     return !!h && !h.neu[i] && !!h.alt[i];
   }
-  /** Zeigestrahl eines Controllers in Weltkoordinaten */
+  /** Zeigestrahl eines Controllers in Weltkoordinaten, bei Dreikant/Lampe ab der Spitze in ihre Richtung (false, wenn keine Hand sie hält) */
   strahl(r, x = "right") {
-    const h = this.hand(x);
-    if (!h) return false;
-    r.origin.setFromMatrixPosition(h.ray.matrixWorld);
-    r.direction.set(0, 0, -1).transformDirection(h.ray.matrixWorld);
+    var _a3;
+    const d = this.dinge.find((d2) => d2.name === x), m = d ? d.hand && d.m.matrixWorld : (_a3 = this.hand(x)) == null ? void 0 : _a3.ray.matrixWorld;
+    if (!m) return false;
+    r.origin.set(0, 0, d ? -0.11 : 0).applyMatrix4(m);
+    r.direction.set(0, 0, -1).transformDirection(m);
     return true;
   }
   /** vor player.update: Tasten lesen, drehen, Teleport zielen und springen, Körper folgt dem Kopf, Bücken = hocken */
@@ -13073,6 +13123,39 @@ class VR {
       h.laser.visible = h.punkt.visible = false;
     }
     const c = this.cam, kopfYaw = _e.setFromQuaternion(c.quaternion, "YXZ").y;
+    const jetzt = performance.now(), dms = jetzt - this.letzt;
+    this.letzt = jetzt;
+    if (this.rateI + 1 < this.raten.length && dms < 500) {
+      this.bilder++;
+      if (dms > 1400 / this.raten[this.rateI]) this.spaet++;
+      if (this.bilder >= 300) {
+        if (this.spaet > 30) this.rate(this.rateI + 1);
+        else this.bilder = this.spaet = 0;
+      }
+    }
+    const cy = Math.cos(kopfYaw), sy2 = Math.sin(kopfYaw);
+    for (const d of this.dinge) {
+      d.platz.set(c.position.x + cy * d.seite * 0.17 - sy2 * 0.06, c.position.y * 0.52, c.position.z - sy2 * d.seite * 0.17 - cy * 0.06);
+      if (d.hand && !d.hand.neu[1]) {
+        this.rig.add(d.m);
+        d.hand = null;
+      }
+      if (!d.hand) {
+        for (const h of this.hs) if (this.gedrueckt(h, 1) && !this.dinge.some((e) => e.hand === h) && h.grip.position.distanceTo(d.platz) < 0.2) {
+          d.hand = h;
+          h.grip.add(d.m);
+          d.m.position.set(0, 0, 0);
+          d.m.rotation.set(0, 0, 0);
+          break;
+        }
+      }
+      if (!d.hand) {
+        d.m.position.copy(d.platz);
+        d.m.rotation.set(-Math.PI / 2, kopfYaw, 0, "YXZ");
+      }
+      d.m.visible = true;
+      if (d.name === "lampe") d.m.children[2].material.color.setHex(d.hand ? 16774348 : 5592405);
+    }
     this.yaw = p.yaw - this.kopfYaw;
     const kopf = _k.copy(c.position).applyMatrix4(this.rig.matrixWorld);
     this.bogen.visible = this.marke.visible = false;
@@ -13237,7 +13320,11 @@ class VR {
     });
     if ((this.tafelT -= dt) <= 0 || neu) {
       this.tafelT = 0.12;
-      this.zeichneTafel(src);
+      const sig = src.innerHTML + (src.querySelector("canvas") ? Math.floor(performance.now() / 200) : "");
+      if (neu || sig !== this.tafelSig) {
+        this.tafelSig = sig;
+        this.zeichneTafel(src);
+      }
     }
   }
   zeichneTafel(src) {
@@ -13312,7 +13399,7 @@ class VR {
     const alle2 = teile.join("|");
     if (alle2 === this.uhrAlt) return;
     this.uhrAlt = alle2;
-    const { g, tex: tex2 } = u, rand = 18, unten = UH - 74;
+    const { g, tex: tex2 } = u, rand = 18, unten = UH - 96;
     let y = rand;
     g.fillStyle = "#10161d";
     g.fillRect(0, 0, UW, UH);
@@ -13336,7 +13423,7 @@ class VR {
     g.font = "17px sans-serif";
     g.fillStyle = "#8fa3b6";
     y = unten;
-    for (const z of ["Abzug: Werkzeug · Griff: Hand (halten = Taster)", "A: nächstes Werkzeug · B: Brille · X: Lampe · Y: Fehler", "Stick vor: Teleport · Stick seitlich: drehen"]) g.fillText(z, rand, y += 22);
+    for (const z of ["Abzug: Werkzeug · Griff: Hand (halten = Taster)", "A: Messgerät · B: Brücke · X: Brille · Y: Stopper", "Am Bein greifen: rechts Dreikant, links Lampe", "Stick vor: Teleport · seitlich: drehen · drücken: Fehler"]) g.fillText(z, rand, y += 22);
     tex2.needsUpdate = true;
   }
 }
@@ -13361,11 +13448,9 @@ float lichtDurch(int a, int b) {
   return lo == 0 ? uST[k] : (float(k) == uKK ? uKT : 0.0);
 }
 ` + THREE.ShaderChunk.lights_pars_begin;
-THREE.ShaderChunk.lights_fragment_begin = THREE.ShaderChunk.lights_fragment_begin.replace("PointLight pointLight;", "PointLight pointLight;\n	int raumF = lichtRaum( ( uKam * vec4( geometryPosition, 1.0 ) ).xyz + 0.03 * normalize( ( uKam * vec4( geometryNormal, 0.0 ) ).xyz ) );").replace(
-  "getPointLightInfo( pointLight, geometryPosition, directLight );",
-  "getPointLightInfo( pointLight, geometryPosition, directLight );\n		directLight.color *= lichtDurch( lichtRaum( ( uKam * vec4( pointLight.position, 1.0 ) ).xyz ), raumF );"
-);
-if (!THREE.ShaderChunk.lights_fragment_begin.includes("raumF )")) throw new Error("licht.ts: three.js-Shader hat sich geändert");
+const LFB = THREE.ShaderChunk.lights_fragment_begin, pa = LFB.indexOf("getPointLightInfo( pointLight, geometryPosition, directLight );"), pe = LFB.indexOf(";", LFB.indexOf("RE_Direct(", pa)) + 1;
+THREE.ShaderChunk.lights_fragment_begin = (LFB.slice(0, pa) + "durchL = lichtDurch( lichtRaum( ( uKam * vec4( pointLight.position, 1.0 ) ).xyz ), raumF );\n		if ( durchL > 0.0 ) {\n		" + LFB.slice(pa, pe).replace("directLight );", "directLight );\n		directLight.color *= durchL;") + "\n		}" + LFB.slice(pe)).replace("PointLight pointLight;", "PointLight pointLight; float durchL;\n	int raumF = lichtRaum( ( uKam * vec4( geometryPosition, 1.0 ) ).xyz + 0.03 * normalize( ( uKam * vec4( geometryNormal, 0.0 ) ).xyz ) );");
+if (pa < 0 || !THREE.ShaderChunk.lights_fragment_begin.includes("durchL > 0.0")) throw new Error("licht.ts: three.js-Shader hat sich geändert");
 THREE.Material.prototype.onBeforeCompile = function(shader) {
   Object.assign(shader.uniforms, U);
 };
@@ -13428,6 +13513,29 @@ function lichtUpdate(cam, sim2, w) {
   U.uKK.value = k2 ?? -1;
   U.uKT.value = k2 === void 0 ? 0 : sim2.carDoor[sideOf(k2)];
   for (let i = 0; i < N; i++) U.uST.value[i] = sim2.doors[i].open;
+  const s = rk >= 2 && rk - 2 < N && sim2.doors[rk - 2].open <= 0 ? rk : -1;
+  if (s !== sicht) {
+    sicht = s;
+    for (const [o, q] of raeume) o.layers.mask = s < 0 || q === s ? 1 : 0;
+  }
+}
+let raeume = [], sicht = -9;
+function raeumeInit(scene, carY) {
+  raeume = [];
+  sicht = -9;
+  const b = new THREE.Box3();
+  scene.traverse((o) => {
+    if (!o.isMesh && !o.isLine) return;
+    b.setFromObject(o);
+    if (b.isEmpty()) return;
+    b.expandByScalar(0.05);
+    let q = -2;
+    for (let i = 0; i < 8 && q !== -1; i++) {
+      const r = raum(_a.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z), carY), rr2 = r === 1 ? 0 : r;
+      q = q === -2 || q === rr2 ? rr2 : -1;
+    }
+    if (q >= 0) raeume.push([o, q]);
+  });
 }
 const BREITE = 1600, HOEHE = 1131;
 const RAND = 28, FUSS = 92, OBEN = 96, UNTEN = HOEHE - RAND - FUSS - 12, X0 = RAND + 22, XE = BREITE - RAND - 22;
@@ -14223,6 +14331,7 @@ function aufbauen(st, isBlind, ab) {
     });
   }
   world = new World(sim, actions);
+  raeumeInit(world.scene, sim.carY);
   world.scene.add(vr.rig);
   world.klemmeUse = klemmePanel;
   inHand = null;
@@ -14459,25 +14568,32 @@ function phoneFullscreen() {
 function vrTasten() {
   if (state !== "play") return;
   if (vr.gedrueckt("right", 0)) useTool();
-  if (vr.gedrueckt("right", 1)) useHand(true);
+  if (vr.gedrueckt("right", 1) && !vr.inHand("right")) useHand(true);
   if ((vr.los("right", 0) || vr.los("right", 1)) && holding) {
     holding.hold(false);
     holding = null;
   }
-  if (vr.gedrueckt("right", 4)) for (let i = 1; i < TOOLS.length; i++) {
-    const n = (tool + i) % TOOLS.length;
-    if (glasses || !GLASS_TOOLS.includes(n)) {
-      selectTool(n);
-      break;
-    }
-  }
-  if (vr.gedrueckt("right", 5)) setGlasses(!glasses);
+  if (vr.gedrueckt("right", 4)) selectTool(tool === 1 ? 0 : 1);
+  if (vr.gedrueckt("right", 5)) selectTool(tool === 2 ? 0 : 2);
+  if (vr.gedrueckt("left", 5)) selectTool(tool === 6 ? 7 : tool === 7 ? 0 : 6);
   if (vr.gedrueckt("left", 4)) {
-    lampeAn = !lampeAn;
-    klick(0.5);
+    if (!glasses) {
+      setGlasses(true);
+      if (glasses) selectTool(4);
+    } else if (tool === 4) selectTool(5);
+    else setGlasses(false);
   }
-  if (vr.gedrueckt("left", 5) && frei()) fehlerMenu();
+  if (vr.gedrueckt("left", 3) && frei()) fehlerMenu();
+  const a = vr.inHand("right") === "dreikant" || vr.inHand("left") === "dreikant" ? aim("dreikant", 0.1) : null, tuer = a == null ? void 0 : a.hit.door;
+  if (tuer !== void 0 && tuer !== dreiTuer && sim.doors[tuer].open < 0.5) {
+    const t2 = tool;
+    tool = 3;
+    useTool(a);
+    tool = t2;
+  }
+  dreiTuer = tuer;
 }
+let dreiTuer;
 void VR.moeglich().then((ok) => $("vrbtn").classList.toggle("hidden", !ok));
 $("vrbtn").onclick = () => vr.start().catch((e) => toast(`VR startet nicht: ${e.message}`));
 renderer.xr.addEventListener("sessionstart", () => {
@@ -14509,11 +14625,15 @@ function renderTools() {
   world.stopperZeigen = tool === 6;
 }
 const ray = new THREE.Raycaster();
+const meshRay = THREE.Mesh.prototype.raycast;
+THREE.Mesh.prototype.raycast = function(r, i) {
+  if (r !== ray || !this.userData.noHit) meshRay.call(this, r, i);
+};
 let zielD = 0, zielOk = false;
-function aim() {
+function aim(hand2 = "right", weit = player.free ? 30 : 2.2) {
   if (!vr.an) ray.setFromCamera(new THREE.Vector2(0, 0), camera);
-  else if (!vr.strahl(ray.ray)) return null;
-  ray.far = zielD = player.free ? 30 : 2.2;
+  else if (!vr.strahl(ray.ray, hand2)) return null;
+  ray.far = zielD = weit;
   zielOk = false;
   for (const i of ray.intersectObjects(world.scene.children, true)) {
     if (i.object.userData.noHit) continue;
@@ -14571,9 +14691,8 @@ function doorFromShaft(k2) {
     player.bewege(CX, floorY(k2), sgn * (SZ + WALL + 0.6), sgn > 0 ? Math.PI : 0);
   } else toast("Zu weit weg, um hinauszusteigen.");
 }
-function useTool() {
+function useTool(a = aim()) {
   koerper == null ? void 0 : koerper.stoss();
-  const a = aim();
   switch (tool) {
     case 0:
       return useHand(false);
@@ -15031,7 +15150,8 @@ function menu() {
     rechts wischen = umsehen. Rechts unten: <b>Werkzeug</b> benutzen, <b>✋ E</b> bedienen (Taster gedrückt halten), Zoom, Ducken, Springen, Brille.
     Werkzeuge oben antippen. Am FST-Bedienteil zwei Finger gleichzeitig = Tastenkombination.</small></p>
     <p><small><b>VR-Brille (z. B. Quest 3, im Browser der Brille):</b> Level starten, dann oben „🥽 In VR spielen“. Stick nach vorn zeigt den Teleport-Bogen, loslassen = hinspringen.
-    Stick zur Seite = um 45° drehen, echt bücken = hocken. Rechts: Abzug = Werkzeug, Griff = Hand (halten = Taster), A = nächstes Werkzeug, B = Brille. Links: X = Lampe, Y = Fehler einbauen (Freies Spiel).
+    Stick zur Seite = um 45° drehen, echt bücken = hocken. Rechts: Abzug = Werkzeug, Griff = Hand (halten = Taster), A = Messgerät, B = Brücke. Links: X = Brille (Stromfluss, Scanner, ab), Y = Türstopper/Aufkleber, Stick drücken = Fehler einbauen (Freies Spiel).
+    Am rechten Bein steckt der Dreikant, am linken die Lampe: hingreifen und Griff halten. Den Dreikant an eine Schachttür halten = entriegeln, die Lampe leuchtet, solange man sie hält.
     Fenster wie das FST-Bedienteil erscheinen als Tafel: mit dem Strahl zielen, Abzug = klicken (zwei Hände = Tastenkombination). Die Anzeige hängt am linken Controller. Zurück ins Menü: Meta-Taste, dann VR beenden.</small></p>
     <p class="pc-only"><small>WASD laufen, Maus umsehen, E benutzen (Taster: halten), Linksklick = Werkzeug.
     1 Hand, 2 Multimeter, 3 Brückenkabel, 4 Dreikantschlüssel, 5 Stromfluss-Tester, 6 Bauteil-Scanner (5+6 nur mit Brille, Taste B), 7 Türstopper (3 Stück, in die Nut der Schachttür, wo es gelb leuchtet: an den offenen Türblättern hält er sie offen, an der Schließkante 5 cm Spalt, in Etage 00 von der Grube aus hinter das Türblatt, dann geht sie nicht mehr auf), 8 Aufkleber „Aufzug außer Betrieb“ (an einen Außenruf kleben, dann klebt er an allen Etagen und niemand ruft mehr). Abziehen mit der Hand (E).
@@ -15155,8 +15275,8 @@ renderer.setAnimationLoop((now) => {
     camera.position.y -= shake * 0.02;
   }
   koerper == null ? void 0 : koerper.update(dt, { tool, zoom: camera.fov < 45, halten: !!holding, anzeige: meterV, ziel: $("hover").textContent ?? "", leuchte: !!(stromweg == null ? void 0 : stromweg.netz) });
-  const lr = vr.an && vr.strahl(_lr) ? _lr : null;
-  world.lampe.intensity = lampeAn ? 7 : 0;
+  const lr = vr.an && vr.strahl(_lr, "lampe") ? _lr : null;
+  world.lampe.intensity = (vr.an ? lr : lampeAn) ? 7 : 0;
   world.lampe.position.copy(lr ? lr.origin : camera.getWorldPosition(_lp));
   world.lampe.target.position.copy(world.lampe.position).add(lr ? lr.direction : camera.getWorldDirection(_lv));
   geraeusche(dt, landed);
