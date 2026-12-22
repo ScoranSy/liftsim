@@ -98,7 +98,7 @@ const _Sim = class _Sim {
     __publicField(this, "carY", floorY(2));
     __publicField(this, "v", 0);
     __publicField(this, "carDoor", { A: 0, B: 0 });
-    __publicField(this, "doors", Array.from({ length: N }, () => ({ open: 0, manual: false, holdT: 0 })));
+    __publicField(this, "doors", Array.from({ length: N }, () => ({ open: 0, manual: false, holdT: 0, riegel: 0 })));
     __publicField(this, "calls", /* @__PURE__ */ new Set());
     __publicField(this, "playerCalls", /* @__PURE__ */ new Set());
     __publicField(this, "playerTrips", 0);
@@ -183,7 +183,7 @@ const _Sim = class _Sim {
     // Lichtgitter nach der Reparatur mit der Hand getestet
     __publicField(this, "jam", null);
     // S03 Fremdkörper in der Schwelle (Etage)
-    /** Türstopper in der Schiene des schnellen Türblatts: links hält die offene Tür offen, rechts bleibt ein Spalt von 5 cm,
+    /** Türstopper in der Schiene des schnellen Türblatts: 'links' (an den offenen Blättern) hält die Tür offen, 'rechts' (an der Schließkante) lässt 5 cm Spalt,
      *  Mitte (nur Etage 00, von der Grube aus hinter das Blatt) lässt die Tür nicht mehr weiter aufgehen */
     __publicField(this, "stopper", Array.from({ length: N }, () => /* @__PURE__ */ new Set()));
     /** Aufkleber „Aufzug außer Betrieb“ am Außenruf je Etage: an allen Etagen, dann ruft niemand mehr */
@@ -511,7 +511,7 @@ const _Sim = class _Sim {
   syncContacts() {
     this.glied("S120.1").closed = this.carDoor.A < 0.01;
     this.glied("S120.2").closed = this.carDoor.B < 0.01 && !this.tkbBad;
-    const locked = (s) => this.doors.every((d, k2) => sideOf(k2) !== s || d.open < 0.01 && !d.manual && k2 !== this.lockBad);
+    const locked = (s) => this.doors.every((d, k2) => sideOf(k2) !== s || d.open < 0.01 && !d.manual && d.riegel === 0 && k2 !== this.lockBad);
     this.glied("S130.1").closed = locked("A");
     this.glied("S130.2").closed = locked("B");
     this.glied("S6.1").closed = this.carY > floorY(0) - 0.12 && this.carY < floorY(N - 1) + 0.12;
@@ -526,6 +526,13 @@ const _Sim = class _Sim {
       this.addLog("Fang ausgeloest");
     }
     this.v = 0;
+  }
+  /** Riegelhaken je Schachttür: erst aushebeln (Schwert spreizt oder Dreikant), dann bewegt sich das Blatt; ganz zu fällt er wieder ein */
+  riegeln(dt) {
+    const f2 = this.atFloor(), antrieb = this.antrieb() && (this.evak === "tuer" || this.phase === "opening" && !this.tuerGesperrt);
+    this.doors.forEach((d, k2) => {
+      d.riegel = d.open > 0 ? 1 : Math.max(0, Math.min(1, d.riegel + (d.manual || f2 === k2 && antrieb ? 4 : -4) * dt));
+    });
   }
   /** Netzausfall: K1002 fällt ab, die USV übernimmt (K1000.1), der Umrichter fährt langsam in die leichte Richtung. */
   evakuierung(dt) {
@@ -557,7 +564,7 @@ const _Sim = class _Sim {
       }
     } else if (this.evak === "tuer") {
       const s = sideOf(this.evakZiel);
-      if (this.antrieb()) this.carDoor[s] = Math.min(1, this.carDoor[s] + dt / 2.5);
+      if (this.antrieb() && this.doors[this.evakZiel].riegel >= 1) this.carDoor[s] = Math.min(1, this.carDoor[s] + dt / 2.5);
       if (this.carDoor[s] >= 1 && (this.phaseT += dt) > 10) {
         this.evak = "fertig";
         this.phase = "idle";
@@ -579,7 +586,7 @@ const _Sim = class _Sim {
   step(dt) {
     this.t += dt;
     const normal = this.k1002();
-    if (this.normalWas && !normal && this.evak === "aus" && this.usvOut() && this.sich.F1001) {
+    if (this.normalWas && !normal && this.evak === "aus" && this.usvOut() && this.sich.F1001 && this.mode() === "normal") {
       this.evak = "fahrt";
       this.evakZiel = -1;
       this.addLog("Netzausfall Evakuierung");
@@ -621,6 +628,7 @@ const _Sim = class _Sim {
       this.fangY = null;
       this.glied("S7.1").closed = true;
     }
+    this.riegeln(dt);
     this.syncContacts();
     const L = this.live(), sk = L[this.chain.length];
     const nhlt = L[this.idx("F120") + 1];
@@ -633,7 +641,7 @@ const _Sim = class _Sim {
     const f2 = this.atFloor();
     const m = this.mode();
     if (this.k140() && this.k141()) this.bremsLueftung(dt);
-    else if (this.evak === "fahrt" || this.evak === "tuer") this.evakuierung(dt);
+    else if ((this.evak === "fahrt" || this.evak === "tuer") && m === "normal") this.evakuierung(dt);
     else if (!this.on() || this.bootT > 0 || !this.antriebOk()) {
       this.v = 0;
     } else if (m !== "normal") {
@@ -697,6 +705,11 @@ const _Sim = class _Sim {
             if (f2 >= 0 && doorsShut) this.phase = "opening";
             break;
           }
+          if (!doorsShut && this.antrieb()) {
+            this.phase = "closing";
+            this.tryT = 0;
+            break;
+          }
           if (this.autoTest && sk && !this.calls.size && (this.autoT -= dt) <= 0) {
             this.autoT = 6;
             this.call(Math.floor(Math.random() * N), false, true);
@@ -727,7 +740,7 @@ const _Sim = class _Sim {
             this.phase = "idle";
             break;
           }
-          if (!this.antrieb()) break;
+          if (!this.antrieb() || this.doors[f2].riegel < 1) break;
           const s = sideOf(f2);
           const auf2 = this.sperre(f2);
           this.carDoor[s] = Math.min(auf2, this.carDoor[s] + dt / 2.5);
@@ -760,12 +773,16 @@ const _Sim = class _Sim {
       const min = Math.max(this.jam === k2 ? Math.max(coupled, d.open > 0.1 ? 0.12 : 0) : coupled, Math.min(d.open, this.halt(k2)));
       if (d.manual) {
         if (d.holdT > 0 || this.doorBlocked(k2)) {
+          if (d.riegel < 1) return;
           d.open = Math.min(this.sperre(k2), d.open + dt);
           d.holdT -= dt;
           if (this.doorBlocked(k2)) d.holdT = Math.max(d.holdT, 1);
         } else {
           d.open = Math.max(min, d.open - dt * 0.5);
-          if (d.open <= coupled + 1e-3) d.manual = false;
+          if (d.open <= coupled + 1e-3) {
+            d.manual = false;
+            if (!d.open) d.riegel = 0;
+          }
         }
       } else d.open = Math.max(coupled, min);
       if (hand2) {
@@ -1848,7 +1865,7 @@ function drawScreen(g, f2) {
     g.restore();
     return;
   }
-  const mono = (px) => `bold ${px}px Consolas, "Lucida Console", monospace`;
+  const mono = (px2) => `bold ${px2}px Consolas, "Lucida Console", monospace`;
   g.textAlign = "center";
   g.textBaseline = "middle";
   g.font = mono(18);
@@ -2443,7 +2460,8 @@ function klemme$1(key2) {
 }
 let ac = null;
 let master, motorG, motorO = [], tuerG, tuerO, musikG, rausch;
-let stumm = false, naechsteNote = 0, schritt16 = 0;
+let stumm = false;
+let naechsteNote = 0, schritt16 = 0;
 function start$1() {
   if (!ac) {
     ac = new AudioContext();
@@ -2476,8 +2494,12 @@ function start$1() {
   }
   if (ac.state === "suspended") void ac.resume();
 }
+function schweig() {
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+}
 function umschalten$1() {
   stumm = !stumm;
+  if (stumm) schweig();
   if (ac) master.gain.value = stumm ? 0 : 0.9;
   return stumm;
 }
@@ -2633,7 +2655,7 @@ function auf() {
   ton(180, 0.35, 0.06, "sine", 0, master, 520);
   stoss(1200, 0.25, 0.06, "lowpass");
 }
-const std$3 = (color, roughness = 0.55, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const std$4 = (color, roughness = 0.55, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
 const still = (o) => {
   o.userData.noHit = true;
   o.raycast = () => {
@@ -2690,8 +2712,8 @@ function helfer(world2) {
       return m;
     },
     /** Fläche mit Canvas-Bild (Aufkleber, Siebdruck) */
-    schild: (parent, w, h, px, draw, x, y, z, ry = 0) => {
-      const W = px, H = Math.round(px * h / w);
+    schild: (parent, w, h, px2, draw, x, y, z, ry = 0) => {
+      const W = px2, H = Math.round(px2 * h / w);
       const m = still(new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex$1(W, H, (g) => draw(g, W, H)), roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 })));
       m.position.set(x, y, z);
       m.rotation.y = ry;
@@ -2712,9 +2734,9 @@ function buildGsm(world2, cab) {
   const GX = -0.49, GY2 = 1.42, W = 0.155, H = 0.217, ZW = -0.115, TD = 0.035, DD = 0.026;
   const L = GX - W / 2, R2 = GX + W / 2, B2 = GY2 - H / 2, T2 = GY2 + H / 2, ZB = ZW + 3e-3, ZP = ZB + 8e-3 + 16e-4;
   const u = (x) => GX + x, v = (y) => GY2 + y;
-  const weiss = std$3(15856108, 0.5), grau = std$3(13816782, 0.6), schwarz = std$3(1381653, 0.5), gruen = std$3(3116863, 0.5), blau = std$3(2773172, 0.5);
-  const gold = std$3(13218410, 0.35, 0.8), silber = std$3(12567495, 0.3, 0.8), gelb = std$3(15122970, 0.5), rot = std$3(12853280, 0.5), dunkel = std$3(2895150, 0.6);
-  const dose = std$3(9277587, 0.55), galv = std$3(11120048, 0.4, 0.6);
+  const weiss = std$4(15856108, 0.5), grau = std$4(13816782, 0.6), schwarz = std$4(1381653, 0.5), gruen = std$4(3116863, 0.5), blau = std$4(2773172, 0.5);
+  const gold = std$4(13218410, 0.35, 0.8), silber = std$4(12567495, 0.3, 0.8), gelb = std$4(15122970, 0.5), rot = std$4(12853280, 0.5), dunkel = std$4(2895150, 0.6);
+  const dose = std$4(9277587, 0.55), galv = std$4(11120048, 0.4, 0.6);
   const ut = bau();
   ut.box(grau, GX, GY2, ZW + 15e-4, W, H, 3e-3);
   ut.box(weiss, L + 15e-4, GY2, ZW + TD / 2, 3e-3, H, TD);
@@ -2722,7 +2744,7 @@ function buildGsm(world2, cab) {
   ut.box(weiss, GX, T2 - 15e-4, ZW + TD / 2, W, 3e-3, TD);
   ut.box(weiss, GX, B2 + 15e-4, ZW + TD / 2, W, 3e-3, TD);
   for (const [x, y] of [[-0.065, 0.095], [0.065, 0.095], [-0.065, -0.042], [0.065, -0.042]]) ut.cyl(grau, u(x), v(y), ZB + 4e-3, 3e-3, 8e-3);
-  ut.box(std$3(1927736, 0.5), u(0), v(0.027), ZP - 8e-4, 0.14, 0.146, 16e-4);
+  ut.box(std$4(1927736, 0.5), u(0), v(0.027), ZP - 8e-4, 0.14, 0.146, 16e-4);
   const PX2 = (x) => (x + 0.07) * 2e3, PY2 = (y) => (0.1 - y) * 2e3;
   schild(cab, 0.14, 0.146, 280, (c, w, h) => {
     c.fillStyle = "#1d6a38";
@@ -2795,7 +2817,7 @@ function buildGsm(world2, cab) {
     c.fill();
   }, u(-0.048), v(0.0375), ZP + 0.0122);
   ut.box(schwarz, u(-0.046), v(0.012), ZP + 3e-3, 0.026, 8e-3, 6e-3);
-  ut.cyl(std$3(15265e3, 0.15), u(-0.046), v(0.012), ZP + 7e-3, 26e-4, 0.014, "x");
+  ut.cyl(std$4(15265e3, 0.15), u(-0.046), v(0.012), ZP + 7e-3, 26e-4, 0.014, "x");
   ut.cyl(silber, u(-0.0555), v(0.012), ZP + 7e-3, 29e-4, 4e-3, "x");
   ut.cyl(silber, u(-0.0365), v(0.012), ZP + 7e-3, 29e-4, 4e-3, "x");
   for (const x of [-0.052, -0.027]) {
@@ -2807,7 +2829,7 @@ function buildGsm(world2, cab) {
   ut.box(gruen, u(0.055), v(-0.037), ZP + 6e-3, 0.016, 0.01, 0.012);
   for (const d of [-4e-3, 4e-3]) ut.cyl(silber, u(0.055 + d), v(-0.037), ZP + 0.0122, 16e-4, 1e-3);
   ut.box(schwarz, u(0), v(8e-3), ZP + 1e-3, 0.014, 0.014, 2e-3);
-  ut.cyl(std$3(1848456, 0.4), u(0), v(0.034), ZP + 7e-3, 6e-3, 0.014);
+  ut.cyl(std$4(1848456, 0.4), u(0), v(0.034), ZP + 7e-3, 6e-3, 0.014);
   ut.cyl(silber, u(0), v(0.034), ZP + 0.0142, 55e-4, 5e-4);
   for (let i2 = 0; i2 < 4; i2++) ut.box(gelb, u(i2 * 0.014), v(-0.015), ZP + 5e-3, 0.011, 0.012, 0.01);
   ut.box(gold, u(0.044), v(0.072), ZP + 25e-4, 0.04, 0.034, 5e-3);
@@ -2825,17 +2847,17 @@ function buildGsm(world2, cab) {
   const powerM = led2(cab, u(-8e-3), v(0.072), ZP + 2e-3, 25e-4, 2162496), gsmM = led2(cab, u(-8e-3), v(0.088), ZP + 2e-3, 25e-4, 2162496);
   ut.tube(schwarz, 3e-3, [[u(-0.055), v(0.026), ZP + 8e-3], [u(-0.067), v(4e-3), ZP + 0.012], [u(-0.067), v(-0.06), ZB + 9e-3], [u(-0.0645), B2 - 4e-3, ZB + 0.01]]);
   const zm = ZB + 0.012, ZA = ZP + 4e-3;
-  ut.tube(std$3(9408917), 35e-4, [[u(-0.05), B2 - 4e-3, zm], [u(-0.05), v(-0.07), zm], [u(-0.05), v(-0.052), zm]]);
-  ut.tube(std$3(15658730), 9e-4, [[u(-0.051), v(-0.052), zm], [u(-0.045), v(-0.047), ZA], [u(-0.031), v(-0.047), ZA], [u(-0.031), v(-0.042), ZA]]);
-  ut.tube(std$3(7159584), 9e-4, [[u(-0.049), v(-0.052), zm], [u(-0.04), v(-0.049), ZA], [u(-0.023), v(-0.048), ZA], [u(-0.023), v(-0.042), ZA]]);
+  ut.tube(std$4(9408917), 35e-4, [[u(-0.05), B2 - 4e-3, zm], [u(-0.05), v(-0.07), zm], [u(-0.05), v(-0.052), zm]]);
+  ut.tube(std$4(15658730), 9e-4, [[u(-0.051), v(-0.052), zm], [u(-0.045), v(-0.047), ZA], [u(-0.031), v(-0.047), ZA], [u(-0.031), v(-0.042), ZA]]);
+  ut.tube(std$4(7159584), 9e-4, [[u(-0.049), v(-0.052), zm], [u(-0.04), v(-0.049), ZA], [u(-0.023), v(-0.048), ZA], [u(-0.023), v(-0.042), ZA]]);
   ut.tube(gelb, 9e-4, [[u(-0.05), v(-0.053), zm], [u(-0.03), v(-0.0505), ZA + 2e-3], [u(0.051), v(-0.049), ZA + 2e-3], [u(0.051), v(-0.042), ZA]]);
   ut.tube(gruen, 9e-4, [[u(-0.049), v(-0.053), zm], [u(-0.03), v(-0.0515), ZA + 3e-3], [u(0.059), v(-0.0495), ZA + 3e-3], [u(0.059), v(-0.042), ZA]]);
-  ut.tube(std$3(3899344), 9e-4, [[u(-0.0505), v(-0.052), zm], [u(-0.056), v(-0.05), zm + 4e-3], [u(-0.057), v(-0.062), zm + 4e-3]]);
+  ut.tube(std$4(3899344), 9e-4, [[u(-0.0505), v(-0.052), zm], [u(-0.056), v(-0.05), zm + 4e-3], [u(-0.057), v(-0.062), zm + 4e-3]]);
   ut.tube(silber, 8e-4, [[u(-0.0495), v(-0.052), zm], [u(-0.044), v(-0.056), zm + 6e-3], [u(-0.043), v(-0.064), zm + 6e-3]]);
   const AX2 = u(0.012), AY2 = v(-0.081), AZ = ZB + 0.0215, AT = AY2 + 0.024, AF = ZB + 0.043;
   ut.box(schwarz, AX2, AY2, AZ, 0.097, 0.048, 0.043);
-  ut.box(std$3(789516, 0.8), u(0.032), AY2, AF + 6e-4, 0.012, 0.05, 12e-4);
-  ut.box(std$3(789516, 0.8), u(0.032), AT + 6e-4, AZ, 0.012, 12e-4, 0.044);
+  ut.box(std$4(789516, 0.8), u(0.032), AY2, AF + 6e-4, 0.012, 0.05, 12e-4);
+  ut.box(std$4(789516, 0.8), u(0.032), AT + 6e-4, AZ, 0.012, 12e-4, 0.044);
   ut.box(rot, u(-0.026), AT + 4e-3, AZ, 63e-4, 8e-3, 8e-4);
   ut.box(silber, u(-0.01), AT + 4e-3, AZ, 63e-4, 8e-3, 8e-4);
   schild(cab, 0.06, 0.036, 240, (c, w, h) => {
@@ -2864,7 +2886,7 @@ function buildGsm(world2, cab) {
   const aufkleber = schild(cab, 0.016, 0.01, 64, () => {
   }, u(0.047), AY2 + 0.012, AF + 2e-4);
   aufkleber.material.map = alt;
-  const ader2 = (c, pts) => still(new THREE.Mesh(rohr$1(11e-4, pts), std$3(c, 0.5)));
+  const ader2 = (c, pts) => still(new THREE.Mesh(rohr$1(11e-4, pts), std$4(c, 0.5)));
   const dran = [
     ader2(12853280, [[u(-0.026), AT + 8e-3, AZ], [u(-0.034), AT + 0.013, AZ + 6e-3], [u(-0.02), v(-0.044), ZP + 6e-3], [u(-8e-3), v(-0.04), ZP + 7e-3]]),
     ader2(1842204, [[u(-0.01), AT + 8e-3, AZ], [u(-0.014), AT + 0.014, AZ + 8e-3], [u(-4e-3), v(-0.045), ZP + 6e-3], [u(-2e-3), v(-0.04), ZP + 7e-3]])
@@ -2876,8 +2898,8 @@ function buildGsm(world2, cab) {
   for (const m of [...dran, ...los]) cab.add(m);
   const KZ = ZW + 6e-3, AXA = -0.72, AYA = 2.15;
   ut.tube(schwarz, 25e-4, [[XF, T2 + 0.075, KZ + 4e-3], [XF, AYA - 0.06, KZ], [XF - 0.02, AYA, KZ], [AXA + 0.04, AYA, KZ], [AXA + 0.012, AYA + 5e-3, KZ + 8e-3], [AXA, AYA + 0.018, ZW + 0.03]]);
-  for (let y = T2 + 0.15; y < AYA - 0.08; y += 0.22) ut.box(std$3(2763306, 0.6), XF, y, KZ, 9e-3, 4e-3, 7e-3);
-  for (let x = AXA + 0.1; x < XF - 0.05; x += 0.2) ut.box(std$3(2763306, 0.6), x, AYA, KZ, 4e-3, 9e-3, 7e-3);
+  for (let y = T2 + 0.15; y < AYA - 0.08; y += 0.22) ut.box(std$4(2763306, 0.6), XF, y, KZ, 9e-3, 4e-3, 7e-3);
+  for (let x = AXA + 0.1; x < XF - 0.05; x += 0.2) ut.box(std$4(2763306, 0.6), x, AYA, KZ, 4e-3, 9e-3, 7e-3);
   ut.box(galv, AXA, AYA + 0.01, ZW + 15e-4, 0.03, 0.05, 3e-3);
   ut.box(galv, AXA, AYA + 0.0335, ZW + 0.02, 0.03, 3e-3, 0.04);
   ut.cyl(schwarz, AXA, AYA + 0.041, ZW + 0.03, 0.012, 0.012, "y", 20);
@@ -2903,17 +2925,17 @@ function buildGsm(world2, cab) {
   cab.add(stecker);
   stecker.add(still(new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, 0.032, 24).rotateX(Math.PI / 2).translate(0, 0, 0.016), schwarz)));
   stecker.add(still(new THREE.Mesh(new THREE.CylinderGeometry(45e-4, 6e-3, 0.03, 10).translate(0, -0.03, 0.026), schwarz)));
-  const rolle = [];
+  const rolle2 = [];
   for (let i2 = 0; i2 <= 30; i2++) {
     const a = Math.PI + i2 / 30 * Math.PI * 5;
-    rolle.push([GX - 0.035 + Math.cos(a) * 0.03, 1.2 - i2 * 15e-4 + Math.sin(a) * 0.03, ZW + 0.012 + i2 % 6 * 15e-4]);
+    rolle2.push([GX - 0.035 + Math.cos(a) * 0.03, 1.2 - i2 * 15e-4 + Math.sin(a) * 0.03, ZW + 0.012 + i2 % 6 * 15e-4]);
   }
-  const netz = (ende) => still(new THREE.Mesh(rohr$1(3e-3, [[u(-0.0645), B2 - 2e-3, ZB + 0.01], [u(-0.0645), B2 - 0.03, ZW + 0.012], [GX - 0.065, 1.23, ZW + 0.012], ...rolle, ...ende]), schwarz));
+  const netz = (ende) => still(new THREE.Mesh(rohr$1(3e-3, [[u(-0.0645), B2 - 2e-3, ZB + 0.01], [u(-0.0645), B2 - 0.03, ZW + 0.012], [GX - 0.065, 1.23, ZW + 0.012], ...rolle2, ...ende]), schwarz));
   const netzDran = netz([[GX - 0.02, 1.11, ZW + 0.04], [DX, DY - 0.07, DF + 0.03], [DX, DY - 0.045, DF + 0.026]]);
   const netzLos = netz([[GX - 0.04, 1.1, ZW + 0.02], [DX - 0.01, 0.99, ZW + 0.045], [DX, 0.985, ZW + 0.06]]);
   cab.add(netzDran, netzLos);
-  ut.tube(std$3(10132638, 0.6), 45e-4, [[DX, DY + 0.036, ZW + 0.02], [DX, 1.2, ZW + 75e-4], [DX + 0.03, 1.24, ZW + 75e-4], [-0.25, 1.24, ZW + 75e-4], [-0.224, 1.24, ZW + 0.025], [-0.212, 1.24, -0.045]]);
-  ut.tube(std$3(9408917), 35e-4, [[u(-0.05), B2 - 2e-3, ZB + 0.012], [u(-0.05), 1.29, ZW + 9e-3], [u(-0.03), 1.287, ZW + 75e-4], [-0.25, 1.29, ZW + 75e-4], [-0.224, 1.29, ZW + 0.025], [-0.212, 1.29, -0.045]]);
+  ut.tube(std$4(10132638, 0.6), 45e-4, [[DX, DY + 0.036, ZW + 0.02], [DX, 1.2, ZW + 75e-4], [DX + 0.03, 1.24, ZW + 75e-4], [-0.25, 1.24, ZW + 75e-4], [-0.224, 1.24, ZW + 0.025], [-0.212, 1.24, -0.045]]);
+  ut.tube(std$4(9408917), 35e-4, [[u(-0.05), B2 - 2e-3, ZB + 0.012], [u(-0.05), 1.29, ZW + 9e-3], [u(-0.03), 1.287, ZW + 75e-4], [-0.25, 1.29, ZW + 75e-4], [-0.224, 1.29, ZW + 0.025], [-0.212, 1.29, -0.045]]);
   for (const y of [1.24, 1.29]) ut.cyl(schwarz, -0.204, y, -0.045, 8e-3, 0.012, "x");
   ut.fertig(cab);
   const deckel2 = new THREE.Group();
@@ -2925,7 +2947,7 @@ function buildGsm(world2, cab) {
   dk.box(weiss, W - 15e-4, 0, DD / 2, 3e-3, H, DD);
   dk.box(weiss, W / 2, H / 2 - 15e-4, DD / 2, W, 3e-3, DD);
   dk.box(weiss, W / 2, -H / 2 + 15e-4, DD / 2, W, 3e-3, DD);
-  const praeg = std$3(15198177, 0.45);
+  const praeg = std$4(15198177, 0.45);
   for (const [y, r] of [[0.03, 0.045], [-0.052, 0.016]]) {
     dk.add(praeg, new THREE.TorusGeometry(r, 16e-4, 6, 48), W / 2, y, DD);
     dk.cyl(praeg, W / 2, y, DD + 4e-4, r - 1e-3, 8e-4, "z", 40);
@@ -3152,7 +3174,7 @@ function buildNrt(world2, car, roofY) {
   grp.position.set(-0.2, 0, -0.58);
   grp.rotation.y = Math.PI / 2;
   car.add(grp);
-  const nb = bau(), weiss = std$3(15856108, 0.5), galv = std$3(11120048, 0.4, 0.6);
+  const nb = bau(), weiss = std$4(15856108, 0.5), galv = std$4(11120048, 0.4, 0.6);
   nb.box(weiss, NX, NY, NZ, W, H, D);
   nb.box(galv, NX, roofY + 0.09, NZ - D / 2 - 2e-3, W + 0.03, 0.16, 4e-3);
   nb.box(galv, NX, roofY + 0.012, NZ - D / 2 - 0.032, W + 0.03, 4e-3, 0.06);
@@ -3208,7 +3230,7 @@ function buildNrt(world2, car, roofY) {
     c.fillText("STATUS", 330, 36);
     c.fillText("USV", 330, 58);
   }, NX, NY, ZF + 3e-4);
-  const knopf = still(new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.013, 8e-3, 24).rotateX(Math.PI / 2), std$3(12853280, 0.4)));
+  const knopf = still(new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.013, 8e-3, 24).rotateX(Math.PI / 2), std$4(12853280, 0.4)));
   knopf.position.set(NX - W / 2 + 300 / 2e3, NY + H / 2 - 150 / 2e3, ZF + 4e-3);
   grp.add(knopf);
   const statusM = led2(grp, NX - W / 2 + 318 / 2e3, NY + H / 2 - 31 / 2e3, ZF + 2e-3, 28e-4, 2162496), usvM = led2(grp, NX - W / 2 + 318 / 2e3, NY + H / 2 - 53 / 2e3, ZF + 2e-3, 28e-4, 2162496);
@@ -3356,7 +3378,7 @@ function tex(w, h, draw, aniso = 8) {
   t2.anisotropy = aniso;
   return t2;
 }
-const std$2 = (color, roughness = 0.6, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const std$3 = (color, roughness = 0.6, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
 const texMat = (t2, roughness = 0.6) => new THREE.MeshStandardMaterial({ map: t2, roughness, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
 function text(g, s, x, y, size, o = {}) {
   g.font = `${o.i ? "italic " : ""}${o.b ? "bold " : ""}${size}px ${o.f ?? "Arial, sans-serif"}`;
@@ -3413,10 +3435,10 @@ function barcode(g, x, y, w, h, seed = 7) {
   let r = seed;
   const rnd2 = () => (r = (r * 9301 + 49297) % 233280) / 233280;
   g.fillStyle = "#111";
-  for (let px = x; px < x + w; ) {
+  for (let px2 = x; px2 < x + w; ) {
     const b = 1 + Math.floor(rnd2() * 3);
-    if (rnd2() > 0.45) g.fillRect(px, y, b, h);
-    px += b + 1;
+    if (rnd2() > 0.45) g.fillRect(px2, y, b, h);
+    px2 += b + 1;
   }
 }
 function slotTex() {
@@ -4125,10 +4147,10 @@ const DOTS = {
   "^": ["00100", "00100", "01110", "01110", "11111", "11111", "00000"],
   "v": ["00000", "11111", "11111", "01110", "01110", "00100", "00100"]
 };
-function buildCabinet(world2, px, py, pz) {
+function buildCabinet(world2, px2, py, pz) {
   const s = world2.sim;
   const cab = new THREE.Group();
-  cab.position.set(px, py + 0.03, pz);
+  cab.position.set(px2, py + 0.03, pz);
   world2.scene.add(cab);
   world2.schrank = { obj: cab, adern: /* @__PURE__ */ new Map(), raus: [], belegt: /* @__PURE__ */ new Map(), draehte: [], neu: () => {
   }, tot: /* @__PURE__ */ new Set() };
@@ -4170,37 +4192,37 @@ function buildCabinet(world2, px, py, pz) {
     put(m, g);
   };
   const C = {
-    body: std$2(13882574, 0.55),
-    frame: std$2(12895679, 0.5),
-    plate: std$2(13028045, 0.4, 0.6),
-    rail: std$2(12830667, 0.3, 0.85),
-    duct: std$2(11842992, 0.75),
-    dev: std$2(15000799, 0.5),
-    devLight: std$2(14014161, 0.5),
-    toggle: std$2(3026995, 0.45),
-    black: std$2(1644827, 0.5),
-    dark: std$2(3882563, 0.55),
-    blue: std$2(2913487, 0.4),
-    relBase: std$2(1920407, 0.5),
-    orange: std$2(14705947, 0.5),
-    copper: std$2(12876356, 0.35, 0.8),
-    brass: std$2(13280332, 0.35, 0.8),
-    silver: std$2(12040893, 0.3, 0.85),
-    galv: std$2(11120048, 0.45, 0.8),
-    pcb: std$2(1927738, 0.55),
-    green: std$2(4102726, 0.55),
-    white: std$2(15856108, 0.55),
-    tab: std$2(3016464, 0.4),
-    red: std$2(12591642, 0.45),
-    z1: std$2(11968615, 0.35, 0.6),
-    grey: std$2(9343122, 0.5),
-    ctGrey: std$2(12567236, 0.5),
-    ctGrey2: std$2(11120049, 0.5),
-    ctDark: std$2(4935766, 0.5),
-    ctDark2: std$2(3882821, 0.5),
+    body: std$3(13882574, 0.55),
+    frame: std$3(12895679, 0.5),
+    plate: std$3(13028045, 0.4, 0.6),
+    rail: std$3(12830667, 0.3, 0.85),
+    duct: std$3(11842992, 0.75),
+    dev: std$3(15000799, 0.5),
+    devLight: std$3(14014161, 0.5),
+    toggle: std$3(3026995, 0.45),
+    black: std$3(1644827, 0.5),
+    dark: std$3(3882563, 0.55),
+    blue: std$3(2913487, 0.4),
+    relBase: std$3(1920407, 0.5),
+    orange: std$3(14705947, 0.5),
+    copper: std$3(12876356, 0.35, 0.8),
+    brass: std$3(13280332, 0.35, 0.8),
+    silver: std$3(12040893, 0.3, 0.85),
+    galv: std$3(11120048, 0.45, 0.8),
+    pcb: std$3(1927738, 0.55),
+    green: std$3(4102726, 0.55),
+    white: std$3(15856108, 0.55),
+    tab: std$3(3016464, 0.4),
+    red: std$3(12591642, 0.45),
+    z1: std$3(11968615, 0.35, 0.6),
+    grey: std$3(9343122, 0.5),
+    ctGrey: std$3(12567236, 0.5),
+    ctGrey2: std$3(11120049, 0.5),
+    ctDark: std$3(4935766, 0.5),
+    ctDark2: std$3(3882821, 0.5),
     ledG: new THREE.MeshStandardMaterial({ color: 4259680, emissive: 3211088, emissiveIntensity: 1.5 }),
-    lan: std$2(3106505, 0.45),
-    knob: std$2(1974049, 0.35),
+    lan: std$3(3106505, 0.45),
+    knob: std$3(1974049, 0.35),
     pocket: new THREE.MeshStandardMaterial({ color: 11186356, roughness: 0.3, transparent: true, opacity: 0.55 })
   };
   const slotMat = new THREE.MeshStandardMaterial({ map: slotTex(), roughness: 0.75, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
@@ -4541,10 +4563,10 @@ function buildCabinet(world2, px, py, pz) {
   for (const [x, y, w, h] of [[0, 1.4985, 0.33, 3e-3], [0, 1.1715, 0.33, 3e-3], [-0.1635, 1.335, 3e-3, 0.33], [0.1635, 1.335, 3e-3, 0.33]])
     real(C.tab, new THREE.BoxGeometry(w, h, 0.05), x, y, ZC - 0.025, tabDeckel);
   const scheibe = plane(new THREE.MeshBasicMaterial({ color: 9050670, transparent: true, premultipliedAlpha: true, blending: THREE.MultiplyBlending, depthWrite: false }), 0, 1.335, ZC + 4e-4, 0.33, 0.33, tabDeckel);
-  const druck = plane(new THREE.MeshStandardMaterial({ map: tableauTex(), roughness: 0.4, transparent: true, depthWrite: false }), 0, 1.335, ZC + 6e-4, 0.33, 0.33, tabDeckel);
+  const druck2 = plane(new THREE.MeshStandardMaterial({ map: tableauTex(), roughness: 0.4, transparent: true, depthWrite: false }), 0, 1.335, ZC + 6e-4, 0.33, 0.33, tabDeckel);
   scheibe.renderOrder = 1;
-  druck.renderOrder = 2;
-  druck.userData.noHit = true;
+  druck2.renderOrder = 2;
+  druck2.userData.noHit = true;
   world2.hit(scheibe, { label: "Tableau-Abdeckung (E: abnehmen / aufsetzen)", use: () => {
     tabDeckel.visible = !tabDeckel.visible;
     world2.act.toast(tabDeckel.visible ? "Tableau-Abdeckung aufgesetzt" : "Tableau-Abdeckung abgenommen: Hutschienen, Geräte und Adern liegen frei. E auf die leere Fläche setzt sie wieder auf");
@@ -5608,7 +5630,7 @@ function buildCabinet(world2, px, py, pz) {
       for (const c of new Set(ds.filter((d) => d.art !== "kamm").map((d) => d.c))) {
         let m = dMesh.get(c);
         if (!m) {
-          dMesh.set(c, m = new THREE.Mesh(new THREE.BufferGeometry(), c === GY ? gyD : std$2(c, 0.5)));
+          dMesh.set(c, m = new THREE.Mesh(new THREE.BufferGeometry(), c === GY ? gyD : std$3(c, 0.5)));
           m.userData.noHit = true;
           m.raycast = () => {
           };
@@ -5649,8 +5671,8 @@ function buildCabinet(world2, px, py, pz) {
     g.fillStyle = "#f0d01e";
     g.fillRect(0, 0, 4, 3);
   }, 1) });
-  for (const [c, gs] of wireGeo) still2(new THREE.Mesh(mergeGeometries(gs), c === GY ? gyMat : std$2(c, 0.5)));
-  const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), std$2(16777215, 0.6), inst.length);
+  for (const [c, gs] of wireGeo) still2(new THREE.Mesh(mergeGeometries(gs), c === GY ? gyMat : std$3(c, 0.5)));
+  const im = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), std$3(16777215, 0.6), inst.length);
   const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), col = new THREE.Color();
   inst.forEach((b, i) => {
     im.setMatrixAt(i, mtx.compose(new THREE.Vector3(b.x, b.y, b.z), q, new THREE.Vector3(b.w, b.h, b.d)));
@@ -5697,18 +5719,18 @@ function buildCabinet(world2, px, py, pz) {
   };
 }
 const VMAX$1 = 1.15;
-const std$1 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const std$2 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
 const M$2 = {
-  yellow: std$1(15909376),
-  galv: std$1(11120048, 0.45, 0.8),
-  black: std$1(1381653, 0.6),
-  klinke: std$1(10107676, 0.5),
-  grey: std$1(9343382),
-  brass: std$1(13280332, 0.35, 0.8),
-  rubber: std$1(2236962, 0.9),
-  feder: std$1(1907997, 0.35, 0.6),
-  blue: std$1(2051724),
-  dark: std$1(3816512, 0.7)
+  yellow: std$2(15909376),
+  galv: std$2(11120048, 0.45, 0.8),
+  black: std$2(1381653, 0.6),
+  klinke: std$2(10107676, 0.5),
+  grey: std$2(9343382),
+  brass: std$2(13280332, 0.35, 0.8),
+  rubber: std$2(2236962, 0.9),
+  feder: std$2(1907997, 0.35, 0.6),
+  blue: std$2(2051724),
+  dark: std$2(3816512, 0.7)
 };
 function box(p, m, x, y, z, w, h, d) {
   const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -5782,7 +5804,7 @@ function buildMechanik(w, m) {
     p.forEach((q, j) => i || j ? zahn.lineTo(q.x, q.y) : zahn.moveTo(q.x, q.y));
   }
   zahn.holes.push(new THREE.Path().absarc(0, 0, 0.064, 0, Math.PI * 2, true));
-  const kranz = new THREE.Mesh(platte(zahn, 5e-3), std$1(7040884, 0.4, 0.7));
+  const kranz = new THREE.Mesh(platte(zahn, 5e-3), std$2(7040884, 0.4, 0.7));
   kranz.position.x = 55e-4;
   sheave.add(kranz);
   const fw = [[50, 130], [230, 310]].map(([a0, a1]) => {
@@ -5825,7 +5847,7 @@ function buildMechanik(w, m) {
     cyl(G, M$2.galv, wand + 0.012, -0.22, zz, 0.012, 8e-3, "x", 6);
     box(G, M$2.blue, wand + 0.06, -0.19, zz, 0.1, 0.09, 6e-3).rotation.x = 0;
   }
-  const bogen = new THREE.Mesh(new THREE.TorusGeometry(0.1, 3e-3, 6, 40, Math.PI), std$1(9080208, 0.5, 0.6));
+  const bogen = new THREE.Mesh(new THREE.TorusGeometry(0.1, 3e-3, 6, 40, Math.PI), std$2(9080208, 0.5, 0.6));
   bogen.rotation.y = Math.PI / 2;
   G.add(bogen);
   box(G, M$2.galv, 0.046, -0.0315, 0, 2e-3, 0.087, 0.272);
@@ -5838,9 +5860,9 @@ function buildMechanik(w, m) {
   }
   cyl(G, M$2.galv, 0.048, 0, 0, 0.012, 2e-3, "x", 20);
   cyl(G, M$2.galv, 0.0525, 0, 0, 9e-3, 7e-3, "x", 6);
-  const rolle = cyl(G, M$2.grey, 0.042, -0.096, 0.075, 0.019, 0.016, "x", 24);
-  cyl(rolle, M$2.dark, 85e-4, 0, 0, 8e-3, 2e-3, "x", 16);
-  cyl(rolle, M$2.galv, 0.01, 0, 0, 4e-3, 3e-3, "x", 6);
+  const rolle2 = cyl(G, M$2.grey, 0.042, -0.096, 0.075, 0.019, 0.016, "x", 24);
+  cyl(rolle2, M$2.dark, 85e-4, 0, 0, 8e-3, 2e-3, "x", 16);
+  cyl(rolle2, M$2.galv, 0.01, 0, 0, 4e-3, 3e-3, "x", 6);
   for (const zz of [-0.105, 0, 0.11]) {
     cyl(G, M$2.galv, 0.0372, -0.108, zz, 7e-3, 16e-4, "x", 12);
     cyl(G, M$2.galv, 0.0398, -0.108, zz, 55e-4, 4e-3, "x", 6);
@@ -5860,11 +5882,11 @@ function buildMechanik(w, m) {
   box(G, M$2.galv, 0.02, -0.068, -0.141, 0.03, 0.02, 2e-3);
   cyl(G, M$2.galv, 0.02, -0.0755, -0.152, 55e-4, 4e-3, "y", 6);
   G.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, 4e-3, -0.196), new THREE.Vector3(0.02, -0.02, -0.215), new THREE.Vector3(-0.04, -0.11, -0.2), new THREE.Vector3(-0.124, -0.14, -0.18)]), 16, 35e-4, 6), M$2.grey));
-  const s31Box = box(G, std$1(13224904, 0.5), 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
+  const s31Box = box(G, std$2(13224904, 0.5), 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
   box(s31Box, M$2.dark, 0.0172, 0.016, 0, 1e-3, 2e-3, 0.03);
   w.label(s31Box, ["S3.1"], 0.0175, -6e-3, 0, 0.02, 9e-3, Math.PI / 2, "#f4f4f4", "#111", 30);
   box(G, M$2.galv, 0.02, -0.03, 0.146, 0.026, 0.03, 0.014);
-  cyl(G, std$1(15658730, 0.5), 0.02, -0.06, 0.168, 65e-4, 0.012, "y", 12);
+  cyl(G, std$2(15658730, 0.5), 0.02, -0.06, 0.168, 65e-4, 0.012, "y", 12);
   G.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, -0.066, 0.168), new THREE.Vector3(0.015, -0.1, 0.175), new THREE.Vector3(-0.05, -0.13, 0.17), new THREE.Vector3(-0.124, -0.14, 0.16)]), 16, 32e-4, 6), M$2.grey));
   const s31Stift = cyl(G, M$2.klinke, 0.02, 8e-3, 0.168, 4e-3, 0.016);
   const s31Feder = feder$1(G, 65e-4, 11e-4, 4, 0.02, -5e-3, 0.168);
@@ -5888,14 +5910,14 @@ function buildMechanik(w, m) {
       auge.rotation.y = Math.PI / 2;
       H.add(auge);
       cyl(H, M$2.galv, 0, -0.05, z, 4e-3, 0.2);
-      cyl(H, std$1(5592405, 0.5, 0.7), 6e-3, -0.23, z + 2e-3, 28e-4, 0.1);
+      cyl(H, std$2(5592405, 0.5, 0.7), 6e-3, -0.23, z + 2e-3, 28e-4, 0.1);
       box(H, M$2.brass, 6e-3, -0.25, z + 2e-3, 0.012, 0.012, 0.01);
       box(H, M$2.brass, 6e-3, -0.22, z + 2e-3, 0.012, 0.012, 0.01);
       const f2 = feder$1(H, 9e-3, 18e-4, 6, 0, 0.03, z);
       const top = group(H, 0, 0.1, z);
       cyl(top, M$2.galv, 0, 0, 0, 0.012, 3e-3);
       cyl(top, M$2.galv, 0, 5e-3, 0, 8e-3, 7e-3, "y", 6);
-      box(top, std$1(12591642), 0, 0.012, 0, 2e-3, 8e-3, 0.012);
+      box(top, std$2(12591642), 0, 0.012, 0, 2e-3, 8e-3, 0.012);
       teile.push({ f: f2, top });
     }
     const ring = [];
@@ -5914,24 +5936,24 @@ function buildMechanik(w, m) {
   });
   let a = 0, vAlt = s.v;
   const kraft = (fx) => (fx === m.ROPE_L ? (600 + 630 * s.last) * (9.81 + a) : (600 + 315) * (9.81 - a)) / 12;
-  const roof = 2.4, px = m.x0 - 0.04;
+  const roof = 2.4, px2 = m.x0 - 0.04;
   box(car, M$2.galv, m.x0 - 0.02, roof + 0.06, 0.25, 0.04, 0.12, 0.06);
-  const hebel = group(car, px, roof + 0.1, 0.25);
-  box(hebel, M$2.galv, -(px - m.GB_X) / 2, 0, 0, px - m.GB_X + 0.02, 0.035, 6e-3);
+  const hebel = group(car, px2, roof + 0.1, 0.25);
+  box(hebel, M$2.galv, -(px2 - m.GB_X) / 2, 0, 0, px2 - m.GB_X + 0.02, 0.035, 6e-3);
   box(hebel, M$2.galv, -0.035, 0.012, 9e-3, 0.13, 0.026, 5e-3).rotation.z = -0.55;
   for (const x of [0, -0.07]) cyl(hebel, M$2.galv, x, x ? 0.04 : 0, 0.013, 9e-3, 4e-3, "z", 6);
-  cyl(hebel, M$2.black, -(px - m.GB_X), 0.045, 0, 8e-3, 0.05);
-  box(hebel, M$2.galv, -(px - m.GB_X), 0, 0, 0.03, 0.04, 0.022);
+  cyl(hebel, M$2.black, -(px2 - m.GB_X), 0.045, 0, 8e-3, 0.05);
+  box(hebel, M$2.galv, -(px2 - m.GB_X), 0, 0, 0.03, 0.04, 0.022);
   cyl(hebel, M$2.galv, 0, 0, 0, 7e-3, 0.03, "z");
-  const hFeder = feder$1(car, 8e-3, 16e-4, 5, px - 0.1, roof + 0.1, 0.25);
-  box(car, M$2.galv, px - 0.1, roof + 0.172, 0.262, 0.03, 6e-3, 0.035);
-  box(car, M$2.galv, px - 0.1, roof + 0.11, 0.278, 0.03, 0.13, 6e-3);
+  const hFeder = feder$1(car, 8e-3, 16e-4, 5, px2 - 0.1, roof + 0.1, 0.25);
+  box(car, M$2.galv, px2 - 0.1, roof + 0.172, 0.262, 0.03, 6e-3, 0.035);
+  box(car, M$2.galv, px2 - 0.1, roof + 0.11, 0.278, 0.03, 0.13, 6e-3);
   const zug = stab(car, M$2.galv, 4e-3);
   const s71 = box(car, M$2.grey, m.x0 - 0.03, roof + 0.05, 0.14, 0.03, 0.05, 0.03);
   const s71Hebel = group(car, m.x0 - 0.03, roof + 0.075, 0.155);
   box(s71Hebel, M$2.black, 0, 0.012, 0.035, 4e-3, 4e-3, 0.07);
   const keile = [];
-  const keilMat = std$1(12591642, 0.5);
+  const keilMat = std$2(12591642, 0.5);
   for (const x of [m.CX - 0.72, m.CX + 0.69]) for (const z of [-0.0103, 0.0103]) keile.push(box(car, keilMat, x, -0.39, z, 0.028, 0.06, 35e-4));
   const sync = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1, 0.03), M$2.blue);
   car.add(sync);
@@ -5949,23 +5971,23 @@ function buildMechanik(w, m) {
   let fh2 = 0;
   const piv = w.spannArm, sp = w.gliedObj["S10.1"];
   let armW = 0;
-  const RY2 = 2.3, rx = m.x1 + 0.115, ES_Z = 0.78;
-  box(car, M$2.galv, m.x1 + 0.02, 2.25, ES_Z, 0.02, 0.12, 0.05);
-  const s61 = box(car, std$1(9343382), m.x1 + 0.05, 2.25, ES_Z, 0.04, 0.07, 0.04);
-  const esH = group(car, m.x1 + 0.07, 2.27, ES_Z);
-  const rp = new THREE.Vector3(rx - (m.x1 + 0.07), RY2 - 2.27, 0);
+  const RY2 = 2.3, rx = m.x0 - 0.115, ES_Z = 0.78;
+  box(car, M$2.galv, m.x0 - 0.02, 2.25, ES_Z, 0.02, 0.12, 0.05);
+  const s61 = box(car, std$2(9343382), m.x0 - 0.05, 2.25, ES_Z, 0.04, 0.07, 0.04);
+  const esH = group(car, m.x0 - 0.07, 2.27, ES_Z);
+  const rp = new THREE.Vector3(rx - (m.x0 - 0.07), RY2 - 2.27, 0);
   spanne(stab(esH, M$2.black, 3e-3), new THREE.Vector3(), rp);
   const esRolle = cyl(esH, M$2.rubber, rp.x, rp.y, 0, 0.012, 0.012, "z");
   w.hit(s61, { label: "S6.1 Notendschalter (Rollenhebel)", info: () => w.gliedInfo("S6.1") });
   w.anker.set("S6.1", [{ obj: s61, zone: "korb" }]);
   s61.userData.anker = "S6.1";
   w.gliedObj["S6.1"] = s61;
-  const kurveX = rx + 0.012 + 4e-3, kurve = (y0, dir) => {
+  const kurveX = rx - 0.012 - 4e-3, kurve = (y0, dir) => {
     const yA = y0 + dir * 0.04, yB = y0 + dir * 0.12, yEnd = dir > 0 ? m.TOP - 0.25 : yB - 1;
-    const rampe = box(sc, M$2.galv, kurveX - 6e-3, (yA + yB) / 2, ES_Z, 6e-3, Math.abs(yB - yA) + 0.01, 0.04);
-    rampe.rotation.z = dir * Math.atan2(0.012, 0.08);
-    const schiene = box(sc, M$2.galv, kurveX - 0.012, (yB + yEnd) / 2, ES_Z, 6e-3, Math.abs(yEnd - yB), 0.04);
-    for (const yy of [yB + (yEnd - yB) * 0.2, yB + (yEnd - yB) * 0.8]) box(sc, M$2.galv, (kurveX + 0.9) / 2, yy, ES_Z, 0.9 - kurveX, 0.03, 0.03);
+    const rampe = box(sc, M$2.galv, kurveX + 6e-3, (yA + yB) / 2, ES_Z, 6e-3, Math.abs(yB - yA) + 0.01, 0.04);
+    rampe.rotation.z = -dir * Math.atan2(0.012, 0.08);
+    const schiene = box(sc, M$2.galv, kurveX + 0.012, (yB + yEnd) / 2, ES_Z, 6e-3, Math.abs(yEnd - yB), 0.04);
+    for (const yy of [yB + (yEnd - yB) * 0.2, yB + (yEnd - yB) * 0.8]) box(sc, M$2.galv, (kurveX + SX0) / 2, yy, ES_Z, kurveX - SX0, 0.03, 0.03);
     for (const o of [rampe, schiene]) w.hit(o, { label: `Schaltkurve Notendschalter ${dir > 0 ? "oben" : "unten"}`, info: info(
       `Schaltkurve S6.1 ${dir > 0 ? "oben" : "unten"}`,
       "Fährt die Kabine über die Endhaltestelle hinaus, läuft die Rolle von S6.1 auf diese Kurve. Ab 12 cm Überfahrt ist der Schalter offen und der Sicherheitskreis unterbrochen.",
@@ -5993,7 +6015,7 @@ function buildMechanik(w, m) {
       stoessel.position.y = -0.062 - (s.y101T > 0 ? 8e-3 : 0);
       s31Stift.position.y = 8e-3 + (klinke ? 6e-3 : 0);
       s31Feder.scale.y = klinke ? 4e-3 : 0.01;
-      rolle.rotation.x = -weg2 / 0.019;
+      rolle2.rotation.x = -weg2 / 0.019;
       for (const h of aufh) {
         const F = kraft(h.fx);
         h.teile.forEach((t2, i) => {
@@ -6020,7 +6042,7 @@ function buildMechanik(w, m) {
       piv.rotation.x = armW;
       sp.rotation.x = -weg2 / 0.1;
       es2 += ((s.glied("S6.1").closed ? 0 : 1) - es2) * k2;
-      esH.rotation.z = 12 * es2 * rad;
+      esH.rotation.z = -12 * es2 * rad;
       if (es2 > 0.05) esRolle.rotation.z = -weg2 / 0.012;
     }
   };
@@ -9403,7 +9425,7 @@ function buildInspektion(w, c) {
   };
 }
 function platineTex() {
-  const W = 1500, H = 840, px = (bu) => bu * W, py = (bv) => bv * H, s = W / BW;
+  const W = 1500, H = 840, px2 = (bu) => bu * W, py = (bv) => bv * H, s = W / BW;
   return leinwand$1(W, H, (g) => {
     g.fillStyle = "#1b6535";
     g.fillRect(0, 0, W, H);
@@ -9435,35 +9457,35 @@ function platineTex() {
     g.textBaseline = "middle";
     g.font = "bold 24px Arial";
     for (const st of ST) {
-      const m = stMass(st), cx = px(st.bu), cy = py(st.bv), ww = m.w * s + 10, hh = m.d * s + 10;
+      const m = stMass(st), cx = px2(st.bu), cy = py(st.bv), ww = m.w * s + 10, hh = m.d * s + 10;
       g.strokeRect(cx - ww / 2, cy - hh / 2, ww, hh);
       const [tx2, ty] = st.dir === "z-" ? [cx, cy + hh / 2 + 16] : st.dir === "z+" ? [cx, cy - hh / 2 - 16] : st.dir === "x-" ? [cx + ww / 2 + 26, cy] : st.dir === "x+" ? [cx - ww / 2 - 26, cy] : [cx - ww / 2 - 26, cy - hh / 2 + 10];
       g.fillText(st.id, tx2, ty);
     }
     for (const [id, bu, bv, quer] of RELAIS) {
       const ww = (quer ? 0.0102 : 0.029) * s + 8, hh = (quer ? 0.02 : 0.0127) * s + 8;
-      g.strokeRect(px(bu) - ww / 2, py(bv) - hh / 2, ww, hh);
-      g.fillText(id, px(bu) + (quer ? -40 : ww / 2 + 22), py(bv));
+      g.strokeRect(px2(bu) - ww / 2, py(bv) - hh / 2, ww, hh);
+      g.fillText(id, px2(bu) + (quer ? -40 : ww / 2 + 22), py(bv));
     }
     g.font = "bold 18px Arial";
-    for (const [id, bv] of JUMPER) g.fillText(id, px(0.25) - 34, py(bv));
-    for (const [, txt2, bu, bv] of LED_POS) g.fillText(txt2, px(bu), py(bv) - 18);
+    for (const [id, bv] of JUMPER) g.fillText(id, px2(0.25) - 34, py(bv));
+    for (const [, txt2, bu, bv] of LED_POS) g.fillText(txt2, px2(bu), py(bv) - 18);
     g.font = "bold 40px Arial";
-    g.fillText("Alhamdan", px(0.345), py(0.71));
+    g.fillText("Alhamdan", px2(0.345), py(0.71));
     g.font = "bold 26px Arial";
-    g.fillText("FSM-2  Rev. 2", px(0.345), py(0.765));
+    g.fillText("FSM-2  Rev. 2", px2(0.345), py(0.765));
     g.font = "bold 22px Arial";
-    g.fillText("230 V~", px(0.8), py(0.43));
-    g.fillText("24 V", px(0.6), py(0.3));
+    g.fillText("230 V~", px2(0.8), py(0.43));
+    g.fillText("24 V", px2(0.6), py(0.3));
     g.fillStyle = "#f7f7f2";
-    g.fillRect(px(0.3) - 48, py(0.45) - 18, 96, 36);
+    g.fillRect(px2(0.3) - 48, py(0.45) - 18, 96, 36);
     g.fillStyle = "#222";
     g.font = "bold 18px Arial";
-    g.fillText("11/2015", px(0.3), py(0.45));
+    g.fillText("11/2015", px2(0.3), py(0.45));
     g.fillStyle = "#2e9d4c";
-    g.fillRect(px(0.53) - 52, py(0.585) - 17, 104, 34);
+    g.fillRect(px2(0.53) - 52, py(0.585) - 17, 104, 34);
     g.fillStyle = "#fff";
-    g.fillText("AOI geprüft", px(0.53), py(0.585));
+    g.fillText("AOI geprüft", px2(0.53), py(0.585));
     for (const [x, y] of [[24, 24], [W - 24, 24], [24, H - 24], [W - 24, H - 24]]) {
       g.fillStyle = "#d9b44a";
       g.beginPath();
@@ -9539,12 +9561,520 @@ function schildTex() {
     block("X200 / X24 Hutschiene", REIHE.filter(([id, a]) => id && a !== "end" && a !== "leer").map(([id]) => `${id}: ${KL_TEXT[id] ?? "Reserve"}`));
   });
 }
-const SX0 = -1.05, SX1 = 0.9, SZ = 0.95, WALL = 0.2, TOP = floorY(N - 1) + 3.4;
+const px = (...p) => p.map(([x, y]) => [0.26 - (1575 - x) * 275e-6, (1130 - y) * 275e-6]);
+const std$1 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const zink = std$1(14672612, 0.34, 0.55), gelbzink = std$1(15131595, 0.32, 0.55), wagen = std$1(2170139, 0.55, 0.3), alu = std$1(12896202, 0.35, 0.8), rolle = std$1(1052688, 0.45);
+const messing = std$1(13280332, 0.35, 0.85), erde = std$1(9418026, 0.55);
+const klar = new THREE.MeshStandardMaterial({ color: 14674674, roughness: 0.08, transparent: true, opacity: 0.3, depthWrite: false });
+const druck = (bg, zeilen2, strich = false) => new THREE.MeshStandardMaterial({ roughness: 0.6, map: canvas$1(128, 128, (g) => {
+  g.fillStyle = bg;
+  g.fillRect(0, 0, 128, 128);
+  g.fillStyle = "#111";
+  g.font = "bold 13px Arial";
+  zeilen2.forEach((t2, i) => g.fillText(t2, 6, 18 + i * 17));
+  if (strich) for (let x = 12; x < 116; x += 2 + x * 7 % 3) g.fillRect(x, 92, 1 + x * 13 % 2, 26);
+}) });
+const schildA = druck("#f4f4f0", ["Alhamdan Türen", "S2R  1000 x 2100", "Blatt 39 mm", "RAL 7032", "EN 81-58  E120"], true);
+const schildB = druck("#f4f4f0", ["Alhamdan Türen", "S2L  1000 x 2100", "Blatt 39 mm", "RAL 7032", "EN 81-58  E120"], true);
+const typGelb = druck("#e8cf2a", ["Verriegelung für", "Schiebetüren", "Typ AH153-SX", "CE  0051", "Alhamdan"]);
+const typWeiss = druck("#f4f4f0", ["Artikel", "AH153-05", "Alhamdan", "Datum 23/10"], true);
+const einstell = new THREE.MeshStandardMaterial({ roughness: 0.6, map: canvas$1(128, 72, (g) => {
+  g.fillStyle = "#141414";
+  g.fillRect(0, 0, 128, 72);
+  g.strokeStyle = "#ddd";
+  g.lineWidth = 1.5;
+  g.strokeRect(8, 8, 46, 34);
+  g.beginPath();
+  g.moveTo(18, 48);
+  g.lineTo(18, 62);
+  g.moveTo(44, 48);
+  g.lineTo(44, 62);
+  g.stroke();
+  g.fillStyle = "#ddd";
+  g.font = "bold 9px Arial";
+  g.fillText("A", 4, 66);
+  g.fillText("X", 24, 68);
+  g.fillStyle = "#999";
+  for (let y = 10; y < 66; y += 4) g.fillRect(62, y, 58 - y * 7 % 13, 1.6);
+}) });
+const spritz = new THREE.MeshStandardMaterial({ roughness: 0.6, map: canvas$1(96, 64, (g) => {
+  g.fillStyle = "#f2c200";
+  g.fillRect(0, 0, 96, 64);
+  g.strokeStyle = "#c0261e";
+  g.lineWidth = 6;
+  g.beginPath();
+  g.arc(48, 30, 22, 0, 7);
+  g.moveTo(33, 15);
+  g.lineTo(63, 45);
+  g.stroke();
+  g.fillStyle = "#111";
+  g.font = "bold 10px Arial";
+  g.fillText("nicht ölen", 26, 62);
+}) });
+const federn = /* @__PURE__ */ new Map();
+function federForm(r, windungen, draht) {
+  let g = federn.get(r);
+  if (!g) {
+    const c = new THREE.CatmullRomCurve3(Array.from({ length: windungen * 8 + 1 }, (_, n) => {
+      const t2 = n / (windungen * 8), a = t2 * windungen * Math.PI * 2;
+      return new THREE.Vector3(t2, r * Math.cos(a), r * Math.sin(a));
+    }));
+    federn.set(r, g = new THREE.TubeGeometry(c, windungen * 8, draht, 5, false));
+  }
+  return g;
+}
+function rahmen$1(w, g, sgn, zo = 0) {
+  const Z = (a) => sgn * (a - zo), V2 = (u, v, a) => new THREE.Vector3(-u, v, Z(a));
+  const f2 = {
+    g,
+    Z,
+    V: V2,
+    box: (mat, u, v, a, b, h, t2) => w.box(g, mat, -u, v, Z(a), b, h, t2),
+    cyl: (mat, u, v, a, r, h, achse = "z", seg2 = 20) => w.cyl(g, mat, -u, v, Z(a), r, h, achse, seg2),
+    /** Blechteil: Umriss [u, v], |z| von a0 bis a1; Löcher [u, v, r] oder Langlöcher [u0, v, u1, r]; (ou, ov) = Nullpunkt der Gruppe */
+    blech: (mat, umriss, a0, a1, loecher = [], ou = 0, ov = 0) => {
+      const s = new THREE.Shape(umriss.map(([u, v]) => new THREE.Vector2(ou - u, v - ov)));
+      for (const l of loecher) {
+        const p = new THREE.Path();
+        if (l.length === 3) p.absarc(ou - l[0], l[1] - ov, l[2], 0, Math.PI * 2, true);
+        else {
+          const x0 = ou - l[2], x1 = ou - l[0], y = l[1] - ov;
+          p.absarc(x1, y, l[3], -Math.PI / 2, Math.PI / 2, false);
+          p.absarc(x0, y, l[3], Math.PI / 2, -Math.PI / 2, false);
+        }
+        s.holes.push(p);
+      }
+      const geo = new THREE.ExtrudeGeometry(s, { depth: a1 - a0, bevelEnabled: false, curveSegments: 8 });
+      geo.translate(0, 0, -(a1 - a0) / 2);
+      const m = new THREE.Mesh(geo, mat);
+      m.position.z = Z((a0 + a1) / 2);
+      g.add(m);
+      return m;
+    },
+    /** Sechskantschraube mit Scheibe, Auflagefläche bei |z| = a, Kopf zur Kabine */
+    schraube: (u, v, a, r = 55e-4) => {
+      f2.cyl(M$1.galv, u, v, a - 8e-4, r * 1.6, 16e-4, "z", 16);
+      f2.cyl(M$1.galv, u, v, a - 36e-4, r, 4e-3, "z", 6);
+    },
+    rohr: (mat, pts, r) => {
+      const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(([u, v, a]) => V2(u, v, a))), 24, r, 6), mat);
+      g.add(m);
+      return m;
+    },
+    /** Laufrolle mit schwarzem Kunststoffreifen, Nabe und Schraube, Vorderseite bei |z| = a0 */
+    rad: (u, v, a0, a1, r) => {
+      f2.cyl(rolle, u, v, (a0 + a1) / 2, r, a1 - a0, "z", 28);
+      f2.cyl(wagen, u, v, a0 - 2e-4, r * 0.66, 6e-4, "z", 24);
+      f2.cyl(M$1.galv, u, v, a0 - 6e-4, r * 0.42, 12e-4, "z", 20);
+      f2.cyl(M$1.galv, u, v, a0 - 16e-4, r * 0.24, 22e-4, "z", 6);
+    }
+  };
+  return f2;
+}
+function schachttuer(w, s, y, sgn) {
+  const yh = y + DOOR_H;
+  const blatt = (dz) => {
+    const zp = SZ - 0.015 - dz, p = w.box(s, M$1.steel, CX + (dz ? -0.25 : 0.25), y + DOOR_H / 2, sgn * zp, DOOR_W / 2 + 0.02, DOOR_H, 0.025, true, true);
+    w.box(p, M$1.ral7032, 0, 0, -sgn * 0.0135, DOOR_W / 2 + 0.02, DOOR_H, 2e-3).userData.noHit = true;
+    const hg = new THREE.Group();
+    hg.position.y = DOOR_H / 2;
+    p.add(hg);
+    return { p, hg, zp, f: rahmen$1(w, hg, sgn, zp) };
+  };
+  const slow = blatt(0), fast = blatt(0.035);
+  const oese = (g, x, z) => {
+    const o = new THREE.Mesh(new THREE.TorusGeometry(8e-3, 17e-4, 6, 16), M$1.galv);
+    o.position.set(x, 0.137, z);
+    g.add(o);
+  };
+  for (const b of [slow, fast]) {
+    const f22 = b.f, a = b.zp - 0.0145, as = b === fast ? a + 18e-4 : a;
+    f22.box(M$1.ral7032, 0, -1.12, a - 5e-4, 0.11, 1.8, 1e-3);
+    for (const u of [-0.03, 0, 0.03]) f22.box(M$1.ral7032, u, -1.12, a - 15e-4, 0.014, 1.74, 3e-3);
+    f22.box(M$1.ral7032, 0, -0.125, a - 15e-4, 0.5, 0.012, 3e-3);
+    f22.box(M$1.ral7032, -0.244, -1.11, a - 15e-4, 0.026, 1.96, 3e-3);
+    f22.box(M$1.ral7032, 0, -1.95, a - 15e-4, 0.36, 0.022, 3e-3);
+    for (const u of [-0.19, 0.19]) {
+      f22.box(rolle, u, -2.107, b.zp, 0.05, 0.016, 9e-3);
+      f22.schraube(u, -2.07, a, 4e-3);
+    }
+    f22.box(sgn > 0 ? schildA : schildB, 6e-3, -0.055, a - 3e-4, 0.066, 0.07, 4e-4);
+    for (const d of [-1, 1]) {
+      for (const [u, v] of [[0.122, -0.016], [0.161, -0.01]]) f22.box(wagen, d * u, v, a - 3e-4, 0.028, 0.013, 4e-4);
+      f22.schraube(d * 0.122, -0.016, as, 6e-3);
+      f22.cyl(M$1.galv, d * 0.161, -0.01, a - 15e-4, 45e-4, 3e-3);
+      f22.schraube(d * 0.181, -0.024, as, 6e-3);
+      f22.schraube(d * 0.199, -7e-3, as, 0.011);
+    }
+  }
+  const lochbild = [
+    [-0.21, 0.115, 6e-3],
+    [-0.18, 0.131, 25e-4],
+    [-0.14, 0.131, 25e-4],
+    [-0.11, 0.131, 25e-4],
+    [-0.085, 0.106, -0.044, 6e-3],
+    [-0.19, 0.076, 25e-4],
+    [-0.16, 0.076, 25e-4],
+    [-0.12, 0.076, 25e-4],
+    [-0.09, 0.076, 25e-4],
+    [0, 0.13, 3e-3],
+    [0.02, 0.012, 25e-4],
+    [-0.11, 0.012, 25e-4]
+  ];
+  const wagenForm = (f22, a0) => {
+    f22.blech(wagen, [[-0.258, 0], [0.258, 0], [0.258, 0.146], [-0.258, 0.146]], a0, a0 + 4e-3, lochbild);
+    f22.box(einstell, -0.071, 0.045, a0 - 3e-4, 0.088, 0.048, 4e-4);
+    for (const u of [-0.2, 0.2]) {
+      f22.cyl(rolle, u, 0.094, a0 + 0.0125, 0.032, 0.012, "z", 28);
+      f22.cyl(M$1.galv, u, 0.094, a0 + 0.0125, 0.013, 0.014, "z", 18);
+      f22.cyl(rolle, u, 1e-3, a0 + 0.0125, 0.011, 0.012, "z", 14);
+      f22.schraube(u, 0.094, a0, 65e-4);
+      f22.schraube(u, 4e-3, a0, 5e-3);
+    }
+  };
+  wagenForm(slow.f, 0.9235);
+  wagenForm(fast.f, 0.902);
+  for (const d of [-1, 1]) fast.f.blech(wagen, [[d * 0.222, 4e-3], [d * 0.258, 4e-3], [d * 0.258, -0.025], [d * 0.222, -0.025]], 0.8845, 0.8855);
+  for (const d of [-1, 1]) fast.f.schraube(d * 0.24, -0.011, 0.8845, 75e-4);
+  const f2 = fast.f;
+  f2.blech(
+    gelbzink,
+    px(
+      [850, 470],
+      [955, 478],
+      [975, 575],
+      [1180, 575],
+      [1215, 660],
+      [1215, 740],
+      [1265, 800],
+      [1265, 870],
+      [1470, 875],
+      [1470, 905],
+      [1390, 965],
+      [1290, 965],
+      [1240, 1015],
+      [1200, 1015],
+      [1150, 965],
+      [1050, 965],
+      [1010, 1015],
+      [965, 1015],
+      [960, 960],
+      [885, 900],
+      [850, 600]
+    ),
+    0.899,
+    0.902,
+    [[0.092, 0.149, 26e-4], [0.139, 0.149, 26e-4], [0.101, 0.04, 33e-4], [0.165, 0.04, 33e-4]]
+  );
+  for (const [u, v] of px([1140, 645], [1140, 845], [940, 730], [900, 845])) f2.schraube(u, v, 0.899, 62e-4);
+  f2.box(typGelb, 0.143, 0.1035, 0.8987, 0.028, 0.033, 4e-4);
+  f2.box(typWeiss, 0.111, 0.086, 0.8987, 0.03, 0.034, 4e-4);
+  {
+    const [[u, v]] = px([918, 652]);
+    f2.cyl(M$1.blueCable, u, v, 0.894, 0.0105, 0.01, "z", 24);
+    f2.cyl(M$1.white, u, v, 0.8885, 55e-4, 2e-3);
+    f2.cyl(M$1.red, u, v - 1e-3, 0.8872, 18e-4, 1e-3);
+    const [[u2, v2]] = px([945, 735]);
+    f2.cyl(M$1.galv, u2, v2, 0.894, 77e-4, 0.01);
+    f2.cyl(M$1.dark, u2, v2, 0.8887, 34e-4, 1e-3);
+  }
+  f2.blech(gelbzink, px([1e3, 878], [1450, 872], [1470, 890], [1470, 915], [1420, 965], [1e3, 962]), 0.897, 0.899);
+  for (const [x0, x1] of [[1040, 1145], [1165, 1275]]) {
+    const [[u0, v], [u1]] = px([x0, 913], [x1, 913]);
+    f2.box(M$1.dark, (u0 + u1) / 2, v, 0.8968, u1 - u0, 9e-3, 4e-4);
+  }
+  for (const [u, v] of px([1090, 915], [1220, 915])) {
+    f2.schraube(u, v, 0.897, 58e-4);
+    f2.box(M$1.red, u + 2e-3, v - 0.011, 0.8965, 3e-3, 8e-3, 5e-4);
+  }
+  {
+    const [[u, v], [u2, v2]] = px([1355, 945], [1438, 895]);
+    f2.rad(u, v, 0.88, 0.893, 0.019);
+    f2.cyl(M$1.galv, u, v, 0.895, 6e-3, 6e-3);
+    f2.schraube(u2, v2, 0.897, 48e-4);
+  }
+  f2.cyl(M$1.galv, 0.206, 0.021, 0.894, 45e-4, 0.042, "x", 10);
+  f2.box(alu, 0.21, 0.021, 0.894, 0.015, 0.015, 0.014);
+  f2.cyl(M$1.galv, 0.2215, 0.021, 0.894, 7e-3, 6e-3, "x", 6);
+  f2.cyl(rolle, 0.236, 0.021, 0.894, 85e-4, 0.018, "x", 14);
+  f2.box(alu, 0.2525, 0.035, 0.895, 0.015, 0.043, 0.012);
+  for (const v of [0.046, 0.022]) f2.schraube(0.2525, v, 0.889, 65e-4);
+  {
+    const [[u, v]] = px([830, 1050]);
+    f2.cyl(M$1.yellow, u, v, 0.9, 4e-3, 4e-3);
+  }
+  const PU = 0.073, PV = 0.171;
+  const hebel = new THREE.Group();
+  hebel.position.set(-PU, PV, 0);
+  fast.hg.add(hebel);
+  const h = rahmen$1(w, hebel, sgn, fast.zp);
+  const H = (mat, umriss, a0, a1) => h.blech(mat, umriss, a0, a1, [], PU, PV);
+  const rel = (...p) => px(...p).map(([u, v]) => [u - PU, v - PV]);
+  H(zink, px(
+    [675, 480],
+    [868, 430],
+    [880, 455],
+    [955, 478],
+    [972, 515],
+    [975, 545],
+    [1175, 552],
+    [1190, 560],
+    [1300, 590],
+    [1375, 620],
+    [1380, 645],
+    [1355, 665],
+    [1240, 640],
+    [1175, 600],
+    [975, 605],
+    [890, 608],
+    [888, 945],
+    [762, 945],
+    [728, 800],
+    [705, 640],
+    [690, 560]
+  ), 0.8935, 0.8965);
+  H(gelbzink, px([1169, 555], [1164, 484], [1287, 522], [1300, 590], [1190, 560]), 0.8936, 0.8964);
+  H(zink, px(
+    [1355, 645],
+    [1500, 645],
+    [1505, 690],
+    [1540, 740],
+    [1590, 745],
+    [1600, 690],
+    [1640, 700],
+    [1665, 735],
+    [1640, 780],
+    [1560, 802],
+    [1500, 800],
+    [1440, 770],
+    [1400, 720]
+  ), 0.8937, 0.8963);
+  h.box(rolle, 0.228 - PU, 0.1385 - PV, 0.888, 0.044, 7e-3, 0.014);
+  for (const u of [0.216, 0.234]) h.cyl(messing, u - PU, 0.1475 - PV, 0.887, 22e-4, 0.011, "y", 10);
+  h.box(messing, 0.225 - PU, 0.1432 - PV, 0.887, 0.022, 25e-4, 4e-3);
+  for (const [u, v] of rel([1392, 655], [1505, 660])) h.schraube(u, v, 0.8935, 35e-4);
+  {
+    const [[u, v]] = rel([778, 642]);
+    h.rad(u, v, 0.88, 0.893, 0.0198);
+  }
+  for (const [u, v] of rel([765, 545], [765, 742])) h.cyl(gelbzink, u, v, 0.892, 69e-4, 3e-3, "z", 20);
+  h.cyl(gelbzink, 0, 0, 0.892, 0.0132, 3e-3, "z", 28);
+  h.cyl(M$1.galv, 0, 0, 0.8895, 47e-4, 4e-3, "z", 16);
+  {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(83e-4, 11e-4, 6, 20, Math.PI * 1.75), M$1.dark);
+    ring.position.z = h.Z(0.8902);
+    hebel.add(ring);
+  }
+  for (const [u, v] of rel([1190, 575], [1245, 575])) h.cyl(M$1.dark, u, v, 0.893, 36e-4, 15e-4, "z", 12);
+  verschmelzen(hebel);
+  {
+    const m = slow.f, v = 0.175, R2 = 0.02, zm = 0.92;
+    const xr = 0.235, xl = -0.325;
+    for (const x of [xr, xl]) {
+      m.cyl(rolle, -x, v, zm, 0.021, 0.012, "y", 24);
+      m.cyl(M$1.galv, -x, v, zm, 65e-4, 0.018, "y", 12);
+      m.cyl(M$1.galv, -x, v + 95e-4, zm, 45e-4, 3e-3, "y", 6);
+    }
+    m.box(M$1.galv, -xr, 0.158, 0.9255, 0.02, 0.028, 4e-3);
+    m.schraube(-xr, 0.147, 0.9235, 4e-3);
+    m.box(M$1.galv, 0.29, 0.157, 0.928, 0.11, 0.012, 3e-3);
+    m.box(M$1.galv, -xl, 0.165, 0.928, 0.014, 0.02, 4e-3);
+    m.schraube(0.245, 0.157, 0.9265, 4e-3);
+    m.box(M$1.red, 0.262, 0.157, 0.9262, 0.014, 0.01, 4e-4);
+    const pts = [];
+    for (const [x, t0] of [[xr, -Math.PI / 2], [xl, Math.PI / 2]]) for (let i = 0; i <= 8; i++) {
+      const t2 = t0 + Math.PI * i / 8;
+      pts.push(new THREE.Vector3(x + R2 * Math.cos(t2), v, m.Z(zm + R2 * Math.sin(t2))));
+    }
+    const weg2 = new THREE.CurvePath();
+    pts.forEach((p, i) => weg2.add(new THREE.LineCurve3(p, pts[(i + 1) % pts.length])));
+    slow.hg.add(new THREE.Mesh(new THREE.TubeGeometry(weg2, 120, 18e-4, 6, true), M$1.rope));
+    fast.f.box(M$1.galv, -0.2, 0.159, 0.905, 0.024, 0.04, 4e-3);
+    fast.f.box(M$1.galv, -0.2, v, 0.9, 0.034, 0.018, 9e-3);
+    for (const u of [-0.212, -0.188]) fast.f.schraube(u, v, 0.8955, 32e-4);
+    m.cyl(M$1.galv, -0.22, 0.137, 0.931, 42e-4, 0.014);
+    oese(slow.hg, 0.22, sgn * (0.935 - slow.zp));
+  }
+  for (const b of [slow, fast]) verschmelzen(b.hg === fast.hg ? stillGruppe(b.hg, hebel) : b.hg);
+  const kg = new THREE.Group();
+  kg.position.set(CX - 0.25, yh, 0);
+  s.add(kg);
+  const k2 = rahmen$1(w, kg, sgn);
+  const uSt = CX - 0.25 - (SX1 - 3e-3), uZu = 0.42, uM = (uSt + uZu) / 2, L = uZu - uSt;
+  k2.box(M$1.hdrKopf, uM, 0.157, 0.948, L, 0.334, 4e-3);
+  for (const u of [0, -0.3, -0.55, -0.85, -1.15]) k2.box(M$1.dark, u, 0.262, 0.9458, 0.07, 0.015, 6e-4);
+  for (const u of [-0.02, -0.48, -0.9]) k2.cyl(M$1.dark, u, 0.1, 0.9458, 0.012, 6e-4);
+  k2.box(M$1.hdr, uM, 0.217, 0.9155, L, 4e-3, 0.061);
+  k2.box(M$1.hdr, uM, 0.206, 0.8865, L, 0.022, 3e-3);
+  for (const u of [0.32, 0.076, -0.48, -1.19]) {
+    k2.box(M$1.dark, u, 0.2147, 0.912, 0.04, 6e-4, 0.016);
+    k2.cyl(M$1.galv, u, 0.2137, 0.912, 0.011, 22e-4, "y", 18);
+    k2.cyl(M$1.galv, u, 0.21, 0.912, 68e-4, 55e-4, "y", 6);
+  }
+  k2.cyl(rolle, 0.19, 0.209, 0.915, 0.019, 0.011, "y", 24);
+  k2.cyl(M$1.dark, 0.19, 0.2032, 0.915, 0.013, 6e-4, "y", 24);
+  k2.box(M$1.galv, uM, 0.292, 0.945, L + 0.06, 0.04, 2e-3);
+  k2.box(M$1.dark, uM, 0.292, 0.9438, L + 0.06, 0.012, 6e-4);
+  for (const x of [CX + 0.81, CX + 0.34, CX - 0.24, CX - 0.54]) {
+    const u = CX - 0.25 - x;
+    k2.box(M$1.galv, u, 0.292, 0.9405, 0.046, 0.172, 4e-3);
+    for (const v of [0.245, 0.342]) k2.box(M$1.dark, u, v, 0.9383, 0.012, 0.045, 6e-4);
+    k2.cyl(M$1.galv, u, 0.292, 0.9368, 0.022, 34e-4, "z", 24);
+    k2.cyl(M$1.galv, u, 0.292, 0.9325, 0.0115, 58e-4, "z", 6);
+    k2.cyl(M$1.galv, u, 0.292, 0.9275, 55e-4, 0.012, "z", 10);
+  }
+  k2.box(M$1.hdr, uSt + 0.09, 0.14, 0.9435, 0.075, 0.2, 4e-3);
+  k2.box(sgn > 0 ? schildA : schildB, uSt + 0.09, 0.175, 0.9413, 0.066, 0.06, 4e-4);
+  k2.box(typWeiss, uSt + 0.09, 0.098, 0.9413, 0.066, 0.075, 4e-4);
+  for (const v of [0.06, 0.225]) k2.schraube(uSt + 0.09, v, 0.9415, 4e-3);
+  const schiene = (a, u0) => {
+    const um = (u0 + uSt + 0.012) / 2, l = u0 - uSt - 0.012;
+    k2.box(M$1.galv, um, 0.037, a + 2e-3, l, 0.046, 45e-4);
+    k2.cyl(M$1.galv, um, 0.059, a, 62e-4, l, "x", 14);
+    k2.cyl(M$1.galv, um, 0.0165, a, 45e-4, l, "x", 10);
+    for (let u = u0 - 0.04; u > uSt + 0.05; u -= 0.22) k2.cyl(M$1.dark, u, 0.037, a - 4e-4, 5e-3, 6e-4);
+  };
+  schiene(0.915, 0.27);
+  schiene(0.937, -0.23);
+  k2.box(alu, 0.262, 0.037, 0.905, 0.02, 0.074, 0.012);
+  for (const v of [0.063, 0.012]) k2.schraube(0.262, v, 0.899, 6e-3);
+  k2.box(rolle, -0.215, 0.037, 0.931, 0.03, 0.05, 0.012);
+  for (const v of [0.052, 0.022]) k2.schraube(-0.215, v, 0.925, 45e-4);
+  k2.box(spritz, -0.1, 0.037, 0.9126, 0.046, 0.03, 4e-4);
+  k2.box(M$1.galv, -0.7, 0.175, 0.944, 0.09, 0.016, 4e-3);
+  k2.box(M$1.galv, -0.7, 0.175, 0.939, 0.034, 0.018, 8e-3);
+  for (const u of [-0.712, -0.688]) k2.schraube(u, 0.175, 0.935, 32e-4);
+  k2.box(M$1.red, -0.735, 0.175, 0.9415, 0.016, 0.012, 4e-4);
+  k2.box(M$1.galv, 0.288, 0.137, 0.942, 0.034, 0.03, 3e-3);
+  k2.schraube(0.297, 0.137, 0.9405, 45e-4);
+  oese(kg, -0.275, sgn * 0.935);
+  k2.box(M$1.galv, 0.07, 0.137, 0.9215, 0.02, 0.046, 22e-4);
+  k2.box(M$1.galv, 0.07, 0.159, 0.935, 0.02, 22e-4, 0.027);
+  k2.box(gelbzink, 0.128, 0.169, 0.916, 0.036, 3e-3, 0.06);
+  k2.box(gelbzink, 0.19, 0.169, 0.916, 0.02, 3e-3, 0.06);
+  k2.box(gelbzink, 0.163, 0.169, 0.8875, 0.034, 3e-3, 3e-3);
+  k2.box(gelbzink, 0.163, 0.169, 0.9235, 0.034, 3e-3, 0.045);
+  k2.box(M$1.hdr, 0.275, 0.1725, 0.943, 0.15, 0.035, 6e-3);
+  for (const u of [0.235, 0.31]) k2.schraube(u, 0.18, 0.94, 58e-4);
+  k2.box(M$1.galv, 0.274, 0.164, 0.8985, 0.146, 0.016, 3e-3);
+  k2.cyl(M$1.galv, 0.267, 0.181, 0.8985, 4e-3, 0.02, "y", 10);
+  for (const v of [0.1755, 0.1835]) k2.cyl(M$1.galv, 0.267, v, 0.8985, 68e-4, 42e-4, "y", 6);
+  k2.box(M$1.galv, 0.3315, 0.1425, 0.8935, 0.031, 0.057, 7e-3);
+  for (const v of [0.122, 0.135, 0.15, 0.163]) k2.box(M$1.dark, 0.3315, v, 0.8899, 0.014, 55e-4, 4e-4);
+  k2.box(M$1.galv, 0.323, 0.168, 0.921, 0.014, 6e-3, 0.05);
+  for (const d of [-4e-3, 4e-3]) k2.rohr(M$1.white, [[0.228 + d * 3, 0.172, 0.894], [0.235 + d * 3, 0.19, 0.903], [0.265, 0.197 + d, 0.918], [0.33, 0.199 + d, 0.932]], 22e-4);
+  k2.rohr(M$1.blueCable, [[0.33, 0.199, 0.932], [0.38, 0.215, 0.938], [0.43, 0.2, 0.938], [0.47, 0.17, 0.934]], 45e-4);
+  k2.box(M$1.hdr, 0.47, 0.13, 0.929, 0.08, 0.1, 0.034);
+  k2.box(M$1.dark, 0.47, 0.13, 0.9118, 0.062, 0.082, 6e-4);
+  for (const [u, v] of [[0.443, 0.164], [0.497, 0.096]]) k2.cyl(M$1.galv, u, v, 0.911, 4e-3, 16e-4, "z", 10);
+  k2.box(M$1.hdr, 0.291, -DOOR_H / 2, 0.9175, 0.058, DOOR_H, 0.057);
+  k2.box(M$1.hdr, 0.291, 0.02, 0.912, 0.1, 4e-3, 0.064);
+  k2.box(M$1.hdr, -0.78, -DOOR_H / 2, 0.949, 0.042, DOOR_H, 2e-3);
+  k2.rohr(erde, [[-0.73, 0.03, 0.944], [-0.77, -0.06, 0.945], [-0.782, -0.14, 0.946], [-0.782, -0.3, 0.947]], 28e-4);
+  for (const u of [0.36, -0.85]) for (const v of [-0.55, -1.6]) {
+    k2.box(M$1.galv, u, v, 0.948, 0.14, 0.045, 4e-3);
+    k2.box(M$1.dark, u, v, 0.9458, 0.07, 0.012, 6e-4);
+    k2.schraube(u + 0.02, v, 0.946, 9e-3);
+  }
+  k2.box(M$1.galv, -0.25, -DOOR_H - 0.2, 0.8905, DOOR_W + 0.1, 0.32, 3e-3);
+  k2.box(M$1.galv, -0.25, -DOOR_H - 0.382, 0.908, DOOR_W + 0.1, 3e-3, 0.042).rotation.x = sgn * 0.75;
+  for (const u of [-0.75, -0.42, -0.08, 0.25]) k2.schraube(u, -DOOR_H - 0.075, 0.889, 45e-4);
+  verschmelzen(kg);
+  for (const o of kg.children) if (o.material === M$1.hdrKopf) o.userData.immer = true;
+  const feder2 = new THREE.Mesh(federForm(95e-4, 165, 16e-4), M$1.galv);
+  feder2.position.set(-0.275, 0.137, sgn * 0.935);
+  feder2.scale.x = 0.995;
+  kg.add(feder2);
+  const lock2 = new THREE.Group();
+  lock2.position.set(CX - 0.25 - 0.2285, yh + 0.1595, sgn * 0.888);
+  s.add(lock2);
+  const c = rahmen$1(w, lock2, sgn, 0.888);
+  c.box(rolle, 0, 0, 0.894, 0.055, 0.027, 4e-3);
+  for (const u of [-0.0125, 55e-4]) c.box(messing, u, -8e-3, 0.8895, 6e-3, 0.01, 3e-3);
+  c.box(rolle, 0, 0.0115, 0.886, 0.055, 4e-3, 0.012);
+  for (const [u, v] of [[-0.021, 8e-3], [0.021, 8e-3], [-0.021, -8e-3], [0.021, -8e-3]]) {
+    c.cyl(M$1.galv, u, v, 0.881, 36e-4, 2e-3);
+    c.box(M$1.dark, u, v, 0.8798, 5e-3, 11e-4, 4e-4);
+  }
+  const haube = c.box(klar, 0, 0, 0.886, 0.057, 0.029, 0.012);
+  haube.userData.noHit = haube.userData.einzeln = true;
+  const dirt = c.box(std$1(5913884, 1), -3e-3, -9e-3, 0.8796, 0.032, 9e-3, 16e-4);
+  dirt.userData.einzeln = true;
+  verschmelzen(lock2);
+  return { slow: slow.p, fast: fast.p, hebel, feder: feder2, lock: lock2, dirt };
+}
+function stillGruppe(g, beweglich) {
+  const still2 = new THREE.Group();
+  for (const o of [...g.children]) if (o !== beweglich) still2.add(o);
+  g.add(still2);
+  return still2;
+}
+function schwert(w, hg, sgn) {
+  const UC = 0.117, H = 0.065, B0 = Math.acos(0.056 / (2 * H)), B1 = Math.acos(0.123 / (2 * H)), VW3 = [0.07, 0.19];
+  const teil = () => {
+    const g = new THREE.Group();
+    hg.add(g);
+    return { g, f: rahmen$1(w, g, sgn, 0.865) };
+  };
+  const fest = teil();
+  fest.f.box(M$1.galv, UC, 0.13, 0.876, 0.036, 0.19, 2e-3);
+  for (const v of VW3) {
+    fest.f.cyl(M$1.galv, UC, v, 0.879, 48e-4, 0.01);
+    fest.f.schraube(UC, v, 0.877, 4e-3);
+  }
+  for (const v of [0.045, 0.215]) fest.f.schraube(UC, v, 0.875, 45e-4);
+  {
+    const du = 0.12 - UC, dv = 0.338 - VW3[1], arm = fest.f.box(M$1.galv, UC + du / 2, VW3[1] + dv / 2, 0.868, Math.hypot(du, dv), 0.018, 4e-3);
+    arm.rotation.z = Math.atan2(dv, -du);
+    fest.f.box(M$1.galv, 0.12, 0.338, 0.86, 0.042, 0.022, 0.012);
+    for (const u of [0.108, 0.132]) fest.f.schraube(u, 0.338, 0.854, 3e-3);
+  }
+  verschmelzen(fest.g);
+  const wippen = VW3.map((v) => {
+    const t2 = teil();
+    t2.g.position.set(-UC, v, 0);
+    t2.f.box(M$1.dark, 0, 0, 0.878, 2 * H + 0.016, 0.014, 2e-3);
+    for (const u of [-H, H]) t2.f.cyl(M$1.galv, u, 0, 0.879, 42e-4, 6e-3);
+    verschmelzen(t2.g);
+    return t2.g;
+  });
+  const schienen = [-1, 1].map((d) => {
+    const t2 = teil();
+    t2.f.box(alu, 0, 0, 0.876, 4e-3, 0.19, 0.012);
+    for (const e of [-1, 1]) {
+      const spitze = t2.f.box(alu, -d * 65e-4, e * 0.114, 0.876, 4e-3, 0.042, 0.012);
+      spitze.rotation.z = -d * e * 0.33;
+    }
+    for (const v of [-0.06, 0.06]) t2.f.schraube(-d * 6e-3, v, 0.874, 35e-4);
+    verschmelzen(t2.g);
+    return t2.g;
+  });
+  const feder2 = new THREE.Mesh(federForm(42e-4, 34, 9e-4), M$1.galv);
+  feder2.position.z = sgn * (0.877 - 0.865);
+  hg.add(feder2);
+  const setze2 = (r) => {
+    const b = B0 + (B1 - B0) * r, c = H * Math.cos(b), dv = H * (Math.sin(b) - Math.sin(B0));
+    schienen[0].position.set(-(UC - c), 0.125 - dv, 0);
+    schienen[1].position.set(-(UC + c), 0.125 + dv, 0);
+    for (const g of wippen) g.rotation.z = -b;
+    const ax = -(UC - c * 0.7), ay = VW3[0] - H * Math.sin(b) * 0.7, bx = -(UC + c * 0.7), by = VW3[1] + H * Math.sin(b) * 0.7;
+    feder2.position.x = ax;
+    feder2.position.y = ay;
+    feder2.rotation.z = Math.atan2(by - ay, bx - ax);
+    feder2.scale.x = Math.hypot(bx - ax, by - ay);
+  };
+  setze2(0);
+  hg.traverse((o) => {
+    o.userData.noHit = true;
+  });
+  return setze2;
+}
+const SX0 = -1.05, SX1 = 0.97, SZ = 0.95, WALL = 0.2, TOP = floorY(N - 1) + 3.4;
 const CX = -0.05;
 const DOOR_W = 1, DOOR_H = 2.1;
 const GB_X = -0.92;
 const HK_Y = (floorY(0) + floorY(N - 1)) / 2 + 1;
-const LTG = { yt: floorY(N - 1) + 2.4, xr: CX + 0.77, xw: SX1 - 8e-3, xd: 0.86, xs: 1.75, zk: SZ + WALL + 0.04, zh: -0.6 };
+const LTG = { yt: floorY(N - 1) + 2.55, xr: CX - 0.72, xw: SX1 - 8e-3, xd: 0.86, xs: 1.75, zk: SZ + WALL + 0.04, zh: -0.6 };
 const FLACH = new THREE.Shape([new THREE.Vector2(-4e-3, -0.025), new THREE.Vector2(4e-3, -0.025), new THREE.Vector2(4e-3, 0.025), new THREE.Vector2(-4e-3, 0.025)]);
 function haengekabel$1(carY) {
   const yl = Math.min(HK_Y, carY - 0.5) - 0.45, V2 = (x, y) => new THREE.Vector3(x, y, -0.6);
@@ -9615,9 +10145,9 @@ function aufkleberTex() {
     g.textAlign = "center";
     g.textBaseline = "middle";
     for (const [t2, y] of [["AUFZUG", 118], ["AUSSER BETRIEB", 212]]) {
-      let px = 100;
+      let px2 = 100;
       do
-        g.font = `bold ${px--}px Arial, sans-serif`;
+        g.font = `bold ${px2--}px Arial, sans-serif`;
       while (g.measureText(t2).width > 420);
       g.fillText(t2, 256, y);
     }
@@ -9871,6 +10401,7 @@ class World {
     __publicField(this, "car", new THREE.Group());
     __publicField(this, "cw", new THREE.Group());
     __publicField(this, "landing", []);
+    __publicField(this, "schwerter", {});
     __publicField(this, "carDoors");
     __publicField(this, "messKlemmen", []);
     // Klemmen mit Messpunkt im Sicherheitskreis (Klemme, Messpunkt)
@@ -10005,10 +10536,10 @@ class World {
     return m;
   }
   label(parent, lines, x, y, z, w, h, ry = 0, bg = "#ffffff", fg = "#111111", font = 28) {
-    const px = 256 * w / h;
+    const px2 = 256 * w / h;
     const m = new THREE.Mesh(
       new THREE.PlaneGeometry(w, h),
-      new THREE.MeshStandardMaterial({ map: textTex(lines, Math.max(64, Math.round(px)), 256, bg, fg, font * 256 / 64 / Math.max(1, lines.length) * 0.9), roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 })
+      new THREE.MeshStandardMaterial({ map: textTex(lines, Math.max(64, Math.round(px2)), 256, bg, fg, font * 256 / 64 / Math.max(1, lines.length) * 0.9), roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 })
     );
     m.position.set(x, y, z);
     m.rotation.y = ry;
@@ -10105,9 +10636,9 @@ class World {
   plakat(parent, x, y, z, ry, art) {
     const W = 0.4, H = 0.56;
     const tex2 = canvas$1(400, 560, (g2) => {
-      const zeilen2 = (t2, y0, px, farbe2, lh = px * 1.2) => {
+      const zeilen2 = (t2, y0, px2, farbe2, lh = px2 * 1.2) => {
         g2.fillStyle = farbe2;
-        g2.font = `bold ${px}px Arial`;
+        g2.font = `bold ${px2}px Arial`;
         g2.textAlign = "center";
         t2.forEach((s, i) => g2.fillText(s, 200, y0 + i * lh));
       };
@@ -10272,12 +10803,12 @@ class World {
     }
     verschmelzen(rg);
     for (let y = 2.5; y < TOP; y += 3) {
-      this.ankern("E72", this.cyl(s, this.schachtLicht, SX1 - 0.04, y, -0.7, 0.035, 1.2));
-      this.cyl(s, M$1.grey, SX1 - 0.04, y, -0.7, 0.045, 0.06).position.y = y + 0.62;
+      this.ankern("E72", this.cyl(s, this.schachtLicht, SX0 + 0.04, y, -0.4, 0.035, 1.2));
+      this.cyl(s, M$1.grey, SX0 + 0.04, y, -0.4, 0.045, 0.06).position.y = y + 0.62;
     }
     for (const y of [2.5, 9, 15.5]) {
       const l = new THREE.PointLight(16774368, 14, 12, 1.5);
-      l.position.set(SX1 - 0.12, y, -0.7);
+      l.position.set(SX0 + 0.14, y, -0.12);
       s.add(l);
       this.schachtLampen.push(l);
     }
@@ -10288,29 +10819,6 @@ class World {
   // ---------- Etagen (Flure) ----------
   buildFloors() {
     const s = this.scene;
-    const tuerSchild = new THREE.MeshStandardMaterial({ roughness: 0.7, map: canvas$1(128, 116, (g) => {
-      g.fillStyle = "#f4f4f0";
-      g.fillRect(0, 0, 128, 116);
-      g.fillStyle = "#111";
-      g.font = "bold 11px Arial";
-      ["Alhamdan Türen", "S2R  1000 x 2100", "Blatt 39 mm RAL 7032", "EN 81-58  E120"].forEach((t2, i) => g.fillText(t2, 6, 16 + i * 15));
-      for (let x = 10; x < 118; x += 2 + x * 7 % 3) g.fillRect(x, 80, 1 + x * 13 % 2, 26);
-    }) });
-    const hinweis = new THREE.MeshStandardMaterial({ roughness: 0.6, map: canvas$1(64, 64, (g) => {
-      g.fillStyle = "#141414";
-      g.fillRect(0, 0, 64, 64);
-      g.strokeStyle = "#ddd";
-      g.lineWidth = 1.5;
-      g.strokeRect(10, 8, 44, 24);
-      g.beginPath();
-      g.moveTo(18, 40);
-      g.lineTo(18, 52);
-      g.moveTo(46, 40);
-      g.lineTo(46, 52);
-      g.stroke();
-      g.fillStyle = "#bbb";
-      for (let i = 0; i < 4; i++) g.fillRect(8, 56 - i * 0 + i * 2, 48, 0.8);
-    }) });
     for (let k2 = 0; k2 < N; k2++) {
       const sgn = sideOf(k2) === "A" ? 1 : -1, y = floorY(k2);
       const z0 = sgn * (SZ + WALL), z1 = sgn * 6.5, zm = (z0 + z1) / 2, len = Math.abs(z1 - z0);
@@ -10342,8 +10850,8 @@ class World {
       const deko = new THREE.Group();
       room.add(deko);
       const zb = z1 - sgn * 0.101, ryB = sgn > 0 ? Math.PI : 0;
-      const schild = (w, h, draw, x, yy, z, ry2, px = 400) => {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: canvas$1(px, Math.round(px * h / w), draw), roughness: 0.6, transparent: true }));
+      const schild = (w, h, draw, x, yy, z, ry2, px2 = 400) => {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: canvas$1(px2, Math.round(px2 * h / w), draw), roughness: 0.6, transparent: true }));
         m.position.set(x, yy, z);
         m.rotation.y = ry2;
         room.add(m);
@@ -10439,122 +10947,16 @@ class World {
       for (const dx of [-1, 1]) this.box(room, M$1.leibung, CX + dx * (DOOR_W / 2 - 15e-4), y + DOOR_H / 2, sgn * (SZ + WALL / 2), 2e-3, DOOR_H, WALL).userData.keinWurf = true;
       this.box(room, M$1.leibung, CX, y + DOOR_H - 15e-4, sgn * (SZ + WALL / 2), DOOR_W, 2e-3, WALL).userData.keinWurf = true;
       this.box(s, M$1.galv, CX, y - 0.018, sgn * (SZ + 0.07), DOOR_W + 0.1, 0.04, 0.26, true);
-      const mkPanel = (dz) => {
-        const zp = SZ - 0.015 - dz, L = (a) => sgn * (a - zp), schnell = dz > 0;
-        const p = this.box(s, M$1.steel, 0, y + DOOR_H / 2, sgn * zp, DOOR_W / 2 + 0.02, DOOR_H, 0.025, true, true);
-        const back = this.box(p, M$1.hdr, 0, 0, -sgn * 0.0135, DOOR_W / 2 + 0.02, DOOR_H, 2e-3);
-        back.userData.noHit = true;
-        const hg = new THREE.Group();
-        hg.position.y = DOOR_H / 2;
-        p.add(hg);
-        const zb2 = zp - 0.0145, zr = zb2 - 25e-4;
-        for (const x of [-0.12, 0.12]) this.box(p, M$1.hdr, x, -0.06, L(zr), 0.05, DOOR_H - 0.24, 5e-3);
-        this.box(hg, tuerSchild, schnell ? -0.05 : 0.05, -0.1, L(zb2 - 3e-4), 0.11, 0.1, 4e-4);
-        for (const x of [-0.2, -0.07, 0.07, 0.2]) this.cyl(hg, M$1.galv, x, -0.03, L(zb2 - 2e-3), 8e-3, 4e-3, "z", 6);
-        const zh = schnell ? 0.891 : 0.933, zw = schnell ? 0.902 : 0.921, vor = zh - 24e-4;
-        this.box(hg, M$1.black, 0, 0.1275, L(zh), 0.5, 0.245, 4e-3);
-        for (let i = 0; i < 9; i++) this.cyl(hg, M$1.dark, -0.22 + i * 0.055, 0.215, L(vor + 6e-4), 45e-4, 1e-3, "z", 10);
-        this.box(hg, M$1.dark, -0.13, 0.17, L(vor + 6e-4), 0.07, 0.016, 1e-3);
-        this.box(hg, hinweis, schnell ? -0.17 : -0.12, 0.08, L(vor + 2e-4), 0.075, 0.075, 4e-4);
-        for (const x of [-0.2, 0.2]) {
-          this.cyl(hg, M$1.black, x, 0.227, L(zw), 0.033, 0.015, "z", 28);
-          this.cyl(hg, M$1.galv, x, 0.227, L(zw - 15e-4), 0.015, 0.016, "z", 18);
-          this.cyl(hg, M$1.galv, x, 0.227, L(vor - 1e-3), 9e-3, 3e-3, "z", 6);
-          this.cyl(hg, M$1.black, x, 0.158, L(zw), 0.012, 0.012, "z", 14);
-          this.cyl(hg, M$1.galv, x, 0.158, L(vor - 1e-3), 7e-3, 3e-3, "z", 6);
-        }
-        if (!schnell) {
-          for (const x of [-0.215, 0.215]) {
-            this.cyl(hg, M$1.black, x, 0.07, L(0.926), 0.032, 0.01, "z", 24);
-            this.cyl(hg, M$1.galv, x, 0.07, L(0.9255), 0.01, 0.012, "z", 12);
-          }
-          for (const dy2 of [0.038, 0.102]) this.cyl(hg, M$1.rope, 0, dy2, L(0.926), 18e-4, 0.43, "x", 6);
-        } else {
-          const ext = (pts, zc, d, mat) => {
-            const sh = new THREE.Shape(pts.map(([a, b]) => new THREE.Vector2(a, b)));
-            const g = new THREE.ExtrudeGeometry(sh, { depth: d, bevelEnabled: false });
-            g.translate(0, 0, -d / 2);
-            const m = new THREE.Mesh(g, mat);
-            m.position.z = L(zc);
-            hg.add(m);
-            return m;
-          };
-          ext([[0.08, 0.04], [0.15, 0.03], [0.17, 0.05], [0.255, 0.05], [0.26, 0.12], [0.235, 0.135], [0.215, 0.205], [0.11, 0.215], [0.095, 0.19], [0.1, 0.12], [0.075, 0.1]], 0.8875, 3e-3, M$1.galv);
-          ext([[0.14, 0.035], [0.27, 0.035], [0.285, 0.05], [0.27, 0.065], [0.14, 0.065]], 0.8855, 15e-4, M$1.galv);
-          ext([[0.22, 0.15], [0.3, 0.15], [0.33, 0.13], [0.335, 0.095], [0.315, 0.085], [0.305, 0.115], [0.285, 0.13], [0.22, 0.13]], 0.8875, 3e-3, M$1.galv);
-          this.cyl(hg, M$1.galv, 0.125, 0.19, L(0.8855), 0.013, 15e-4, "z", 20);
-          this.cyl(hg, M$1.dark, 0.125, 0.19, L(0.8849), 7e-3, 8e-4, "z", 12);
-          this.cyl(hg, M$1.blueCable, 0.15, 0.12, L(0.8855), 9e-3, 15e-4, "z", 16);
-          for (const [x, yy] of [[0.105, 0.145], [0.235, 0.05]]) {
-            this.cyl(hg, M$1.black, x, yy, L(0.8832), 0.022, 55e-4, "z", 24);
-            this.cyl(hg, M$1.galv, x, yy, L(0.8818), 9e-3, 25e-4, "z", 12);
-          }
-          for (const x of [0.17, 0.205]) {
-            this.cyl(hg, M$1.galv, x, 0.05, L(0.8843), 6e-3, 15e-4, "z", 6);
-            this.box(hg, M$1.red, x, 0.04, L(0.8846), 2e-3, 8e-3, 4e-4);
-          }
-          this.box(hg, M$1.yellow, 0.2, 0.16, L(0.8857), 0.03, 0.022, 4e-4);
-          this.box(hg, M$1.white, 0.155, 0.095, L(0.8857), 0.03, 0.02, 4e-4);
-        }
-        verschmelzen(hg);
-        return p;
-      };
-      const slow = mkPanel(0), fast = mkPanel(0.035);
-      const kg = new THREE.Group();
-      s.add(kg);
-      const Z = (a) => sgn * a, xL = SX0 + 3e-3, xR = CX + 0.62, yh = y + DOOR_H, xm = (xL + xR) / 2, bw = xR - xL;
-      this.box(kg, M$1.hdrKopf, xm, yh + 0.165, Z(0.948), bw, 0.33, 4e-3);
-      for (let x = xL + 0.08; x < xR - 0.05; x += 0.1) this.cyl(kg, M$1.dark, x, yh + 0.285, Z(0.9459), 4e-3, 1e-3, "z", 10);
-      this.box(kg, M$1.hdr, xm, yh + 0.3325, Z(0.915), bw, 5e-3, 0.07);
-      this.box(kg, M$1.hdr, xm, yh + 0.32, Z(0.8815), bw, 0.03, 3e-3);
-      for (const x of [CX - 0.6, CX + 0.1]) this.cyl(kg, M$1.black, x, yh + 0.322, Z(0.91), 0.012, 0.016, "y", 14);
-      this.box(kg, M$1.hdr, xR - 2e-3, yh + 0.1675, Z(0.913), 4e-3, 0.335, 0.066);
-      for (const zt of [0.9025, 0.9215]) {
-        this.box(kg, M$1.galv, xm, yh + 0.168, Z(zt), bw, 0.026, 4e-3);
-        this.cyl(kg, M$1.galv, xm, yh + 0.1875, Z(zt), 75e-4, bw, "x", 12);
-        this.box(kg, M$1.black, xL + 0.02, yh + 0.205, Z(zt), 0.03, 0.02, 0.012);
-      }
-      this.box(kg, M$1.galv, CX + 0.3, yh + 0.17, Z(0.938), 0.03, 0.06, 0.016);
-      this.box(kg, M$1.galv, xm, yh + 0.47, Z(0.9475), bw + 0.1, 0.04, 5e-3);
-      this.box(kg, M$1.dark, xm, yh + 0.47, Z(0.9448), bw + 0.1, 0.012, 5e-4);
-      for (const x of [CX - 0.75, CX - 0.2, CX + 0.35]) {
-        this.box(kg, M$1.galv, x, yh + 0.405, Z(0.946), 0.045, 0.15, 4e-3);
-        this.box(kg, M$1.dark, x, yh + 0.41, Z(0.9439), 0.012, 0.06, 6e-4);
-        this.box(kg, M$1.galv, x, yh + 0.337, Z(0.925), 0.045, 4e-3, 0.05);
-        this.cyl(kg, M$1.galv, x, yh + 0.47, Z(0.943), 0.02, 3e-3, "z", 20);
-        this.cyl(kg, M$1.galv, x, yh + 0.47, Z(0.94), 0.011, 7e-3, "z", 6);
-        this.cyl(kg, M$1.galv, x, yh + 0.47, Z(0.936), 5e-3, 0.012, "z", 8);
-      }
-      const fx0 = CX - 0.9, fx1 = CX + 0.25, fy = yh + 0.28, fz = Z(0.938), wnd = Math.round((fx1 - fx0) / 45e-4);
-      const helix = new THREE.CatmullRomCurve3(Array.from({ length: wnd * 8 + 1 }, (_, n) => {
-        const t2 = n / (wnd * 8), a = t2 * wnd * Math.PI * 2;
-        return V3(fx0 + t2 * (fx1 - fx0), fy + 55e-4 * Math.cos(a), fz + 55e-4 * Math.sin(a));
-      }));
-      kg.add(new THREE.Mesh(new THREE.TubeGeometry(helix, wnd * 8, 11e-4, 5, false), M$1.galv));
-      for (const x of [fx0 - 8e-3, fx1 + 8e-3]) {
-        const o = new THREE.Mesh(new THREE.TorusGeometry(6e-3, 12e-4, 6, 16), M$1.galv);
-        o.position.set(x, fy, fz);
-        o.rotation.y = Math.PI / 2;
-        kg.add(o);
-      }
-      for (const x of [fx0 - 0.02, fx1 + 0.02]) this.box(kg, M$1.galv, x, fy, Z(0.941), 0.012, 0.03, 0.01);
-      this.box(kg, M$1.hdr, CX + DOOR_W / 2 + 0.041, y + DOOR_H / 2, Z(0.9175), 0.058, DOOR_H, 0.057);
-      this.box(kg, M$1.hdr, CX + DOOR_W / 2 + 0.041, yh + 0.02, Z(0.912), 0.1, 4e-3, 0.064);
-      this.box(kg, M$1.galv, CX, y - 0.2, Z(0.8905), DOOR_W + 0.1, 0.32, 3e-3);
-      const tube = (pts, r, mat) => kg.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((q) => V3(q[0], q[1], Z(q[2])))), 24, r, 6), mat));
-      for (const dz of [-4e-3, 0, 4e-3]) tube([[CX + 0.55, yh + 0.12, 0.9 + dz], [CX + 0.555, yh + 0.2, 0.912 + dz], [CX + 0.58, yh + 0.24, 0.925 + dz]], 12e-4, M$1.white);
-      tube([[CX + 0.58, yh + 0.24, 0.925], [CX + 0.63, yh + 0.25, 0.93], [CX + 0.7, yh + 0.22, 0.938], [CX + 0.75, yh + 0.19, 0.935]], 28e-4, M$1.blueCable);
-      this.box(kg, M$1.hdr, CX + 0.75, yh + 0.15, Z(0.932), 0.08, 0.1, 0.036);
-      this.box(kg, M$1.dark, CX + 0.75, yh + 0.15, Z(0.9138), 0.06, 0.08, 5e-4);
-      verschmelzen(kg);
+      const tuer = schachttuer(this, s, y, sgn), { slow, fast, hebel, lock: lock2 } = tuer;
+      const nr = String(k2).padStart(2, "0");
       const doorHit = {
-        label: `Schachttür ${String(k2).padStart(2, "0")} (Seite ${sideOf(k2)})`,
+        label: `Schachttür ${nr} (Seite ${sideOf(k2)})`,
         door: k2,
         info: () => {
           const d = this.sim.doors[k2];
           return {
-            titel: `S130.${sideOf(k2) === "A" ? 1 : 2}-${String(k2).padStart(2, "0")} Sperrmittel Schachttür ${String(k2).padStart(2, "0")}, Seite ${sideOf(k2)}`,
-            zustand: this.sim.lockBad === k2 ? "Kontakt OFFEN, obwohl die Tür zu ist: Kontaktbrücke verschmutzt / Riegel greift nicht ganz" : d.open < 0.01 && !d.manual ? "Kontakt GESCHLOSSEN, Riegel eingerastet" : "Kontakt OFFEN, Tür entriegelt",
+            titel: `S130.${sideOf(k2) === "A" ? 1 : 2}-${nr} Sperrmittel Schachttür ${nr}, Seite ${sideOf(k2)}`,
+            zustand: this.sim.lockBad === k2 ? "Kontakt OFFEN, obwohl die Tür zu ist: Kontaktbrücke verschmutzt / Riegel greift nicht ganz" : d.open < 0.01 && !d.manual && !d.riegel ? "Kontakt GESCHLOSSEN, Riegel eingerastet" : d.open < 0.01 ? "Kontakt OFFEN, Riegelhaken ausgehoben" : "Kontakt OFFEN, Tür entriegelt und auf",
             zweck: "Die Tür darf nur aufgehen, wenn die Kabine da ist. Der Riegelkontakt liegt im Sicherheitskreis.",
             blatt: "Blatt 19"
           };
@@ -10562,20 +10964,16 @@ class World {
       };
       this.hit(slow, doorHit);
       this.hit(fast, doorHit);
-      this.landing.push({ slow, fast });
-      const lock2 = this.box(s, M$1.galv, CX + 0.6, y + DOOR_H + 0.09, sgn * 0.92, 0.03, 0.1, 0.04);
-      this.box(lock2, M$1.galv, -0.04, 0.03, 0, 0.08, 8e-3, 0.03);
-      for (const dy2 of [-0.03, 0, 0.03]) this.box(lock2, M$1.dark, 0.0151, dy2, 0, 5e-4, 8e-3, 0.02);
-      this.box(lock2, M$1.white, -0.06, 0.015, -sgn * 0.015, 0.06, 0.025, 0.01);
-      for (const dx of [-0.075, -0.045]) this.cyl(lock2, M$1.galv, dx, 0.015, -sgn * 0.0205, 4e-3, 1e-3, "z", 8);
-      const deckel2 = this.box(lock2, new THREE.MeshStandardMaterial({ color: 14674674, roughness: 0.1, transparent: true, opacity: 0.35, depthWrite: false }), -0.06, 0.015, -sgn * 0.0155, 0.064, 0.03, 0.013);
-      deckel2.userData.noHit = true;
-      const dirt = this.box(lock2, new THREE.MeshStandardMaterial({ color: 5913884, roughness: 1 }), -0.06, 2e-3, -sgn * 0.0205, 0.035, 8e-3, 2e-3);
-      this.dirt[k2] = dirt;
+      this.hit(hebel, { ...doorHit, label: `Riegelhebel Schachttür ${nr}`, info: () => ({
+        ...doorHit.info(),
+        zweck: "Die Hakennase sitzt im Fenster des Gegenstücks am Kämpfer, so lässt sich die Tür nicht aufschieben. Das schwere Blech links hält den Hebel unten. Hebt das Schwert der Kabine oder der Dreikant die Rolle an, kippt die Nase aus dem Fenster und die Messingbrücke zieht aus dem Kontakt: erst dann fährt das Blatt, und der Sicherheitskreis ist offen."
+      }) });
+      this.landing.push(tuer);
+      this.dirt[k2] = tuer.dirt;
       this.ankern(sgn > 0 ? "S130.1" : "S130.2", lock2);
-      this.hit(lock2, { ...doorHit, label: `Sperrmittel Schachttür ${String(k2).padStart(2, "0")} (reinigen)`, door: void 0, use: () => this.act.repair("lock", k2) });
+      this.hit(lock2, { ...doorHit, label: `Sperrmittel Schachttür ${nr} (reinigen)`, door: void 0, use: () => this.act.repair("lock", k2) });
       const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.018), new THREE.MeshStandardMaterial({ color: 7828332, roughness: 1 }));
-      stone.position.set(CX + 0.42, y + 5e-3, sgn * (SZ + 0.02));
+      stone.position.set(CX - 0.42, y + 5e-3, sgn * (SZ + 0.02));
       s.add(stone);
       this.stones[k2] = stone;
       this.hit(stone, {
@@ -10587,9 +10985,9 @@ class World {
           zweck: "Schon kleine Steinchen in der Nut verhindern, dass die Tür zugeht. Dann fehlt der Sperrmittelkontakt."
         })
       });
-      for (const zn of [SZ - 0.05, SZ - 0.015]) this.box(s, M$1.black, CX, y + 25e-4, sgn * zn, DOOR_W + 0.1, 1e-3, 0.012);
-      const G = 0.0245, plaetze = [["links", 0.51 - Sim.STOPPER.links + G], ["rechts", 0.51 - Sim.STOPPER.rechts + G]];
-      if (k2 === 0) plaetze.push(["mitte", -0.01 - Sim.STOPPER.mitte - G]);
+      for (const zn of [SZ - 0.05, SZ - 0.015]) this.box(s, M$1.black, CX, y + 25e-4, sgn * zn, DOOR_W + 0.1, 1e-3, 0.012).userData.immer = true;
+      const G = 0.0245, plaetze = [["links", Sim.STOPPER.links - 0.51 - G], ["rechts", Sim.STOPPER.rechts - 0.51 - G]];
+      if (k2 === 0) plaetze.push(["mitte", 0.01 + Sim.STOPPER.mitte + G]);
       const ab = { links: "geht wieder zu", rechts: "geht wieder ganz zu", mitte: "lässt sich wieder öffnen" };
       this.stopperObj[k2] = {};
       for (const [seite, dx] of plaetze) {
@@ -10616,7 +11014,7 @@ class World {
         stein.visible = platz.visible = false;
         this.stopperObj[k2][seite] = { stein, platz };
       }
-      this.cyl(room, M$1.black, CX + DOOR_W / 2 - 0.1, y + DOOR_H + 0.05, zz + sgn * 0.02, 0.012, 0.01, "z");
+      this.cyl(room, M$1.black, CX - 0.36, y + DOOR_H + 0.05, zz + sgn * 0.02, 0.012, 0.01, "z");
       const pz = zf + sgn * 0.01, ry = sgn > 0 ? 0 : Math.PI, jx = CX + DOOR_W / 2 + 0.049, jz = zz + sgn * 0.0155;
       const plate = this.box(room, M$1.steel, jx, y + 1.05, jz + sgn * 1e-3, 0.06, 0.13, 2e-3);
       const btn = this.taste(room, jx, y + 1.03, jz + sgn * 15e-4, ry, 0.016, "▲▼", () => this.sim.calls.has(k2), { label: "Außenruf", ruf: k2, use: () => {
@@ -10933,7 +11331,7 @@ class World {
       this.hit(this.carDoors[s].fast, h);
       const sgn = s === "A" ? 1 : -1, Z = (a) => sgn * a, ta = new THREE.Group();
       c.add(ta);
-      const xa = CX - 1, xb = CX + 0.6, xm = (xa + xb) / 2;
+      const xa = CX - 0.82, xb = CX + 0.6, xm = (xa + xb) / 2;
       this.box(ta, M$1.ral7032, xm, 2.45, Z(0.826), xb - xa, 0.5, 4e-3);
       this.box(ta, M$1.ral7032, xm, 2.698, Z(0.85), xb - xa, 4e-3, 0.05);
       for (let x = xa + 0.06; x < xb; x += 0.08) this.cyl(ta, M$1.dark, x, 2.66, Z(0.8282), 4e-3, 1e-3, "z", 8);
@@ -10965,6 +11363,8 @@ class World {
       ta.traverse((o) => {
         o.userData.noHit = true;
       });
+      ta.scale.x = -1;
+      ta.position.x = 2 * CX;
       for (const [p, schnell] of [[this.carDoors[s].slow, false], [this.carDoors[s].fast, true]]) {
         const hg = new THREE.Group();
         hg.position.y = DOOR_H / 2;
@@ -10974,17 +11374,13 @@ class World {
           this.cyl(hg, M$1.black, x, 0.25, 0, 0.022, 0.014, "z", 20);
           this.cyl(hg, M$1.galv, x, 0.25, sgn * 8e-3, 8e-3, 4e-3, "z", 6);
         }
-        this.box(hg, M$1.white, -0.12, 0.08, sgn * 0.0105, 0.07, 0.04, 5e-4);
-        if (schnell) {
-          this.box(hg, M$1.galv, -0.1, 0.27, 0, 0.03, 0.14, 8e-3);
-          for (const x of [0.07, 0.27]) this.box(hg, M$1.galv, x, 0.11, sgn * 75e-4, 8e-3, 0.19, 95e-4);
-          this.box(hg, M$1.galv, 0.17, 0.205, sgn * 75e-4, 0.21, 0.012, 95e-4);
-        }
+        this.box(hg, M$1.white, 0.12, 0.08, sgn * 0.0105, 0.07, 0.04, 5e-4);
         hg.traverse((o) => {
           o.userData.noHit = true;
         });
+        if (schnell) this.schwerter[s] = schwert(this, hg, sgn);
       }
-      const gx = CX + 0.27, gz = sgn * 0.781;
+      const gx = CX - 0.27, gz = sgn * 0.781;
       const ctl = this.box(c, M$1.galv, gx, 2.55, gz, 0.42, 0.25, 0.08);
       const etk = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.19), tsgEtikett);
       etk.position.set(0, 0, -sgn * 0.0406);
@@ -11046,18 +11442,18 @@ class World {
     gel(x1 - 0.05, -0.1, 0.72);
     this.nrtUpdate = buildNrt(this, c, roofY);
     this.box(c, M$1.black, CX - 0.4, roofY + 0.06, -0.58, 0.15, 0.12, 0.06);
-    const px = CX + 0.25, py = roofY + 0.42, fz = 0.28, YP = (d) => (0.2 - d) * 2e3;
+    const px2 = CX + 0.25, py = roofY + 0.42, fz = 0.28, YP = (d) => (0.2 - d) * 2e3;
     const by = roofY + 0.3, pg = new THREE.Group(), pi = new THREE.Group();
     c.add(pg);
     pg.add(pi);
-    pg.position.set(px, by, 0.3);
+    pg.position.set(px2, by, 0.3);
     pg.rotation.x = -Math.PI / 2;
-    pi.position.set(-px, -py, -0.25);
-    this.box(c, M$1.blue, px, by - 0.034, 0.3, 0.16, 8e-3, 0.46);
-    this.box(c, M$1.blue, px, (roofY + by - 0.038) / 2, 0.3, 0.05, by - 0.038 - roofY, 0.05);
-    for (const dz of [-0.2, 0.2]) this.cyl(c, M$1.galv, px + 0.065, by - 0.029, 0.3 + dz, 6e-3, 4e-3, "y", 6);
-    const pend = this.box(pi, M$1.yellow, px, py, 0.25, 0.1, 0.4, 0.06);
-    const druck = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.4), new THREE.MeshStandardMaterial({ roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, map: canvas$1(200, 800, (g) => {
+    pi.position.set(-px2, -py, -0.25);
+    this.box(c, M$1.blue, px2, by - 0.034, 0.3, 0.16, 8e-3, 0.46);
+    this.box(c, M$1.blue, px2, (roofY + by - 0.038) / 2, 0.3, 0.05, by - 0.038 - roofY, 0.05);
+    for (const dz of [-0.2, 0.2]) this.cyl(c, M$1.galv, px2 + 0.065, by - 0.029, 0.3 + dz, 6e-3, 4e-3, "y", 6);
+    const pend = this.box(pi, M$1.yellow, px2, py, 0.25, 0.1, 0.4, 0.06);
+    const druck2 = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.4), new THREE.MeshStandardMaterial({ roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, map: canvas$1(200, 800, (g) => {
       g.fillStyle = "#f2c200";
       g.fillRect(0, 0, 200, 800);
       g.fillStyle = "#1a1a1a";
@@ -11081,15 +11477,15 @@ class World {
       g.font = "bold 20px Arial";
       g.fillText("FST-2", 100, 790);
     }) }));
-    druck.position.set(px, py, fz + 4e-4);
-    pi.add(druck);
-    druck.userData.noHit = true;
-    for (const [dx, dy2] of [[-0.04, 0.18], [0.04, 0.18], [-0.04, -0.18], [0.04, -0.18]]) this.cyl(pi, M$1.galv, px + dx, py + dy2, fz + 1e-3, 4e-3, 2e-3, "z", 8);
-    this.cyl(pi, M$1.black, px, py + 0.215, 0.25, 0.012, 0.03, "y", 12);
-    c.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(px, by, 0.075), V3(px, by - 5e-3, 0.02), V3(px + 0.06, by - 0.04, -0.06), V3(px + 0.1, roofY + 0.02, -0.08), V3(px + 0.1, roofY + 8e-3, -0.2)]), 24, 6e-3, 6), M$1.black));
-    this.cyl(pi, M$1.yellow, px, py + 0.14, fz + 8e-3, 0.03, 0.016, "z", 24);
-    this.cyl(pi, M$1.dark, px, py + 0.14, fz + 0.0165, 0.023, 2e-3, "z", 24);
-    this.cyl(pi, M$1.black, px, py + 0.14, fz + 0.022, 0.014, 0.012, "z", 18);
+    druck2.position.set(px2, py, fz + 4e-4);
+    pi.add(druck2);
+    druck2.userData.noHit = true;
+    for (const [dx, dy2] of [[-0.04, 0.18], [0.04, 0.18], [-0.04, -0.18], [0.04, -0.18]]) this.cyl(pi, M$1.galv, px2 + dx, py + dy2, fz + 1e-3, 4e-3, 2e-3, "z", 8);
+    this.cyl(pi, M$1.black, px2, py + 0.215, 0.25, 0.012, 0.03, "y", 12);
+    c.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(px2, by, 0.075), V3(px2, by - 5e-3, 0.02), V3(px2 + 0.06, by - 0.04, -0.06), V3(px2 + 0.1, roofY + 0.02, -0.08), V3(px2 + 0.1, roofY + 8e-3, -0.2)]), 24, 6e-3, 6), M$1.black));
+    this.cyl(pi, M$1.yellow, px2, py + 0.14, fz + 8e-3, 0.03, 0.016, "z", 24);
+    this.cyl(pi, M$1.dark, px2, py + 0.14, fz + 0.0165, 0.023, 2e-3, "z", 24);
+    this.cyl(pi, M$1.black, px2, py + 0.14, fz + 0.022, 0.014, 0.012, "z", 18);
     this.ankern("S9", pend, "korb");
     this.hit(pend, { label: "Inspektionssteuerbirne", info: () => ({
       titel: "Inspektionssteuerbirne (S15, S16, S17, S19, S9)",
@@ -11097,8 +11493,8 @@ class World {
       zweck: "Fahren vom Dach aus: Schalter auf Inspektion, dann Freigabe + AUF oder AB halten. Max. 0,63 m/s.",
       blatt: "Blatt 16"
     }) });
-    this.box(pi, M$1.yellow, px, py - 0.01, fz + 7e-3, 0.075, 0.06, 0.014);
-    this.roofStopHead = this.cyl(pi, M$1.red.clone(), px, py - 0.01, fz + 0.022, 0.026, 0.02, "z", 28);
+    this.box(pi, M$1.yellow, px2, py - 0.01, fz + 7e-3, 0.075, 0.06, 0.014);
+    this.roofStopHead = this.cyl(pi, M$1.red.clone(), px2, py - 0.01, fz + 0.022, 0.026, 0.02, "z", 28);
     this.hit(this.roofStopHead, { label: "S77.5 NOT-STOP Fahrkorbdach", use: () => {
       const g = this.sim.glied("S77.5");
       g.closed = !g.closed;
@@ -11106,7 +11502,7 @@ class World {
     }, info: () => this.gliedInfo("S77.5") });
     this.gliedObj["S77.5"] = this.roofStopHead;
     this.ankern("S77.5", this.roofStopHead, "korb");
-    this.inspHandle = this.box(pi, M$1.black, px, py + 0.14, fz + 0.03, 0.032, 8e-3, 0.012);
+    this.inspHandle = this.box(pi, M$1.black, px2, py + 0.14, fz + 0.03, 0.032, 8e-3, 0.012);
     this.hit(this.inspHandle, { label: "Schalter Inspektion S15 (NORMAL / INSPEKTION)", use: () => {
       this.sim.insp = !this.sim.insp;
       this.act.toast(this.sim.insp ? "Inspektion EIN" : "Inspektion AUS");
@@ -11114,20 +11510,20 @@ class World {
     this.ankern("S15", this.inspHandle, "korb");
     this.ankern("S6.1", this.punkt(c, x1 + 0.03, 2.25, 0.55), "korb");
     for (const [lab, dir, dx, mat, bg, fg, pf] of [["AUF", "up", -0.023, M$1.white, "#f4f4f0", "#111", "↑"], ["AB", "down", 0.023, M$1.dark, "#2a2a2a", "#ddd", "↓"]]) {
-      this.cyl(pi, M$1.black, px + dx, py + 0.07, fz + 4e-3, 0.019, 8e-3, "z", 20);
-      const b = this.cyl(pi, mat, px + dx, py + 0.07, fz + 0.01, 0.014, 0.012, "z", 20);
-      this.label(pi, [pf], px + dx, py + 0.07, fz + 0.0162, 0.016, 0.016, 0, bg, fg, 48).userData.noHit = true;
+      this.cyl(pi, M$1.black, px2 + dx, py + 0.07, fz + 4e-3, 0.019, 8e-3, "z", 20);
+      const b = this.cyl(pi, mat, px2 + dx, py + 0.07, fz + 0.01, 0.014, 0.012, "z", 20);
+      this.label(pi, [pf], px2 + dx, py + 0.07, fz + 0.0162, 0.016, 0.016, 0, bg, fg, 48).userData.noHit = true;
       this.hit(b, { label: `Inspektion ${lab} (gedrückt halten, inkl. Freigabe)`, hold: (d) => {
         this.sim.held = d ? dir : null;
         if (d && !this.sim.insp) this.act.toast("Ohne Inspektion EIN passiert nichts.");
       } });
     }
-    this.box(pi, M$1.black, px, py - 0.09, fz + 3e-3, 0.082, 0.034, 6e-3);
-    this.box(pi, M$1.blue, px - 0.019, py - 0.09, fz + 8e-3, 0.036, 0.026, 8e-3);
-    this.box(pi, M$1.white, px + 0.019, py - 0.09, fz + 8e-3, 0.036, 0.026, 8e-3);
-    this.box(pi, M$1.black, px, py - 0.15, fz + 6e-3, 0.066, 0.06, 0.012);
-    this.box(pi, M$1.black, px, py - 0.145, fz + 0.016, 0.058, 0.04, 8e-3);
-    this.cyl(pi, M$1.dark, px, py - 0.122, fz + 0.016, 4e-3, 0.06, "x", 8);
+    this.box(pi, M$1.black, px2, py - 0.09, fz + 3e-3, 0.082, 0.034, 6e-3);
+    this.box(pi, M$1.blue, px2 - 0.019, py - 0.09, fz + 8e-3, 0.036, 0.026, 8e-3);
+    this.box(pi, M$1.white, px2 + 0.019, py - 0.09, fz + 8e-3, 0.036, 0.026, 8e-3);
+    this.box(pi, M$1.black, px2, py - 0.15, fz + 6e-3, 0.066, 0.06, 0.012);
+    this.box(pi, M$1.black, px2, py - 0.145, fz + 0.016, 0.058, 0.04, 8e-3);
+    this.cyl(pi, M$1.dark, px2, py - 0.122, fz + 0.016, 4e-3, 0.06, "x", 8);
     this.korb = buildInspektion(this, c);
     for (const [T2, a] of [[CX - 0.703, 1], [CX + 0.673, -1]]) {
       const fg = new THREE.Group();
@@ -11149,12 +11545,12 @@ class World {
       this.hit(fg, { label: "Fangvorrichtung", info: () => this.gliedInfo("S7.1") });
       if (a < 0) this.ankern("S7.1", fv, "korb");
     }
-    for (const px2 of [ROPE_L + CAR_PR, ROPE_R - CAR_PR]) {
-      this.cyl(c, M$1.yellow, px2, -0.45, CAR_RZ, CAR_PR - 3e-3, 0.13, "z", 32);
-      for (const dz of [-0.068, 0.068]) this.cyl(c, M$1.yellow, px2, -0.45, CAR_RZ + dz, CAR_PR + 6e-3, 6e-3, "z", 32);
-      this.cyl(c, M$1.galv, px2, -0.45, CAR_RZ, 0.02, 0.16, "z");
-      this.box(c, M$1.blue, px2, -0.33, CAR_RZ, 0.06, 0.1, 0.2);
-      this.box(c, M$1.galv, px2 + (px2 < CX ? 0.06 : -0.06), -0.4, CAR_RZ, 4e-3, 0.12, 0.15);
+    for (const px22 of [ROPE_L + CAR_PR, ROPE_R - CAR_PR]) {
+      this.cyl(c, M$1.yellow, px22, -0.45, CAR_RZ, CAR_PR - 3e-3, 0.13, "z", 32);
+      for (const dz of [-0.068, 0.068]) this.cyl(c, M$1.yellow, px22, -0.45, CAR_RZ + dz, CAR_PR + 6e-3, 6e-3, "z", 32);
+      this.cyl(c, M$1.galv, px22, -0.45, CAR_RZ, 0.02, 0.16, "z");
+      this.box(c, M$1.blue, px22, -0.33, CAR_RZ, 0.06, 0.1, 0.2);
+      this.box(c, M$1.galv, px22 + (px22 < CX ? 0.06 : -0.06), -0.4, CAR_RZ, 4e-3, 0.12, 0.15);
     }
     this.box(c, M$1.blue, CX, -0.33, CAR_RZ, 1.1, 0.06, 0.12);
     const gs = [];
@@ -11218,10 +11614,10 @@ class World {
     const s = this.scene, sy2 = TOP - 0.6;
     const my = SH_Y, mz = SH_Z, X02 = 0.32, X12 = 0.7, xm = (X02 + X12) / 2;
     const tealD = new THREE.MeshStandardMaterial({ color: 2324348, roughness: 0.5 });
-    const alu = new THREE.MeshStandardMaterial({ color: 13225168, roughness: 0.35, metalness: 0.6 });
+    const alu2 = new THREE.MeshStandardMaterial({ color: 13225168, roughness: 0.35, metalness: 0.6 });
     const edel = new THREE.MeshStandardMaterial({ color: 12104358, roughness: 0.25, metalness: 0.8 });
-    this.box(s, M$1.blue, 0.59, my - 0.27, mz, 0.62, 0.14, 0.14, true);
-    for (const dz of [-0.05, 0.05]) this.box(s, M$1.blue, 0.59, my - 0.27, mz + dz, 0.6, 0.12, 4e-3);
+    this.box(s, M$1.blue, 0.625, my - 0.27, mz, 0.69, 0.14, 0.14, true);
+    for (const dz of [-0.05, 0.05]) this.box(s, M$1.blue, 0.625, my - 0.27, mz + dz, 0.67, 0.12, 4e-3);
     const mg = new THREE.Group();
     s.add(mg);
     const motor = this.cyl(mg, M$1.teal, xm, my, mz, 0.19, X12 - X02, "x", 32);
@@ -11249,7 +11645,7 @@ class World {
       this.cyl(mg, M$1.black, X02 - 0.075, my + 0.1 * Math.sin(a), mz + 0.1 * Math.cos(a), 5e-3, 4e-3, "x", 8);
     }
     for (const a of [0.9, 2.3]) this.box(mg, M$1.black, X02 - 0.04, my + 0.166 * Math.sin(a), mz + 0.166 * Math.cos(a), 0.02, 0.022, 0.03);
-    this.cyl(mg, alu, X02 - 0.09, my, mz, 0.08, 0.03, "x", 6);
+    this.cyl(mg, alu2, X02 - 0.09, my, mz, 0.08, 0.03, "x", 6);
     this.cyl(mg, edel, X02 - 0.12, my, mz, 0.045, 0.03, "x", 24);
     this.cyl(mg, M$1.dark, X02 - 0.136, my, mz, 0.03, 3e-3, "x", 24);
     for (const dz of [-0.05, 0.05]) this.cyl(mg, edel, X02 - 0.06, my + 0.2, mz + dz, 0.016, 0.07, "y", 16);
@@ -11262,9 +11658,9 @@ class World {
       const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p.map((q) => V3(q[0], q[1], q[2]))), 48, r, 6, false), c < 0 ? gnGe() : new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
       mg.add(m);
     };
-    kabel([[X02 - 0.06, my + 0.235, mz - 0.05], [X02 - 0.05, my + 0.29, mz - 0.1], [0.3, 19.46, -0.05], [0.7, 19.46, 0.3], [0.86, 19.42, 0.62], [0.882, 19.3, 0.88], [0.882, 18.9, 0.92], [0.882, 18.4, 0.92]], 45e-4, 7323450);
-    kabel([[X02 - 0.06, my + 0.235, mz + 0.05], [X02 - 0.04, my + 0.28, mz + 0.12], [0.34, 19.45, 0.02], [0.72, 19.45, 0.32], [0.87, 19.4, 0.66], [0.873, 19.28, 0.89], [0.873, 18.9, 0.917], [0.873, 18.4, 0.917]], 4e-3, 10132896);
-    kabel([[0.5, my + 0.215, mz + 0.155], [0.52, 19.45, -0.08], [0.68, 19.47, 0.25], [0.85, 19.42, 0.58], [0.874, 19.3, 0.88], [0.874, 18.9, 0.93], [0.874, 18.4, 0.93]], 7e-3, 14181418);
+    kabel([[X02 - 0.06, my + 0.235, mz - 0.05], [X02 - 0.05, my + 0.29, mz - 0.1], [0.3, 19.46, -0.05], [0.7, 19.46, 0.3], [0.93, 19.42, 0.62], [0.952, 19.3, 0.88], [0.952, 18.9, 0.92], [0.952, 18.66, 0.93], [0.952, 18.62, 0.955]], 45e-4, 7323450);
+    kabel([[X02 - 0.06, my + 0.235, mz + 0.05], [X02 - 0.04, my + 0.28, mz + 0.12], [0.34, 19.45, 0.02], [0.72, 19.45, 0.32], [0.94, 19.4, 0.66], [0.943, 19.28, 0.89], [0.943, 18.9, 0.917], [0.943, 18.66, 0.927], [0.943, 18.62, 0.955]], 4e-3, 10132896);
+    kabel([[0.5, my + 0.215, mz + 0.155], [0.52, 19.45, -0.08], [0.68, 19.47, 0.25], [0.92, 19.42, 0.58], [0.944, 19.3, 0.88], [0.944, 18.9, 0.93], [0.944, 18.66, 0.932], [0.944, 18.62, 0.955]], 7e-3, 14181418);
     kabel([[0.46, my + 0.2, mz + 0.07], [0.42, my + 0.16, mz + 0.21], [0.4, my + 0.02, mz + 0.226], [0.4, my - 0.175, mz + 0.226]], 25e-4, -1);
     verschmelzen(mg);
     this.hit(mg, { label: "Treibwerk", info: () => motorInfo() });
@@ -11309,7 +11705,7 @@ class World {
   // von S6.1 vorbei), oben unter der Schaltkurve (Endhaltestelle + 2,34 m), links die GGW-Konsolen (z 0,50), rechts der Steigkanal in der Ecke.
   // Der Bremswiderstand hängt hinter dem Gegengewicht (höchstens 6 cm tief). Leitungen: unten in den Kabelkanal, in der Ecke im Steigkanal hoch.
   buildUmrichter() {
-    const yb = LTG.yt - 0.78, yk = LTG.yt - 0.93, yo = LTG.yt - 0.08 - yb, zc = 0.715, W = 0.35, D = 0.17;
+    const yb = LTG.yt - 0.93, yk = LTG.yt - 1.08, yo = LTG.yt - 0.08 - yb, zc = 0.6, W = 0.35, D = 0.17;
     const wand = (z, y) => {
       const g = new THREE.Group();
       g.position.set(SX1, y, z);
@@ -11318,14 +11714,14 @@ class World {
       return g;
     };
     const std2 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
-    const blau = std2(2372751, 0.42), weiss = std2(15132386), schlitz = std2(725043, 0.8), alu = std2(13225425, 0.35, 0.7), kanal2 = std2(9343380, 0.6);
+    const blau = std2(2372751, 0.42), weiss = std2(15132386), schlitz = std2(725043, 0.8), alu2 = std2(13225425, 0.35, 0.7), kanal2 = std2(9343380, 0.6);
     const rund2 = (p, mat, x, y, z, w, h, d, r) => {
       const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, r), mat);
       m.position.set(x, y, z);
       p.add(m);
       return m;
     };
-    const druck = (p, x, y, z, w, h, draw) => {
+    const druck2 = (p, x, y, z, w, h, draw) => {
       const cw = Math.round(256 * w / h), m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: canvas$1(cw, 256, (g) => draw(g, cw)), transparent: true, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
       m.position.set(x, y, z);
       p.add(m);
@@ -11368,14 +11764,14 @@ class World {
       for (let i = 0; i < 6; i++) this.box(fu, schlitz, sx2 * (W / 2 + 5e-4), 0.35 + i * 0.04, 0.105, 2e-3, 0.011, 0.05);
       for (const y of [0.16, 0.21]) this.box(fu, schlitz, sx2 * (W / 2 + 35e-4), y, 0.105, 2e-3, 0.011, 0.05);
     }
-    druck(fu, -0.06, 0.555, D + 5e-4, 0.16, 0.06, (g, w) => {
+    druck2(fu, -0.06, 0.555, D + 5e-4, 0.16, 0.06, (g, w) => {
       g.fillStyle = "#ffffff";
       g.font = "bold 104px Arial, sans-serif";
       g.fillText("ALHAMDAN", 8, 112, w - 16);
       g.font = "bold 72px Arial, sans-serif";
       g.fillText("Lift-FU 4", 60, 222);
     });
-    druck(fu, 0.091, 0.53, D + 45e-4, 0.05, 0.05, (g, w) => {
+    druck2(fu, 0.091, 0.53, D + 45e-4, 0.05, 0.05, (g, w) => {
       g.fillStyle = "#f7f5ee";
       g.beginPath();
       g.arc(w / 2, 128, w / 2 - 8, 0, 7);
@@ -11394,7 +11790,7 @@ class World {
     rund2(fu, weiss, 0, 0.18, D + 8e-3, 0.2, 0.15, 0.012, 4e-3);
     for (const x of [-0.075, 0.075]) for (const y of [0.13, 0.23]) this.cyl(fu, weiss, x, y, D + 0.0155, 6e-3, 3e-3, "z", 3);
     this.cyl(fu, M$1.galv, 0, 0.237, D + 0.0155, 5e-3, 3e-3, "z", 12);
-    for (const x of [-0.13, 0.13]) druck(fu, x, 0.1125, D + 35e-4, 0.05, 0.045, (g, w) => {
+    for (const x of [-0.13, 0.13]) druck2(fu, x, 0.1125, D + 35e-4, 0.05, 0.045, (g, w) => {
       g.fillStyle = "#111";
       g.beginPath();
       g.moveTo(0, 256);
@@ -11404,7 +11800,7 @@ class World {
       g.fill();
     });
     const sw = wand(zc, yb);
-    druck(sw, 0, 0.18, D + 0.0145, 0.07, 0.035, (g, w) => {
+    druck2(sw, 0, 0.18, D + 0.0145, 0.07, 0.035, (g, w) => {
       g.fillStyle = "#a7a9ab";
       g.fillRect(0, 0, w, 256);
       g.fillStyle = "#1a1a1a";
@@ -11450,15 +11846,15 @@ class World {
     this.cyl(sw, M$1.black, -0.0175, 0.18, D + 0.019, 0.011, 9e-3, "z", 20);
     this.box(sw, M$1.black, -0.0175, 0.18, D + 0.026, 6e-3, 0.026, 6e-3);
     const res = wand(0.25, yb + 0.13);
-    this.box(res, alu, 0, 0.16, 0.017, 0.09, 0.32, 0.01);
+    this.box(res, alu2, 0, 0.16, 0.017, 0.09, 0.32, 0.01);
     for (let i = 0; i <= 8; i++) {
       const rand = i === 0 || i === 8;
-      this.box(res, alu, -0.045 + i * 0.01125, 0.16, rand ? 0.031 : 0.036, rand ? 4e-3 : 22e-4, rand ? 0.33 : i % 2 ? 0.31 : 0.322, rand ? 0.038 : 0.028);
+      this.box(res, alu2, -0.045 + i * 0.01125, 0.16, rand ? 0.031 : 0.036, rand ? 4e-3 : 22e-4, rand ? 0.33 : i % 2 ? 0.31 : 0.322, rand ? 0.038 : 0.028);
     }
     this.box(res, M$1.galv, 0, 0.06, 0.051, 0.1, 0.1, 2e-3);
     for (const x of [-0.03, -0.01, 0.01, 0.03]) this.box(res, M$1.dark, x, 0.097, 0.0522, 0.01, 0.012, 1e-3);
     for (const x of [-0.036, 0.036]) this.cyl(res, M$1.galv, x, 0.103, 0.0535, 5e-3, 3e-3, "z", 6);
-    druck(res, 0, 0.05, 0.0525, 0.08, 0.065, (g, w) => {
+    druck2(res, 0, 0.05, 0.0525, 0.08, 0.065, (g, w) => {
       g.fillStyle = "#f4d000";
       g.fillRect(0, 0, w, 256);
       const m = w / 2;
@@ -11505,10 +11901,10 @@ class World {
     fe.rotation.x = Math.PI / 2;
     res.add(fe);
     const kab = wand(zc, yb);
-    this.box(kab, kanal2, -0.155, yk - yb, 0.025, 0.78, 0.06, 0.05);
-    this.box(kab, M$1.dark, -0.155, yk - yb + 0.022, 0.0505, 0.78, 3e-3, 1e-3);
-    this.box(kab, kanal2, 0.215, (yo - 0.16) / 2, 0.0175, 0.036, yo + 0.16, 0.035);
-    this.box(kab, M$1.dark, 0.215, (yo - 0.16) / 2, 0.0355, 3e-3, yo + 0.16, 1e-3);
+    this.box(kab, kanal2, -0.175, yk - yb, 0.025, 0.78, 0.06, 0.05);
+    this.box(kab, M$1.dark, -0.175, yk - yb + 0.022, 0.0505, 0.78, 3e-3, 1e-3);
+    this.box(kab, kanal2, 0.197, (yo - 0.16) / 2, 0.0175, 0.036, yo + 0.16, 0.035);
+    this.box(kab, M$1.dark, 0.197, (yo - 0.16) / 2, 0.0355, 3e-3, yo + 0.16, 1e-3);
     const grau = std2(10132896, 0.6);
     for (const [x, r, mat] of [
       [-0.143, 65e-4, grau],
@@ -11520,8 +11916,8 @@ class World {
       [0.146, 65e-4, std2(14181418, 0.55)]
     ])
       ader2(kab, [[x, 0.1, D - 5e-3], [x, 0.06, D], [x * 1.02, -0.02, D - 0.02], [x * 1.02, -0.09, 0.05], [x * 1.02, -0.13, 0.025]], r, mat);
-    ader2(kab, [[0.223, yo - 0.02, 0.011], [0.224, yo + 0.025, 0.011], [0.236, yo + 0.035, 0.011], [0.26, yo + 0.035, 0.011]], 65e-4, grau);
-    this.cyl(kab, M$1.black, 0.234, yo + 0.035, 0.011, 95e-4, 4e-3, "x", 12);
+    ader2(kab, [[0.205, yo - 0.02, 0.011], [0.206, yo + 0.025, 0.011], [0.218, yo + 0.035, 0.011], [0.242, yo + 0.035, 0.011]], 65e-4, grau);
+    this.cyl(kab, M$1.black, 0.216, yo + 0.035, 0.011, 95e-4, 4e-3, "x", 12);
     this.ankern("N1", this.punkt(kab, 0, yk - yb, 0.025));
     for (const g of [fu, res, kab]) verschmelzen(g);
     this.hit(fu, { label: "Frequenzumrichter N1", info: () => ({
@@ -11659,12 +12055,12 @@ class World {
     for (const z of [0.25, 0.45]) this.cyl(s, M$1.rope, GB_X, (TOP - 0.75 + PY2) / 2, z, 3e-3, TOP - 0.75 - PY2, "y", 5);
     const lad = new THREE.Group();
     s.add(lad);
-    const lx0 = 0.615, lx1 = 0.865, lz = -SZ + 0.1, lh = floorY(0) + 0.85;
+    const lx0 = CX - 0.915, lx1 = CX - 0.665, lz = -SZ + 0.1, lh = floorY(0) + 0.85;
     for (const x of [lx0, lx1]) this.box(lad, M$1.galv, x, lh / 2, lz, 0.03, lh, 0.05);
     for (let y = 0.28; y < lh - 0.05; y += 0.28) this.box(lad, M$1.galv, (lx0 + lx1) / 2, y, lz, lx1 - lx0, 0.028, 0.028);
     for (const y of [0.3, lh - 0.2]) for (const x of [lx0, lx1]) this.box(lad, M$1.galv, x, y, (lz - SZ) / 2 - 0.0125, 0.03, 0.04, SZ + lz - 0.025 + 0.05);
     this.hit(lad, { label: "Leiter: aus der Grube steigen", use: () => this.act.climbOut() });
-    const gx = 0.74, gy = floorY(0) + 1.05, gz = -SZ + 0.07;
+    const gx = CX - 0.79, gy = floorY(0) + 1.05, gz = -SZ + 0.07;
     this.box(s, M$1.yellow, gx, gy, gz, 0.15, 0.36, 0.12);
     this.box(s, M$1.black, gx, gy + 0.09, gz + 0.061, 0.08, 0.08, 2e-3);
     this.s77Head = this.cyl(s, M$1.red.clone(), gx, gy + 0.09, gz + 0.09, 0.035, 0.04, "z");
@@ -11735,12 +12131,22 @@ class World {
     }
     this.cw.position.y = floorY(N - 1) - s.carY + 0.45;
     const slide = (p, o) => {
-      p.slow.position.x = CX - 0.25 - o * 0.5;
-      p.fast.position.x = CX + 0.25 - o * 1;
+      p.slow.position.x = CX + 0.25 + o * 0.5;
+      p.fast.position.x = CX - 0.25 + o * 1;
     };
-    this.landing.forEach((p, k2) => slide(p, s.doors[k2].open));
+    const da = s.inZone() ? s.near() : -1;
+    this.landing.forEach((p, k2) => {
+      const d = s.doors[k2];
+      slide(p, d.open);
+      p.feder.scale.x = 0.995 + 0.5 * d.open;
+      let r = k2 === da && !d.manual ? Math.max(0, d.riegel * 4 - 3) : d.riegel;
+      if (d.open > 0 && d.holdT <= 0 && (d.manual || k2 !== da)) r = d.open > 0.03 ? 0 : 0.6;
+      if (s.lockBad === k2 && !d.open) r = Math.max(r, 0.12);
+      p.hebel.rotation.z = 0.245 * r;
+    });
     slide(this.carDoors.A, s.carDoor.A);
     slide(this.carDoors.B, s.carDoor.B);
+    for (const side of ["A", "B"]) this.schwerter[side](da >= 0 && sideOf(da) === side && !s.doors[da].manual ? s.doors[da].riegel : 0);
     const fix = TOP - 0.46, py = s.carY - 0.45, cwP = this.cw.position.y + CW_PY;
     for (let k2 = 0; k2 < 6; k2++) {
       const x = RX$1(k2), z = RZ$1(k2);
@@ -11766,10 +12172,10 @@ class World {
     this.platzMat.opacity = 0.35 + 0.2 * Math.sin(t2 * 6);
     this.stopperObj.forEach((o, k2) => {
       for (const [p, { stein, platz }] of Object.entries(o)) {
-        const an = s.stopper[k2].has(p), zeig2 = frei2 && s.stopperPasst(k2, p);
-        stein.visible = an;
+        const an2 = s.stopper[k2].has(p), zeig2 = frei2 && s.stopperPasst(k2, p);
+        stein.visible = an2;
         stein.traverse((m) => {
-          m.userData.noHit = !an;
+          m.userData.noHit = !an2;
         });
         platz.visible = zeig2;
         platz.userData.noHit = !zeig2;
@@ -11795,8 +12201,8 @@ class World {
     this.roofStopHead.position.z = 0.28 + (s.glied("S77.5").closed ? 0.022 : 0.016);
     const jetzt = performance.now(), n = this.notruf;
     for (const tt of this.tasten) {
-      const an = tt.an() || jetzt - tt.t < 400;
-      tt.mat.emissiveIntensity = an ? 2 : 0;
+      const an2 = tt.an() || jetzt - tt.t < 400;
+      tt.mat.emissiveIntensity = an2 ? 2 : 0;
     }
     const h = n.halt;
     if (h && !h.aus && jetzt - h.t0 >= (h.von === "kabine" ? 5e3 : 3e3)) {
@@ -11811,7 +12217,7 @@ class World {
         const wo2 = nr.von === "dach" ? "vom Fahrkorbdach" : nr.von === "grube" ? "aus der Schachtgrube" : "";
         const text2 = wo2 ? `Alhamdan Notrufzentrale, guten Tag. Wir sehen einen Notruf ${wo2}, Aufzug Alhamdan-Haus. Ist das ein Probenotruf? Danke, die Prüfung ist eingetragen.` : "Alhamdan Notrufzentrale, guten Tag. Wir haben Ihren Notruf erhalten. Bitte bleiben Sie ruhig in der Kabine, ein Techniker ist unterwegs.";
         this.act.toast(`Grünes Symbol: Sprechverbindung. Zentrale: „${text2.slice(text2.indexOf(". ") + 2)}“`);
-        if ("speechSynthesis" in window) {
+        if (!stumm && "speechSynthesis" in window) {
           const u = new SpeechSynthesisUtterance(text2);
           u.lang = "de-DE";
           u.rate = 1.02;
@@ -11828,17 +12234,17 @@ class World {
     n.gruen.emissiveIntensity = nr.phase === "spricht" || wechsel && !b ? 1.6 : 0;
     this.nrtUpdate(s.t);
     const f2 = s.atFloor(), near = Math.round((s.carY - floorY(0)) / 3);
-    const txt2 = s.q1 ? `${s.v > 0.01 ? "▲" : s.v < -0.01 ? "▼" : " "}${String(f2 >= 0 ? f2 : Math.max(0, Math.min(5, near))).padStart(2, "0")}` : "";
+    const an = s.on(), zu = an && s.gesperrt(), txt2 = !an ? "" : zu ? " --" : `${s.v > 0.01 ? "▲" : s.v < -0.01 ? "▼" : " "}${String(f2 >= 0 ? f2 : Math.max(0, Math.min(5, near))).padStart(2, "0")}`;
     for (const ind of this.indicators) if (ind.last !== txt2) {
       ind.last = txt2;
       const g = ind.ctx;
       g.fillStyle = "#050505";
       g.fillRect(0, 0, 128, 64);
-      g.fillStyle = s.gesperrt() && s.q1 ? "#ff3030" : "#30ff60";
+      g.fillStyle = zu ? "#ff3030" : "#30ff60";
       g.font = "bold 44px monospace";
       g.textAlign = "center";
       g.textBaseline = "middle";
-      g.fillText(s.q1 && s.gesperrt() ? " --" : txt2, 64, 34);
+      g.fillText(txt2, 64, 34);
       ind.tex.needsUpdate = true;
     }
     if (t2 - this.fstDrawn > 0.25) {
@@ -12124,6 +12530,12 @@ class Player {
       this.freePitch = this.pitch;
     }
   }
+  /** Mit der Kabine mitfahren, wenn nicht gelaufen wird (FreeCam, FST-Bedienteil offen): sonst bleibt der Körper in der alten Höhe und stürzt ab */
+  mitfahren() {
+    if (!this.onCar || this.anim) return;
+    const g = this.ground();
+    if (g.car) this.pos.y = this.fallFrom = this.vrY = g.y;
+  }
   wish(speed, yaw) {
     const f2 = (this.keys.has("KeyW") ? 1 : 0) - (this.keys.has("KeyS") ? 1 : 0);
     const r = (this.keys.has("KeyD") ? 1 : 0) - (this.keys.has("KeyA") ? 1 : 0);
@@ -12134,7 +12546,7 @@ class Player {
   }
   blocked(x, z) {
     const feet = this.pos.y, top = feet + this.height();
-    const hits = (b, px, pz) => b.max.y > feet + STEP && b.min.y < top && px + R > b.min.x && px - R < b.max.x && pz + R > b.min.z && pz - R < b.max.z;
+    const hits = (b, px2, pz) => b.max.y > feet + STEP && b.min.y < top && px2 + R > b.min.x && px2 - R < b.max.x && pz + R > b.min.z && pz - R < b.max.z;
     return this.world.colliders.some(({ box: b }) => hits(b, x, z) && !hits(b, this.pos.x, this.pos.z));
   }
   ground() {
@@ -12153,6 +12565,7 @@ class Player {
   update(dt) {
     if (this.anim) return this.steigen(dt);
     if (this.free) {
+      this.mitfahren();
       const sp2 = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") ? 0.8 : 4;
       this.freePos.add(this.wish(sp2, this.freeYaw).multiplyScalar(dt));
       this.freePos.y += ((this.keys.has("Space") ? 1 : 0) - (this.keys.has("ControlLeft") || this.keys.has("ControlRight") ? 1 : 0)) * sp2 * dt;
@@ -12349,7 +12762,7 @@ class Stromweg3D {
   /** Sperrmittel → Abzweigdose → Steigleitung (wie in world.buildLeitung verlegt) */
   tuer(a) {
     const p = a.obj.getWorldPosition(new THREE.Vector3()), z = Math.sign(p.z), V2 = (x, y, zz) => ({ p: new THREE.Vector3(x, y, zz), r: R_OUT });
-    return [V2(p.x, p.y, p.z), V2(LTG.xr - 0.02, p.y + 0.06, z * 0.93), V2(LTG.xr, p.y + 0.06, z * 0.944)];
+    return [V2(p.x, p.y, p.z), V2(LTG.xr + 0.02, p.y + 0.06, z * 0.93), V2(LTG.xr, p.y + 0.06, z * 0.944)];
   }
   /** Weg von einem Bauteil bis zur Wanddurchführung auf Etage 5, dem Treffpunkt aller Wege zum Schaltschrank */
   hoch(a, k2) {
@@ -13297,16 +13710,16 @@ class VR {
       h.laser.visible = true;
       h.laser.scale.z = hit ? hit.distance : 0.5;
       h.laser.material.color.setHex(16777215);
-      const px = (hit == null ? void 0 : hit.uv) ? hit.uv.x * TW : -1, py = (hit == null ? void 0 : hit.uv) ? (1 - hit.uv.y) * TH : -1;
-      const z = this.ziele.find((z2) => px >= z2.x && px <= z2.x + z2.w && py >= z2.y && py <= z2.y + z2.h) ?? null;
+      const px2 = (hit == null ? void 0 : hit.uv) ? hit.uv.x * TW : -1, py = (hit == null ? void 0 : hit.uv) ? (1 - hit.uv.y) * TH : -1;
+      const z = this.ziele.find((z2) => px2 >= z2.x && px2 <= z2.x + z2.w && py >= z2.y && py <= z2.y + z2.h) ?? null;
       if (((z == null ? void 0 : z.el) ?? null) !== h.hover) {
         h.hover = (z == null ? void 0 : z.el) ?? null;
         neu = true;
       }
-      if ((z == null ? void 0 : z.el) instanceof HTMLCanvasElement) zeiger("pointermove", z, px, py, i);
+      if ((z == null ? void 0 : z.el) instanceof HTMLCanvasElement) zeiger("pointermove", z, px2, py, i);
       if (this.gedrueckt(h, 0) && (z == null ? void 0 : z.el.isConnected)) {
         if (z.el instanceof HTMLCanvasElement) {
-          zeiger("pointerdown", z, px, py, i);
+          zeiger("pointerdown", z, px2, py, i);
           h.halt = z;
         } else {
           z.el.click();
@@ -13314,7 +13727,7 @@ class VR {
         }
       }
       if (this.los(h, 0) && h.halt) {
-        zeiger("pointerup", h.halt, px, py, i);
+        zeiger("pointerup", h.halt, px2, py, i);
         h.halt = null;
       }
     });
@@ -13427,14 +13840,15 @@ class VR {
     tex2.needsUpdate = true;
   }
 }
-function zeiger(type, z, px, py, i) {
+function zeiger(type, z, px2, py, i) {
   const r = z.el.getBoundingClientRect();
-  z.el.dispatchEvent(new PointerEvent(type, { clientX: r.left + (px - z.x) / z.w * r.width, clientY: r.top + (py - z.y) / z.h * r.height, pointerId: 70 + i, button: 0, bubbles: true, cancelable: true }));
+  z.el.dispatchEvent(new PointerEvent(type, { clientX: r.left + (px2 - z.x) / z.w * r.width, clientY: r.top + (py - z.y) / z.h * r.height, pointerId: 70 + i, button: 0, bubbles: true, cancelable: true }));
 }
-const U = { uKam: { value: new THREE.Matrix4() }, uKY: { value: 0 }, uKK: { value: -1 }, uKT: { value: 0 }, uST: { value: new Array(N).fill(0) } };
+const U = { uKY: { value: 0 }, uKK: { value: -1 }, uKT: { value: 0 }, uST: { value: new Array(N).fill(0) } };
 const f = (v) => v.toFixed(4);
 THREE.ShaderChunk.lights_pars_begin = `
-uniform mat4 uKam; uniform float uKY, uKK, uKT; uniform float uST[${N}];
+uniform float uKY, uKK, uKT; uniform float uST[${N}];
+vec3 nachWelt(vec3 p) { return transpose(mat3(viewMatrix)) * (p - viewMatrix[3].xyz); } // je Auge richtig, auch in der VR-Brille
 int lichtRaum(vec3 p) {
   if (abs(p.x - ${f(CX)}) < 0.585 && abs(p.z) < 0.835 && p.y > uKY && p.y < uKY + 2.3) return 1;
   float az = abs(p.z);
@@ -13449,7 +13863,7 @@ float lichtDurch(int a, int b) {
 }
 ` + THREE.ShaderChunk.lights_pars_begin;
 const LFB = THREE.ShaderChunk.lights_fragment_begin, pa = LFB.indexOf("getPointLightInfo( pointLight, geometryPosition, directLight );"), pe = LFB.indexOf(";", LFB.indexOf("RE_Direct(", pa)) + 1;
-THREE.ShaderChunk.lights_fragment_begin = (LFB.slice(0, pa) + "durchL = lichtDurch( lichtRaum( ( uKam * vec4( pointLight.position, 1.0 ) ).xyz ), raumF );\n		if ( durchL > 0.0 ) {\n		" + LFB.slice(pa, pe).replace("directLight );", "directLight );\n		directLight.color *= durchL;") + "\n		}" + LFB.slice(pe)).replace("PointLight pointLight;", "PointLight pointLight; float durchL;\n	int raumF = lichtRaum( ( uKam * vec4( geometryPosition, 1.0 ) ).xyz + 0.03 * normalize( ( uKam * vec4( geometryNormal, 0.0 ) ).xyz ) );");
+THREE.ShaderChunk.lights_fragment_begin = (LFB.slice(0, pa) + "durchL = lichtDurch( lichtRaum( nachWelt( pointLight.position ) ), raumF );\n		if ( durchL > 0.0 ) {\n		" + LFB.slice(pa, pe).replace("directLight );", "directLight );\n		directLight.color *= durchL;") + "\n		}" + LFB.slice(pe)).replace("PointLight pointLight;", "PointLight pointLight; float durchL;\n	int raumF = lichtRaum( nachWelt( geometryPosition ) + 0.03 * normalize( transpose(mat3(viewMatrix)) * geometryNormal ) );");
 if (pa < 0 || !THREE.ShaderChunk.lights_fragment_begin.includes("durchL > 0.0")) throw new Error("licht.ts: three.js-Shader hat sich geändert");
 THREE.Material.prototype.onBeforeCompile = function(shader) {
   Object.assign(shader.uniforms, U);
@@ -13490,8 +13904,7 @@ function schattenInit(scene, k2, ohne) {
     o.castShadow = false;
   });
 }
-function lichtUpdate(cam, sim2, w) {
-  U.uKam.value = cam.matrixWorld;
+function lichtUpdate(cam, sim2, w, alles = false) {
   U.uKY.value = sim2.carY;
   const rk = raum(cam.getWorldPosition(_a), sim2.carY);
   const dunkel = rk === 0 && !sim2.schachtLicht();
@@ -13513,7 +13926,7 @@ function lichtUpdate(cam, sim2, w) {
   U.uKK.value = k2 ?? -1;
   U.uKT.value = k2 === void 0 ? 0 : sim2.carDoor[sideOf(k2)];
   for (let i = 0; i < N; i++) U.uST.value[i] = sim2.doors[i].open;
-  const s = rk >= 2 && rk - 2 < N && sim2.doors[rk - 2].open <= 0 ? rk : -1;
+  const s = !alles && rk >= 2 && rk - 2 < N && sim2.doors[rk - 2].open <= 0 ? rk : -1;
   if (s !== sicht) {
     sicht = s;
     for (const [o, q] of raeume) o.layers.mask = s < 0 || q === s ? 1 : 0;
@@ -13526,6 +13939,7 @@ function raeumeInit(scene, carY) {
   const b = new THREE.Box3();
   scene.traverse((o) => {
     if (!o.isMesh && !o.isLine) return;
+    if (o.userData.immer) return;
     b.setFromObject(o);
     if (b.isEmpty()) return;
     b.expandByScalar(0.05);
@@ -13865,8 +14279,8 @@ function strompfade() {
         teil.forEach((z, j) => {
           const i = von + j, y = yv(i), x = X0 + Math.min(z.x, 340), n0 = NETZE.get(z.netz);
           if (z.eltern >= 0) {
-            const p = zeilen2[z.eltern], px = X0 + Math.min(p.x, 340) + 8, py = z.eltern >= von ? yv(z.eltern) + 8 : OBEN + 10;
-            linie(g, [px, py, px, y, x, y], "#777", 1);
+            const p = zeilen2[z.eltern], px2 = X0 + Math.min(p.x, 340) + 8, py = z.eltern >= von ? yv(z.eltern) + 8 : OBEN + 10;
+            linie(g, [px2, py, px2, y, x, y], "#777", 1);
           }
           let xx;
           if (z.quelle) {
@@ -14225,15 +14639,26 @@ const FREI = {
 };
 let eingebaut = [];
 const frei = () => stoerung === FREI;
+const erstF = () => toast("Erst die FreeCam beenden (F).");
 function fehlerMenu() {
-  if (state !== "play" || player.free) return;
+  if (state !== "play") return;
+  if (player.free) return erstF();
   panel(`<h1>Fehler einbauen</h1><p>Die Störung ist sofort aktiv. Danach suchen und beheben wie im echten Einsatz.</p>
     <div class="wahl">${STOERUNGEN.map((s, i) => `<button data-f="${i}"${eingebaut.includes(s) && !s.behoben(sim) ? " disabled" : ""}>${s.id} ${s.titel}</button>`).join("")}</div>
     <button id="neu">Anlage neu starten (ohne Fehler)</button><button id="x">Schließen</button>`);
   document.querySelectorAll("[data-f]").forEach((b) => b.onclick = () => {
-    const s = STOERUNGEN[+b.dataset.f];
+    if (inShaft() && !player.onCar) {
+      closePanel();
+      return toast("Erst den Schacht verlassen: Beim Einbauen kann die Kabine versetzt werden.");
+    }
+    const s = STOERUNGEN[+b.dataset.f], y = sim.carY;
     s.setup(sim);
     if (!eingebaut.includes(s)) eingebaut.push(s);
+    if (sim.carY !== y) {
+      sim.v = 0;
+      sim.carDoor[sideOf(sim.atFloor()) === "A" ? "B" : "A"] = 0;
+      if (player.onCar) player.place(player.pos.x, player.pos.y + sim.carY - y, player.pos.z, player.yaw);
+    }
     closePanel();
     toast(`Eingebaut: ${s.id} ${s.titel}`);
   });
@@ -14270,7 +14695,8 @@ function renderPruef(dt) {
 }
 let pausiert = false, pauseAt = 0;
 function pause() {
-  if (state !== "play" || player.free) return;
+  if (state !== "play") return;
+  if (player.free) return erstF();
   pausiert = true;
   pauseAt = performance.now();
   menu();
@@ -14321,9 +14747,10 @@ function aufbauen(st, isBlind, ab) {
     if (koerper) world.scene.remove(koerper.body);
     world.scene.remove(vr.rig);
     world.scene.traverse((o) => {
-      var _a3;
+      var _a3, _b2;
       const m = o;
       (_a3 = m.geometry) == null ? void 0 : _a3.dispose();
+      (_b2 = o.dispose) == null ? void 0 : _b2.call(o);
       for (const mat of [].concat(m.material ?? [])) {
         for (const v of Object.values(mat)) if (v instanceof THREE.Texture && v !== envMap) v.dispose();
         mat.dispose();
@@ -14344,6 +14771,8 @@ function aufbauen(st, isBlind, ab) {
   player = player ?? new Player(camera, world);
   player.world = world;
   player.free = false;
+  player.soll = player.haltung = 0;
+  $("freecam").classList.add("hidden");
   koerper ?? (koerper = new Koerper(player, envMap));
   world.scene.add(koerper.body);
   koerper.body.visible = true;
@@ -14367,7 +14796,8 @@ function aufbauen(st, isBlind, ab) {
   $("panel").classList.add("hidden");
   renderTools();
   setGlasses(false);
-  player.stick.set(0, 0);
+  stickLos();
+  schweig();
   zoom = false;
   phoneFullscreen();
   lock();
@@ -14384,16 +14814,16 @@ addEventListener("keydown", (e) => {
     blaettern(e.code === "ArrowRight" ? 1 : -1);
     return;
   }
-  if (state === "panel" && (e.code === "Escape" || e.code === "KeyE")) {
+  if (!e.repeat && state === "panel" && (e.code === "Escape" || e.code === "KeyE")) {
     closePanel();
     return;
   }
-  if (state === "fst" && (e.code === "Escape" || e.code === "KeyE")) {
+  if (!e.repeat && state === "fst" && (e.code === "Escape" || e.code === "KeyE")) {
     closeFst();
     return;
   }
   if (state !== "play") return;
-  if (e.code === "Escape" && !document.pointerLockElement) return pause();
+  if (e.code === "Escape" && !e.repeat && !document.pointerLockElement) return pause();
   if (e.ctrlKey || e.code === "Space") e.preventDefault();
   if (e.repeat) return;
   if (e.code === "KeyF") {
@@ -14421,11 +14851,14 @@ addEventListener("keydown", (e) => {
 addEventListener("beforeunload", (e) => {
   if (state !== "menu") e.preventDefault();
 });
+function loslassen() {
+  const h = holding;
+  holding = null;
+  h == null ? void 0 : h.hold(false);
+}
+addEventListener("blur", loslassen);
 addEventListener("keyup", (e) => {
-  if (e.code === "KeyE" && holding) {
-    holding.hold(false);
-    holding = null;
-  }
+  if (e.code === "KeyE") loslassen();
 });
 let zoom = false;
 canvas.addEventListener("mousedown", (e) => {
@@ -14439,10 +14872,7 @@ canvas.addEventListener("mousedown", (e) => {
 });
 addEventListener("mouseup", (e) => {
   if (e.button === 2) zoom = false;
-  else if (holding) {
-    holding.hold(false);
-    holding = null;
-  }
+  else loslassen();
 });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 const isTouch = () => document.body.classList.contains("touch");
@@ -14498,6 +14928,12 @@ const padEnd = (e) => {
 };
 tpad.addEventListener("pointerup", padEnd);
 tpad.addEventListener("pointercancel", padEnd);
+function stickLos() {
+  stickId = lookId = -1;
+  stickEl.classList.add("hidden");
+  player == null ? void 0 : player.stick.set(0, 0);
+  player == null ? void 0 : player.keys.clear();
+}
 const tbtn = (t2) => document.querySelector(`#tbtns [data-t="${t2}"]`);
 $("tbtns").addEventListener("pointerdown", (e) => {
   const b = e.target.closest("button");
@@ -14543,10 +14979,7 @@ const btnUp = (e) => {
   b.classList.remove("down");
   if (b.dataset.t === "jump") player.keys.delete("Space");
   if (b.dataset.t === "crouch") player.keys.delete("ControlLeft");
-  if ((b.dataset.t === "tool" || b.dataset.t === "use") && holding) {
-    holding.hold(false);
-    holding = null;
-  }
+  if (b.dataset.t === "tool" || b.dataset.t === "use") loslassen();
 };
 $("tbtns").addEventListener("pointerup", btnUp);
 $("tbtns").addEventListener("pointercancel", btnUp);
@@ -14569,10 +15002,7 @@ function vrTasten() {
   if (state !== "play") return;
   if (vr.gedrueckt("right", 0)) useTool();
   if (vr.gedrueckt("right", 1) && !vr.inHand("right")) useHand(true);
-  if ((vr.los("right", 0) || vr.los("right", 1)) && holding) {
-    holding.hold(false);
-    holding = null;
-  }
+  if (vr.los("right", 0) || vr.los("right", 1)) loslassen();
   if (vr.gedrueckt("right", 4)) selectTool(tool === 1 ? 0 : 1);
   if (vr.gedrueckt("right", 5)) selectTool(tool === 2 ? 0 : 2);
   if (vr.gedrueckt("left", 5)) selectTool(tool === 6 ? 7 : tool === 7 ? 0 : 6);
@@ -14600,8 +15030,10 @@ renderer.xr.addEventListener("sessionstart", () => {
   if (world && koerper) schattenInit(world.scene, 0, koerper.body);
 });
 renderer.xr.addEventListener("sessionend", () => {
+  loslassen();
   if (world && koerper) schattenInit(world.scene, einst.schatten, koerper.body);
 });
+for (const i of [0, 1]) renderer.xr.getController(i).addEventListener("disconnected", loslassen);
 function selectTool(n) {
   if (GLASS_TOOLS.includes(n) && !glasses) return toast(blind ? "Brille ist im Blind-Modus gesperrt." : "Dafür zuerst die Brille aufsetzen (B).");
   tool = n;
@@ -14620,9 +15052,11 @@ function setGlasses(on) {
   renderTools();
 }
 function renderTools() {
+  glow(null);
   $("tools").innerHTML = TOOLS.map((_, i) => `<span class="${i === tool ? "sel" : ""} ${GLASS_TOOLS.includes(i) && !glasses ? "off" : ""}"><b>${i + 1}</b> ${toolName(i)}</span>`).join("");
   tbtn("tool").textContent = toolName(tool);
   world.stopperZeigen = tool === 6;
+  tbtn("glasses").classList.toggle("on", glasses);
 }
 const ray = new THREE.Raycaster();
 const meshRay = THREE.Mesh.prototype.raycast;
@@ -14899,7 +15333,6 @@ function hud(dt) {
   if ((toastT -= dt) <= 0) $("toast").classList.remove("on");
   const a = state === "play" ? aim() : null;
   $("hover").textContent = (a ? a.hit.label : "") + (inHand ? "  ·  Ader in der Hand: Hand oder I an der Zielklemme" : "");
-  glow(a);
   if (isTouch()) {
     tbtn("zoom").classList.toggle("on", zoom);
     tbtn("crouch").classList.toggle("on", player.soll > 0);
@@ -14918,7 +15351,13 @@ function hud(dt) {
   const showFlow = tool === 4 && !!a && (a.hit.point !== void 0 || !!a.hit.info);
   $("flow").classList.toggle("hidden", !showFlow);
   if (showFlow) drawFlow();
-  colorTerminals(!!showFlow);
+  if (showFlow) {
+    glow(a);
+    colorTerminals(true);
+  } else {
+    colorTerminals(false);
+    glow(a);
+  }
   const sec = (performance.now() - start) / 1e3;
   $("auftrag").dataset.t = String(sec);
 }
@@ -14956,6 +15395,7 @@ function colorTerminals(on) {
   }
 }
 function panel(html) {
+  loslassen();
   state = "panel";
   document.exitPointerLock();
   $("panel").innerHTML = `<div class="box">${html}</div>`;
@@ -14972,6 +15412,7 @@ const fstc = $("fstc"), fctx = fstc.getContext("2d");
 let fstHover = null;
 const fingers = /* @__PURE__ */ new Map();
 function showFst() {
+  loslassen();
   state = "fst";
   document.exitPointerLock();
   $("fstfull").classList.remove("hidden");
@@ -15070,9 +15511,9 @@ function finish() {
   const r = protokoll(sim, stoerung, { gesichert, zeit });
   const mark = (ok) => ok === null ? '<span class="na">–</span>' : ok ? '<span class="ok">✔</span>' : '<span class="no">✘</span>';
   end(`<h1>Prüfprotokoll</h1><p>${stoerung.id} ${stoerung.titel}${blind ? " (Blind-Modus)" : ""}<br>Datum 10.12.26, ${clock(sim.t)}</p>
-    <table>${r.punkte.map((p) => `<tr><td>${mark(p.ok)}</td><td>${p.text}${p.ko ? " <b>(K.-o.)</b>" : ""}${!p.ok && p.info ? `<br><small>${p.info}</small>` : ""}</td><td>${p.gewicht}</td></tr>`).join("")}</table>
     <h2 class="${r.bestanden ? "ok" : "no"}">${r.bestanden ? "BESTANDEN" : "NICHT BESTANDEN"} – ${r.prozent} %</h2>
-    ${r.ko ? `<p class="no">${sim.adernLos ? "Eine Ader ist noch abgezogen oder umgesteckt. So darf die Anlage nicht laufen" : "Eine Brücke ist noch drin. Damit ist der Sicherheitskreis außer Kraft"}, das Level ist nicht bestanden.</p>` : ""}`);
+    ${r.ko ? `<p class="no">${sim.adernLos ? "Eine Ader ist noch abgezogen oder umgesteckt. So darf die Anlage nicht laufen" : "Eine Brücke ist noch drin. Damit ist der Sicherheitskreis außer Kraft"}, das Level ist nicht bestanden.</p>` : ""}
+    <table>${r.punkte.map((p) => `<tr><td>${mark(p.ok)}</td><td>${p.text}${p.ko ? " <b>(K.-o.)</b>" : ""}${!p.ok && p.info ? `<br><small>${p.info}</small>` : ""}</td><td>${p.gewicht}</td></tr>`).join("")}</table>`);
 }
 let sterben = null;
 const _tq = new THREE.Quaternion(), _te = new THREE.Euler();
@@ -15098,12 +15539,13 @@ function todKamera(dt) {
 }
 function death(titel, warum, art = "kipp") {
   if (state !== "play") return;
+  loslassen();
+  schweig();
   state = "end";
   tod(art);
   document.exitPointerLock();
   sterben = { art, t: 0, pos: camera.position.clone(), quat: camera.quaternion.clone(), boden: player.pos.y, seite: Math.random() < 0.5 ? -1 : 1, unten: false };
   shake = art === "sturz" || art === "quetsch" ? 1 : 0.3;
-  if (koerper) koerper.body.visible = false;
   $("hud").classList.add("hidden");
   document.body.classList.add("tot");
   $("tod").className = "an " + art;
@@ -15117,6 +15559,8 @@ function death(titel, warum, art = "kipp") {
   }, 3200);
 }
 function end(html, nochmal = false) {
+  loslassen();
+  stickLos();
   pausiert = false;
   state = "end";
   document.exitPointerLock();
@@ -15128,6 +15572,9 @@ function end(html, nochmal = false) {
 }
 const seg = (k2, titel, w) => `<div class="seg"><span>${titel}</span>${w.map(([v, t2]) => `<button data-e="${k2}" data-v="${v}"${einst[k2] === v ? ' class="on"' : ""}>${t2}</button>`).join("")}</div>`;
 function menu() {
+  loslassen();
+  stickLos();
+  schweig();
   state = "menu";
   document.exitPointerLock();
   document.body.classList.remove("tot");
@@ -15253,6 +15700,7 @@ renderer.setAnimationLoop((now) => {
     vrTasten();
   }
   const landed = state === "play" ? player.update(dt) : 0;
+  if (state === "fst") player.mitfahren();
   if (vr.an) vr.nach(player);
   if (state === "play") stromweg.update(sim.t);
   if (state === "play") {
@@ -15275,12 +15723,13 @@ renderer.setAnimationLoop((now) => {
     camera.position.y -= shake * 0.02;
   }
   koerper == null ? void 0 : koerper.update(dt, { tool, zoom: camera.fov < 45, halten: !!holding, anzeige: meterV, ziel: $("hover").textContent ?? "", leuchte: !!(stromweg == null ? void 0 : stromweg.netz) });
+  if (sterben && koerper) koerper.body.visible = false;
   const lr = vr.an && vr.strahl(_lr, "lampe") ? _lr : null;
   world.lampe.intensity = (vr.an ? lr : lampeAn) ? 7 : 0;
   world.lampe.position.copy(lr ? lr.origin : camera.getWorldPosition(_lp));
   world.lampe.target.position.copy(world.lampe.position).add(lr ? lr.direction : camera.getWorldDirection(_lv));
   geraeusche(dt, landed);
-  lichtUpdate(camera, sim, world);
+  lichtUpdate(camera, sim, world, player.free);
   renderer.render(world.scene, camera);
   if (state === "play" && !vr.an) koerper == null ? void 0 : koerper.zeichne(renderer, camera);
 });
