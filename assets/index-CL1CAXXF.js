@@ -60,13 +60,14 @@ function kette$2() {
     g("S6.1", "Notendschalter oben/unten", "Fahrkorb", "Blatt 17", "Öffnet, wenn die Kabine über eine Endhaltestelle hinausfährt.", { rueck: true, led: "FKNHLT" }),
     g("S3.1", "Geschwindigkeitsbegrenzerschalter", "Schachtkopf", "Blatt 18", "Öffnet bei Übergeschwindigkeit, kurz bevor der Begrenzer die Fangvorrichtung auslöst.", { rueck: true }),
     g("S10.1", "Reglerschlaffseilschalter", "Grube", "Blatt 18", "Überwacht das Spanngewicht des Begrenzerseils."),
-    g("S140", "Manuelle Bremslüftung A/B (Öffner)", "Tableau", "Blatt 18", "Öffnet bei manueller Bremslüftung, damit nicht gleichzeitig gefahren wird."),
+    g("S140", "Manuelle Bremslüftung: S141/S140 und K141/K140 (Öffner)", "Tableau", "Blatt 18", "Öffnet bei manueller Bremslüftung, damit nicht gleichzeitig gefahren wird."),
     g("F120", "Überspannungsschutz Meldekontakt", "Schaltschrank", "Blatt 18", "Meldet einen ausgelösten Überspannungsableiter.", { led: "NHLT" }),
     g("TKC", "Drehtür C (werkseitig gebrückt)", "Schaltschrank", "Blatt 19", "Diese Anlage hat keine Tür C, der Eingang ist gebrückt.", { led: "TKC" }),
     g("S120.2", "Fahrkorbtürschalter B", "Fahrkorb Zugang B", "Blatt 19", "Meldet: Kabinentür B ist geschlossen.", { led: "TKB" }),
     g("S120.1", "Fahrkorbtürschalter A", "Fahrkorb Zugang A", "Blatt 19", "Meldet: Kabinentür A ist geschlossen.", { led: "TKA" }),
     g("S130.1", "Sperrmittel A (Schachttüren 01/03/05)", "Schacht", "Blatt 19", "Riegelkontakte aller Schachttüren auf Seite A in Reihe.", { led: "SPA" }),
-    g("S130.2", "Sperrmittel B (Schachttüren 00/02/04)", "Schacht", "Blatt 19", "Riegelkontakte aller Schachttüren auf Seite B in Reihe. Danach: K14 „SK geschlossen“.", { led: "SPB" })
+    g("S130.2", "Sperrmittel B (Schachttüren 00/02/04)", "Schacht", "Blatt 19", "Riegelkontakte aller Schachttüren auf Seite B in Reihe."),
+    g("K90.1", "UCM-Testrelais (Kontakt)", "Schaltschrank", "Blatt 19", "Letzter Kontakt im Kreis. Öffnet nur beim UCM-A3-Test und täuscht dann einen offenen Riegel vor. Danach: K14 „SK geschlossen“.", { led: "SPB" })
   ];
 }
 const LEDS = ["FKNHLT", "NHLT", "TKC", "TKB", "TKA", "SPA", "SPB", "SKZU"];
@@ -146,7 +147,6 @@ const _Sim = class _Sim {
     __publicField(this, "diag", false);
     // Shift+◄+►: Diagnosemeldung in Zeile C
     __publicField(this, "onWas", true);
-    __publicField(this, "normalWas", true);
     __publicField(this, "lightWas", true);
     __publicField(this, "autoT", 0);
     // Einspeisung, USV und Notbetrieb (Blatt 7, 8, 11)
@@ -157,19 +157,27 @@ const _Sim = class _Sim {
     __publicField(this, "usvAn", true);
     // USV eingeschaltet (Taster EIN/AUS an der USV)
     __publicField(this, "akku", 1);
-    // Ladezustand USV-Akku 0…1
+    // Ladezustand USV-Akku 0…1 (Evakuierungs-USV an -X35)
+    __publicField(this, "akku2", 1);
+    // Notbetrieb-USV an -X70, wird hinter Q1 geladen und speist nur S1000/K1000
     __publicField(this, "s1000", false);
     // Notbetrieb EIN (Tableau)
     __publicField(this, "s140", false);
     __publicField(this, "s141", false);
     // Bremslüfttaster A/B gehalten
+    __publicField(this, "s143", false);
+    // Taster Bremsprüfung gehalten: 230 V direkt an beide Gleichrichter
     __publicField(this, "k72", true);
     // Schachtlicht (Stromstoßrelais K72)
     /** Automatische Evakuierung bei Netzausfall: fährt mit USV-Strom in die nächste Etage und öffnet */
     __publicField(this, "evak", "aus");
-    __publicField(this, "evakZwischen", false);
-    // Evakuierung begann zwischen zwei Etagen (USV-Test)
     __publicField(this, "evakZiel", -1);
+    __publicField(this, "evakT", 0);
+    // Zeit seit Beginn der Evakuierung (ab Stillstand)
+    __publicField(this, "fahrT", 0);
+    // Zeit seit Fahrtbeginn: erst Schütze und Bremse, dann Anfahren
+    __publicField(this, "haltT", 0);
+    // Zeit am Ziel: Drehzahl 0 halten, dann fällt die Bremse ein
     __publicField(this, "last", 0);
     // Beladung, Anteil der Nennlast (Gegengewicht = Kabine + halbe Nennlast)
     __publicField(this, "y101T", 0);
@@ -256,41 +264,61 @@ const _Sim = class _Sim {
   }
   /** Fahren möglich: Umrichter, Motor, Geber, Bremse und Verbindung zum Fahrkorb haben ihre Adern */
   antriebOk() {
-    return this.ok("L1.FU", "L2.FU", "L3.FU", "L2.Q1", "L3.Q1", "MOT.UVW", "SIG.ENC", "L.K7", "L.K7.1", "L.A7.1", "L.A7.2", "DC.A7.1", "DC.A7.2", "DC.X30", "GND.X30", "SIG.BUS");
+    return this.ok("L1.FU", "L2.FU", "L3.FU", "MOT.UVW", "SIG.ENC", "L.K1F", "L.XO3", "N.K", "L.K7", "DC.A7.1", "DC.A7.2", "DC.Y1.1", "DC.Y1.2", "GND.Y1.1", "GND.Y1.2", "DC.STO", "DC.STOA", "DC.STOB", "DC.X30", "GND.X30", "SIG.BUS");
   }
   /** Netzspannung hinter der Hauptsicherung F1 */
   netzOk() {
     return this.netz && this.sich.F1 && this.ok("NETZ.L1", "NETZ.L2", "NETZ.L3", "NETZ.N", "L1.F1", "L2.F1", "L3.F1");
   }
-  /** USV-Eingang über F1000.1 (vor Q1 eingespeist) */
+  /** USV-Eingang über F1000.1 (hinter Q1, Blatt 8) */
   usvIn() {
-    return this.netzOk() && this.sich["F1000.1"] && this.ok("L.F1000");
+    return this.netzOk() && this.q1 && this.sich["F1000.1"] && this.ok("L1.Q1", "L.F1000");
   }
   /** USV liefert Spannung: aus dem Netz oder aus dem Akku */
   usvOut() {
     return this.usvAn && (this.usvIn() || this.akku > 0) && this.ok("USV.L", "N.USV");
   }
-  /** K1002 Normalbetrieb: F110 sieht alle Phasen hinter Q1 */
+  /** Steuerspannung Lo_1: kommt immer über die USV (F1002, Schließer Q1 33/34), auch bei vorhandenem Netz */
+  lo() {
+    return this.usvOut() && this.sich.F1002 && this.q1 && this.ok("L.F1002", "L.Lo");
+  }
+  /** K1002 Normalbetrieb: F110 (gespeist aus Lo_1) sieht alle Phasen hinter Q1 */
   k1002() {
-    return this.netzOk() && this.q1;
+    return this.netzOk() && this.lo() && this.ok("L1.Q1", "L2.Q1", "L3.Q1");
   }
   /** K1000.1 Notbetrieb: Umrichter und Steuerung hängen während der Evakuierung an der USV */
   k1000_1() {
-    return (this.evak === "fahrt" || this.evak === "tuer") && this.usvOut() && this.sich.F1001 && this.ok("L.F1001") && !this.k1002();
+    return (this.evak === "fahrt" || this.evak === "tuer") && this.lo() && !this.k1002();
   }
-  /** K1000 Notbetrieb-Schütz (S1000), gibt die Bremslüftung frei */
+  /** Umrichter hat Spannung: nur dann kann die Steuerung fahren */
+  umrichter() {
+    return this.k1002() || this.k1000_1();
+  }
+  /** zweite USV (Notbetrieb, -X70): liefert aus Lo_1 oder aus ihrem Akku */
+  usv2Out() {
+    return this.usvAn && (this.lo() || this.akku2 > 0) && this.ok("USV2.L", "N.USV2");
+  }
+  /** K1000 Notbetrieb-Schütz (S1000): nur bei Q1 AUS (Öffner Q1 11/12). Speist die Steuerung und gibt die Bremslüftung frei */
   k1000() {
-    return this.s1000 && this.usvOut() && this.sich.F1001 && this.ok("L.F1001", "L.S1000");
+    return this.s1000 && !this.q1 && this.usv2Out() && this.sich.F1001 && this.ok("L.F1001", "L.Q1N", "L.S1000");
   }
+  /** Bremse A/B von Hand gelüftet: K140/K141 angezogen und 230 V am Gleichrichter (über K1000 oder den Prüftaster S143) */
   k140() {
-    return this.k1000() && this.s140 && this.ok("L.K1000", "L.S140");
+    return this.lueftet("K140", "1");
   }
   k141() {
-    return this.k1000() && this.s141 && this.ok("L.K1000", "L.S141");
+    return this.lueftet("K141", "2");
   }
-  /** Steuerung versorgt (L1a hinter F4): über Q1 aus dem Netz oder im Notbetrieb aus der USV */
+  lueftet(k2, y) {
+    return this.spule(k2) && (this.k1000() && this.ok("L.K1000") || this.s143) && this.ok("L.K7", `DC.A7.${y}`, `DC.Y1.${y}`, `GND.Y1.${y}`);
+  }
+  /** Spulen K140/K141 hängen über S140/S141 direkt an L1a */
+  spule(k2) {
+    return this.on() && (k2 === "K140" ? this.s140 && this.ok("L.S140") : this.s141 && this.ok("L.S141"));
+  }
+  /** Steuerung versorgt (L1a hinter F4 und Z1): aus Lo_1 oder im Notbetrieb über K1000 */
   on() {
-    return (this.k1002() || this.k1000_1()) && this.sich.F4 && this.ok("L1.Q1", "L1.Z1", "N.Z1", "L1.F4", "N.F4", "DC.G1", "GND.G1");
+    return (this.lo() || this.k1000()) && this.sich.F4 && this.ok("L.F4V", "N.F4V", "L.F4H", "N.F4H", "L1.F4", "N.F4", "DC.G1", "GND.G1");
   }
   /** Gateway hat Netz: Stecker in X600, Lichteinspeisung über F9 */
   gsmNetz() {
@@ -321,7 +349,7 @@ const _Sim = class _Sim {
   gsmLed() {
     return !this.gsmAn() ? "aus" : !this.gsmBereit() ? "blink" : this.notruf.phase === "spricht" ? "an" : "blitz";
   }
-  /** Sprechstelle versorgt: gepufferte 24 V (HSG über das Hängekabel) oder ihr eigener Akku */
+  /** Sprechstelle versorgt: gepufferte 24 V (G2 über das Hängekabel) oder ihr eigener Akku */
   nrtAn() {
     return this.ok("DC.G2") || !this.nrtAkkuAlt;
   }
@@ -350,13 +378,13 @@ const _Sim = class _Sim {
   }
   /** Schütze und Relais: true = angezogen (Anzeige grün) */
   schuetze() {
-    const run = this.on() && this.faehrt() && !(this.k140() && this.k141()), sk = this.live()[this.chain.length];
+    const sk = this.live()[this.chain.length], run = this.on() && sk && this.umrichter() && (this.phase === "run" || this.faehrt());
     return {
       K1002: this.k1002(),
       "K1000.1": this.k1000_1(),
       K1000: this.k1000(),
-      K140: this.k140(),
-      K141: this.k141(),
+      K140: this.spule("K140"),
+      K141: this.spule("K141"),
       K7: run,
       "K7.1": run,
       K1: run,
@@ -368,25 +396,29 @@ const _Sim = class _Sim {
       K72: this.schachtLicht()
     };
   }
-  /** Spannung je Messpunkt (true = 230 V gegen N). */
+  /** Glied i leitet. Bei Inspektion und Rückholung liegen die Taster AUF/AB mit im Kreis (Blatt 16): ohne gehaltene Taste ist er offen */
+  leitet(i) {
+    const g = this.chain[i], taster = g.bmk === "S15" ? this.insp : g.bmk === "S21" && this.s21 && !this.insp;
+    return g.closed && (!taster || !!this.held);
+  }
+  /** Rückholung (nicht bei Inspektion): ein Weg von hinter S77.5 nach hinter S3.1, vorbei an S7.1, S6.1 und S3.1 (Blatt 17) */
+  umgehung() {
+    return this.s21 && !this.insp;
+  }
+  /** Spannung je Messpunkt (true = 230 V gegen N). Geschlossene Kontakte leiten in beide Richtungen. */
   live(withBridges = true) {
     const n = this.chain.length, L = new Array(n + 1).fill(false);
     L[0] = this.on();
-    const bypass = this.s21 || this.insp;
+    const u = this.umgehung() ? [[this.idx("S77.5") + 1, this.idx("S3.1") + 1]] : [];
     for (let changed = true; changed; ) {
       changed = false;
-      for (let i = 0; i < n; i++) {
-        const c = this.chain[i];
-        if (L[i] && !L[i + 1] && !this.offen.has(i) && (c.closed || bypass && c.rueck)) {
-          L[i + 1] = true;
-          changed = true;
-        }
+      for (let i = 0; i < n; i++) if (L[i] !== L[i + 1] && !this.offen.has(i) && this.leitet(i)) {
+        L[i] = L[i + 1] = true;
+        changed = true;
       }
-      if (withBridges) {
-        for (const [a, b] of [...this.bridges, ...this.drahtBr]) if (L[a] !== L[b]) {
-          L[a] = L[b] = true;
-          changed = true;
-        }
+      for (const [a, b] of withBridges ? [...u, ...this.bridges, ...this.drahtBr] : u) if (L[a] !== L[b]) {
+        L[a] = L[b] = true;
+        changed = true;
       }
     }
     if (this.offen.has(n)) L[n] = false;
@@ -414,7 +446,7 @@ const _Sim = class _Sim {
   /** Rufe gesperrt: Nothalt, Sonderbetrieb, Störabschaltung, Fernabschaltung (Kabinenlicht aus).
    *  Außenrufe zusätzlich bei Außensteuerung AUS. */
   gesperrt(innen = false) {
-    return !this.on() || this.evak !== "aus" || this.bootT > 0 || this.mode() !== "normal" || !!this.blockiert || !this.live()[this.idx("F120") + 1] || !this.carLight() || this.fernAus || !innen && this.aussenAus;
+    return !this.on() || !this.umrichter() || this.evak !== "aus" || this.bootT > 0 || this.mode() !== "normal" || !!this.blockiert || !this.live()[this.idx("F120") + 1] || !this.carLight() || this.fernAus || !innen && this.aussenAus;
   }
   /** Ruf setzen. innen = Innenruf (Fahrkorbtableau oder FST-Taste), sonst Außenruf. */
   call(k2, byPlayer = false, innen = false) {
@@ -424,9 +456,9 @@ const _Sim = class _Sim {
     if (byPlayer) this.playerCalls.add(k2);
     return true;
   }
-  /** Türantrieb hat Spannung: F5 hinter Q1, während der automatischen Evakuierung aus der USV */
+  /** Türantrieb hat Spannung: F5 hängt an Lo_1, bei Netzausfall also an der USV */
   antrieb() {
-    return this.sich.F5 && (this.netzOk() && this.q1 || (this.evak === "fahrt" || this.evak === "tuer") && this.usvOut());
+    return this.sich.F5 && this.lo() && this.ok("L.F5", "N.X31");
   }
   /** Kabine in der Türzone hinter dieser Schachttür: dann hängt die Schachttür über das Schwert an der Kabinentür */
   hinterTuer(k2) {
@@ -474,21 +506,21 @@ const _Sim = class _Sim {
     if (!this.vmon && !this.fangAuto) return;
     this.vmon = 0;
     this.fangAuto = false;
-    if (this.phase === "run") {
-      this.v = 0;
-      this.phase = "idle";
-    }
+    if (this.phase === "run") this.phase = "idle";
   }
-  /** Störabschaltung (z. B. LSU-Test): Kabine hält sofort, Rufe werden gelöscht. */
+  /** Störabschaltung (z. B. LSU-Test): die Bremse fällt ein, Rufe werden gelöscht. */
   stoerung(text2) {
     this.blockiert = text2;
     this.addLog(text2);
     this.calls.clear();
     this.innen.clear();
-    if (this.phase === "run") {
-      this.v = 0;
-      this.phase = "idle";
-    }
+    this.playerCalls.clear();
+    if (this.phase === "run") this.phase = "idle";
+  }
+  /** Bremse eingefallen: die Kabine rutscht mit 1,2 m/s² aus (bei 1 m/s etwa 0,4 m) */
+  bremsen(dt) {
+    this.v = Math.sign(this.v) * Math.max(0, Math.abs(this.v) - 1.2 * dt) || 0;
+    this.carY += this.v * dt;
   }
   /** Steuerungs-Reset (▲+▼+◄+►) oder Hauptschalter EIN: FST startet neu. */
   restart() {
@@ -505,7 +537,6 @@ const _Sim = class _Sim {
     this.testfahrt = false;
     this.autoTest = false;
     this.tuerGesperrt = false;
-    this.v = 0;
     this.phase = this.carDoor.A > 0.01 || this.carDoor.B > 0.01 ? "closing" : "idle";
   }
   syncContacts() {
@@ -517,15 +548,15 @@ const _Sim = class _Sim {
     this.glied("S6.1").closed = this.carY > floorY(0) - 0.12 && this.carY < floorY(N - 1) + 0.12;
     this.glied("S140").closed = !this.s140 && !this.s141;
   }
-  /** Geschwindigkeitsbegrenzer: Übergeschwindigkeit öffnet S3.1, abwärts rückt der Fang ein. */
-  uebergeschwindigkeit() {
+  /** Geschwindigkeitsbegrenzer hat ausgelöst: S3.1 öffnet, abwärts rückt der Fang ein und hält die Kabine. */
+  begrenzer() {
     this.glied("S3.1").closed = false;
     if (this.v < 0) {
       this.glied("S7.1").closed = false;
       this.fangY = this.carY;
-      this.addLog("Fang ausgeloest");
+      this.addLog("LSU Fang (Abwaerts)");
+      this.v = 0;
     }
-    this.v = 0;
   }
   /** Riegelhaken je Schachttür: erst aushebeln (Schwert spreizt oder Dreikant), dann bewegt sich das Blatt; ganz zu fällt er wieder ein */
   riegeln(dt) {
@@ -537,18 +568,18 @@ const _Sim = class _Sim {
   /** Netzausfall: K1002 fällt ab, die USV übernimmt (K1000.1), der Umrichter fährt langsam in die leichte Richtung. */
   evakuierung(dt) {
     if (this.evak === "fahrt") {
-      if (!this.sich.F1002) {
+      if (this.evakZiel < 0 && this.v) return this.bremsen(dt);
+      if ((this.evakT += dt) > 60) {
         this.evak = "fertig";
         this.addLog("Evakuierung gestoert");
-        this.v = 0;
         return;
       }
+      if (this.evakT < 2 || this.bootT > 0) return;
       if (this.evakZiel < 0) {
         const u = (this.carY - floorY(0)) / 3, dir = this.last < 0.5 ? 1 : -1;
         let k2 = Math.abs(u - Math.round(u)) < 3e-3 ? Math.round(u) : dir > 0 ? Math.ceil(u) : Math.floor(u);
         if (k2 > N - 1 || k2 < 0) k2 = dir > 0 ? Math.floor(u) : Math.ceil(u);
         this.evakZiel = Math.max(0, Math.min(N - 1, k2));
-        this.evakZwischen = !this.inZone();
       }
       const dist = floorY(this.evakZiel) - this.carY;
       if (Math.abs(dist) <= 0.3 * dt + 5e-4) {
@@ -557,28 +588,26 @@ const _Sim = class _Sim {
         this.evak = "tuer";
         this.phaseT = 0;
         this.addLog("Evakuierung Ziel");
-      } else if (!this.live()[this.chain.length]) this.v = 0;
+      } else if (!this.live()[this.chain.length] || !this.antriebOk()) this.bremsen(dt);
       else {
-        this.v = Math.sign(dist) * Math.min(0.3, Math.abs(this.v) + 0.4 * dt + 0.01, Math.sqrt(Math.abs(dist)) + 0.02);
+        this.v = Math.sign(dist) * Math.min(0.3, Math.abs(this.v) + 0.4 * dt, Math.sqrt(Math.abs(dist)) + 0.02);
         this.carY += this.v * dt;
       }
     } else if (this.evak === "tuer") {
-      const s = sideOf(this.evakZiel);
-      if (this.antrieb() && this.doors[this.evakZiel].riegel >= 1) this.carDoor[s] = Math.min(1, this.carDoor[s] + dt / 2.5);
-      if (this.carDoor[s] >= 1 && (this.phaseT += dt) > 10) {
+      const s = sideOf(this.evakZiel), auf2 = this.sperre(this.evakZiel);
+      if (this.antrieb() && this.doors[this.evakZiel].riegel >= 1) this.carDoor[s] = Math.min(auf2, this.carDoor[s] + this.tuerWeg(this.carDoor[s], dt));
+      if (this.carDoor[s] >= auf2 && (this.phaseT += dt) > 10) {
         this.evak = "fertig";
         this.phase = "idle";
       }
     }
   }
-  /** Manuelle Bremslüftung (S1000 + S140 + S141): Fahrkorb bewegt sich durch das Ungleichgewicht. */
+  /** Manuelle Bremslüftung (S140 + S141 mit S1000 oder S143): Fahrkorb bewegt sich durch das Ungleichgewicht. */
   bremsLueftung(dt) {
     const a = (0.5 - this.last) * 0.6;
     this.v += a * dt;
-    if (Math.abs(this.v) > 1.15) {
-      this.uebergeschwindigkeit();
-      return;
-    }
+    if (this.fangY !== null && this.v < 0) this.v = 0;
+    if (Math.abs(this.v) > 1.15 && (this.v < 0 || this.glied("S3.1").closed)) this.begrenzer();
     const y = Math.max(floorY(0) - 0.3, Math.min(floorY(N - 1) + 0.4, this.carY + this.v * dt));
     if (y !== this.carY + this.v * dt) this.v = 0;
     this.carY = y;
@@ -586,21 +615,24 @@ const _Sim = class _Sim {
   step(dt) {
     this.t += dt;
     const normal = this.k1002();
-    if (this.normalWas && !normal && this.evak === "aus" && this.usvOut() && this.sich.F1001 && this.mode() === "normal") {
+    if (!normal && this.on() && this.lo() && this.evak === "aus" && this.mode() === "normal") {
       this.evak = "fahrt";
       this.evakZiel = -1;
-      this.addLog("Netzausfall Evakuierung");
+      this.evakT = 0;
+      this.phase = "idle";
+      this.addLog("EVAKUIERUNG-EIN");
     }
-    if (normal && this.evak !== "aus") {
+    if (this.evak !== "aus" && (normal || !this.lo())) {
       this.evak = "aus";
-      this.evakZwischen = false;
+      this.addLog("EVAKUIERUNG-AUS");
     }
-    this.normalWas = normal;
     if (this.on() && !this.onWas) this.restart();
     this.onWas = this.on();
     if (this.y101T > 0) this.y101T -= dt;
-    if (this.usvAn && !this.usvIn()) this.akku = Math.max(0, this.akku - dt * (this.k1000_1() || this.k1000() ? 1 / 900 : 1 / 7200));
+    if (this.usvAn && !this.usvIn()) this.akku = Math.max(0, this.akku - dt * (this.k1000_1() ? 1 / 900 : 1 / 7200));
     else if (this.usvIn()) this.akku = Math.min(1, this.akku + dt / 3600);
+    if (this.lo()) this.akku2 = Math.min(1, this.akku2 + dt / 3600);
+    else if (this.usvAn) this.akku2 = Math.max(0, this.akku2 - dt * (this.k1000() ? 1 / 900 : 1 / 7200));
     if (this.bootT > 0) this.bootT -= dt;
     const g = this.gsm;
     g.an = this.gsmAn() ? g.an + dt : 0;
@@ -623,7 +655,7 @@ const _Sim = class _Sim {
       if (++nr.versuch > 12) nr.phase = "gespeichert";
     }
     if (nr.phase === "spricht" && (this.t - nr.t > 25 || !this.gsmAn())) nr.phase = "aus";
-    if (this.lsuT > 0 && (this.lsuT -= dt) <= 0) this.stoerung("LSU-Laufzeitueberwch.");
+    if (this.lsuT > 0 && this.phase === "run" && (this.lsuT -= dt) <= 0) this.stoerung("LSU-Laufzeitueberwch.");
     if (this.fangY !== null && this.carY > this.fangY + 0.03) {
       this.fangY = null;
       this.glied("S7.1").closed = true;
@@ -642,18 +674,22 @@ const _Sim = class _Sim {
     const m = this.mode();
     if (this.k140() && this.k141()) this.bremsLueftung(dt);
     else if ((this.evak === "fahrt" || this.evak === "tuer") && m === "normal") this.evakuierung(dt);
-    else if (!this.on() || this.bootT > 0 || !this.antriebOk()) {
-      this.v = 0;
+    else if (!this.on() || this.bootT > 0 || !this.umrichter() || !this.antriebOk()) {
+      this.bremsen(dt);
+      if (this.phase === "run") this.phase = "idle";
     } else if (m !== "normal") {
       if (this.phase !== "idle" && this.phase !== "run") this.phase = "closing";
-      if (this.phase === "closing") this.closeDoors(dt, f2, true);
+      if (this.phase === "closing" && !this.v) this.closeDoors(dt, f2, true);
       else {
         this.phase = "idle";
         this.endTest = 0;
         this.vmon = 0;
         this.fangAuto = false;
         const want = this.held === "up" ? 1 : this.held === "down" ? -1 : 0;
-        this.v = sk && want && !(want < 0 && this.fangY !== null) ? want * 0.3 : 0;
+        const ziel = sk && !(want < 0 && this.fangY !== null) ? want * 0.3 : 0, a = (ziel ? 0.5 : 1.2) * dt;
+        this.v += Math.max(-a, Math.min(a, ziel - this.v));
+        if (this.fangY !== null && this.v < 0) this.v = 0;
+        if (this.v < -0.05 && !this.glied("S3.1").closed) this.begrenzer();
         const top = m === "insp" ? floorY(N - 1) - 1.2 : floorY(N - 1), bot = floorY(0);
         const ny = this.carY + this.v * dt;
         const y = this.v > 0 ? Math.min(ny, Math.max(top, this.carY)) : this.v < 0 ? Math.max(ny, Math.min(bot, this.carY)) : this.carY;
@@ -664,23 +700,25 @@ const _Sim = class _Sim {
       switch (this.phase) {
         case "run": {
           if (!sk) {
-            this.v = 0;
+            this.bremsen(dt);
             this.phase = "idle";
             this.endTest = this.vmon = 0;
             this.fangAuto = false;
             break;
           }
+          if ((this.fahrT += dt) < 0.5) break;
+          if (!this.haltT) this.unterwegs();
           const goal = floorY(this.target) + this.endTest * 0.5;
           const dist = goal - this.carY, dir = Math.sign(dist);
           const brake = this.vmon ? 9 : Math.sqrt(2 * 0.5 * Math.abs(dist)) + 0.02;
-          const speed = Math.min(this.endTest ? 0.3 : 1, brake, Math.abs(this.v) + 0.5 * dt + 0.02);
+          const speed = Math.min(this.endTest ? Math.min(1, Math.max(0.3, Math.sqrt(Math.max(0, Math.abs(dist) - 0.5)))) : 1, brake, Math.abs(this.v) + 0.5 * dt);
           this.v = dir * speed;
           if (this.vmon && Math.abs(dist) < 1.2 && speed > 0.5) {
             this.vmon = 0;
             this.stoerung("LSU-Geschw.Endschltr.");
             break;
           }
-          if (this.fangAuto && this.v <= -0.9) {
+          if (this.fangAuto && this.v <= -0.9 && this.near() === 0) {
             this.fangAusloesen();
             break;
           }
@@ -688,6 +726,7 @@ const _Sim = class _Sim {
             this.carY = goal;
             this.v = 0;
             this.endTest = 0;
+            if ((this.haltT += dt) < 0.5) break;
             this.calls.delete(this.target);
             this.innen.delete(this.target);
             if (this.playerCalls.delete(this.target)) {
@@ -699,7 +738,10 @@ const _Sim = class _Sim {
           break;
         }
         case "idle": {
-          this.v = 0;
+          if (this.v) {
+            this.bremsen(dt);
+            break;
+          }
           const doorsShut = this.carDoor.A < 0.01 && this.carDoor.B < 0.01;
           if (!this.carLight()) {
             if (f2 >= 0 && doorsShut) this.phase = "opening";
@@ -725,6 +767,7 @@ const _Sim = class _Sim {
             this.target = test > 0 ? N - 1 : test < 0 ? 0 : pool.reduce((a, b) => Math.abs(floorY(b) - this.carY) < Math.abs(floorY(a) - this.carY) ? b : a);
             this.phase = "run";
             this.fz++;
+            this.fahrT = this.haltT = 0;
           } else if (!sk && nhlt && f2 >= 0 && doorsShut && L[this.idx("S120.1") + 1] && this.calls.size) {
             this.tryT += dt;
             if (this.tryT > 3) {
@@ -743,7 +786,7 @@ const _Sim = class _Sim {
           if (!this.antrieb() || this.doors[f2].riegel < 1) break;
           const s = sideOf(f2);
           const auf2 = this.sperre(f2);
-          this.carDoor[s] = Math.min(auf2, this.carDoor[s] + dt / 2.5);
+          this.carDoor[s] = Math.min(auf2, this.carDoor[s] + this.tuerWeg(this.carDoor[s], dt));
           if (this.carDoor[s] >= auf2) {
             this.phase = "dwell";
             this.phaseT = 4;
@@ -754,6 +797,7 @@ const _Sim = class _Sim {
           if (!this.carLight()) break;
           this.phaseT -= dt;
           this.innen.delete(f2);
+          this.playerCalls.delete(f2);
           if (this.calls.delete(f2)) this.phaseT = 4;
           if (this.tuerGesperrt) this.phaseT = 0;
           if (this.doorBlocked(f2)) this.phaseT = Math.max(this.phaseT, 1.5);
@@ -767,6 +811,7 @@ const _Sim = class _Sim {
           break;
       }
     }
+    if (this.antrieb()) this.handKabine = -1;
     this.doors.forEach((d, k2) => {
       const hand2 = this.handKabine === k2 && !this.antrieb();
       const coupled = f2 === k2 && !hand2 ? this.carDoor[sideOf(k2)] : 0;
@@ -794,13 +839,32 @@ const _Sim = class _Sim {
       }
     });
   }
+  /** Tableau: Tür auf / Tür zu (S466–S469) für die Tür an der Haltestelle */
+  tuerTaster(auf2) {
+    if (this.atFloor() < 0 || this.v || this.mode() !== "normal") return;
+    if (auf2 && (this.phase === "idle" || this.phase === "closing")) this.phase = "opening";
+    else if (this.phase === "dwell") this.phaseT = auf2 ? Math.max(this.phaseT, 3) : 0;
+  }
+  /** Innenruf auf dem Weg: dort halten, wenn der Bremsweg reicht (bei Prüffahrten nicht) */
+  unterwegs() {
+    if (this.endTest || this.vmon || this.fangAuto) return;
+    const dir = Math.sign(floorY(this.target) - this.carY), weg2 = this.v ** 2 + 0.1;
+    for (const k2 of this.innen) {
+      const d = (floorY(k2) - this.carY) * dir;
+      if (d > weg2 && d < (floorY(this.target) - this.carY) * dir) this.target = k2;
+    }
+  }
+  /** Weg des Türantriebs in dt: läuft sanft an und ein, die ganze Strecke dauert weiter 2,5 s */
+  tuerWeg(o, dt) {
+    return dt / 2.5 * 1.462 * Math.min(1, Math.max(0.25, 6 * Math.min(o, 1 - o)));
+  }
   closeDoors(dt, f2, force) {
+    if (!this.antrieb()) return;
     if (f2 < 0) {
-      this.carDoor.A = this.carDoor.B = 0;
-      this.phase = "idle";
+      for (const s2 of ["A", "B"]) this.carDoor[s2] = Math.max(0, this.carDoor[s2] - this.tuerWeg(this.carDoor[s2], dt));
+      if (!this.carDoor.A && !this.carDoor.B) this.phase = "idle";
       return;
     }
-    if (!this.antrieb()) return;
     const s = sideOf(f2);
     if (!force) {
       if (this.doorBlocked(f2)) {
@@ -815,9 +879,9 @@ const _Sim = class _Sim {
       }
     }
     const floor = Math.max(this.jam === f2 ? 0.12 : 0, this.halt(f2));
-    this.carDoor[s] = Math.max(floor, this.carDoor[s] - dt / 2.5);
+    this.carDoor[s] = Math.max(floor, this.carDoor[s] - this.tuerWeg(this.carDoor[s], dt));
     const o = s === "A" ? "B" : "A";
-    this.carDoor[o] = Math.max(0, this.carDoor[o] - dt / 2.5);
+    this.carDoor[o] = Math.max(0, this.carDoor[o] - this.tuerWeg(this.carDoor[o], dt));
     if (floor && this.carDoor[s] <= floor) {
       this.tryT += dt;
       if (this.tryT > 4) {
@@ -853,9 +917,9 @@ const _Sim = class _Sim {
       case "bs":
         return `BS=${this.bs}h`;
       case "v":
-        return `V=${Math.abs(this.v).toFixed(2)}m/s`;
+        return `V=${Math.round(Math.abs(this.v) * 1e3)}mm/s`;
       case "p":
-        return `P=${(this.carY - floorY(0)).toFixed(2)}m`;
+        return `P=${Math.round((this.carY - floorY(0)) * 1e3)}mm`;
     }
   }
   /** Zeile A: höchstrangiger Zustand des Sicherheitskreises (erste fehlende LED in Kettenreihenfolge) */
@@ -863,13 +927,13 @@ const _Sim = class _Sim {
     const leds = this.ledState();
     if (leds.SKZU) return "GESCHLOSSEN";
     const first = LEDS.find((l) => !leds[l]);
-    return { TKC: "TUER C OFFEN", TKB: "TUER B OFFEN", TKA: "TUER A OFFEN", SPA: "SPERRMITTEL A OFFEN", SPB: "SPERRMITTEL B OFFEN" }[first ?? ""] ?? "NOTHALT";
+    return { FKNHLT: "NOTHALT-FAHRKORB", TKC: "TUER C OFFEN", TKB: "TUER B OFFEN", TKA: "TUER A OFFEN", SPA: "SPERRMITTEL-A OFFEN", SPB: "SPERRMITTEL-B OFFEN" }[first ?? ""] ?? "NOTHALT";
   }
   /** FST-Hauptbildschirm, Zeilen A–D mit je 20 Zeichen */
   fst() {
     var _a3;
     if (!this.on()) return { on: false, a: "", b: "", c: "", d: "" };
-    const b = this.evak !== "aus" ? "NOTBETRIEB EVAK." : this.insp ? "INSPEKTION" : this.s21 ? "RUECKHOLUNG" : this.blockiert ? this.blockiert.toUpperCase() : this.lsuT > 0 ? "LSU-TEST AUSGELOEST!" : !this.carLight() ? "KABINENLICHT FEHLER" : this.fernAus ? "FERNABSCHALTUNG" : "";
+    const b = this.evak !== "aus" ? "EVAKUIERUNG" : this.insp ? "INSPEKTION" : this.s21 ? "RUECKHOLUNG" : this.blockiert ? this.blockiert.toUpperCase() : this.lsuT > 0 ? "LSU-TEST AUSGELOEST!" : !this.carLight() ? "KABINENLICHT FEHLER" : this.fernAus ? "FERNABSCHALTUNG" : this.endTest ? "ENDSCHALTER TEST" : this.service ? "SERVICE AKTIV!" : this.aussenAus ? "AUSSENSTEUERUNG AUS" : !this.live()[this.idx("F120") + 1] ? "AUSSENRUFE GESPERRT" : "";
     const c = this.diag ? ((_a3 = this.log[0]) == null ? void 0 : _a3.text.toUpperCase()) ?? "KEINE DIAGNOSE" : this.feld(this.cLinks).padEnd(10) + this.feld(this.cRechts);
     const near = this.near(), moving = this.phase === "run";
     const next = moving ? this.target : this.calls.size ? [...this.calls].reduce((a, k2) => Math.abs(k2 - near) < Math.abs(a - near) ? k2 : a) : -1;
@@ -1022,12 +1086,22 @@ const PRUEFUNGEN = [
     schritte: [
       { text: "F1000.1 AUS: USV läuft auf Akku (Anzeige BATT, Piepton)", ok: (s) => s.usvOut() && !s.usvIn(), hilfe: "F1000.1 sitzt in der unteren Tableau-Reihe." },
       {
-        text: "Ruf geben und während der Fahrt Q1 AUS: Netzausfall zwischen zwei Etagen",
-        ok: (s) => s.evak !== "aus" && s.evakZwischen,
-        hilfe: "Der Ruf muss weit genug weg sein, damit die Kabine zwischen den Etagen ist, wenn du Q1 ausschaltest."
+        text: "Ruf geben: sobald die Kabine zwischen zwei Etagen fährt, fällt das Netz aus",
+        ok: (s) => s.faehrt() && !s.inZone() && s.phase === "run",
+        danach: (s) => {
+          s.netz = false;
+        },
+        hilfe: "Der Netzausfall kommt von selbst. Q1 bleibt EIN: Q1 AUS trennt auch die Steuerspannung aus der USV, dann gibt es keine Evakuierung."
       },
-      { text: "Evakuierungsfahrt mit USV-Strom bis zur nächsten Etage, Tür öffnet", ok: (s) => s.evak === "tuer" || s.evak === "fertig" },
-      { text: "Q1 EIN und F1000.1 EIN: Netz zurück, USV lädt", ok: (s) => s.q1 && s.sich["F1000.1"] && s.usvIn() && s.evak === "aus" },
+      {
+        text: "Evakuierungsfahrt mit USV-Strom bis zur nächsten Etage, Tür öffnet ganz",
+        ok: (s) => s.evak !== "aus" && s.atFloor() >= 0 && s.carDoor[sideOf(s.atFloor())] >= 1,
+        danach: (s) => {
+          s.netz = true;
+        },
+        hilfe: "Bleibt die Kabine stehen: Sicherheitskreis schließen, dann Q1 kurz AUS und wieder EIN."
+      },
+      { text: "Netz ist zurück: F1000.1 EIN, USV lädt", ok: (s) => s.sich["F1000.1"] && s.usvIn() && s.evak === "aus" },
       probefahrt
     ]
   },
@@ -1038,9 +1112,8 @@ const PRUEFUNGEN = [
     setup(s) {
       s.netz = false;
       s.sich.F1002 = false;
-      s.evak = "fertig";
       s.last = 0.3;
-      s.akku = 0.8;
+      s.akku = s.akku2 = 0.8;
       s.carY = floorY(2) + 1.4;
       s.phase = "idle";
       s.log.push({ text: "Evakuierung gestoert", t: -120, etage: 2 });
@@ -1077,9 +1150,9 @@ const PRUEFUNGEN = [
       {
         text: "Testmenü FangTest-Automatik (Enter halten) oder während der Abwärtsfahrt S101 drücken",
         ok: (s) => s.fangY !== null,
-        hilfe: "Die Kabine fährt mit Nenngeschwindigkeit abwärts, Y101 blockiert den Begrenzer, das Begrenzerseil zieht die Fangkeile hoch."
+        hilfe: "Die Kabine fährt mit Nenngeschwindigkeit abwärts. Die Automatik löst kurz vor der untersten Haltestelle aus: Y101 blockiert den Begrenzer, das Begrenzerseil zieht die Fangkeile hoch."
       },
-      { text: "Fang hat gegriffen: S3.1 und S7.1 offen, FST zeigt NOTHALT", ok: (s) => !s.glied("S3.1").closed && !s.glied("S7.1").closed },
+      { text: "Fang hat gegriffen: S3.1 und S7.1 offen, FST zeigt NOTHALT-FAHRKORB", ok: (s) => !s.glied("S3.1").closed && !s.glied("S7.1").closed },
       { text: "Testmenü Fang Reset: Begrenzerkontakt S3.1 zurückgesetzt", ok: (s) => s.glied("S3.1").closed },
       { text: "Rückholsteuerung AUF, bis die Fangkeile frei sind (S7.1 zu)", ok: (s) => s.glied("S7.1").closed && s.fangY === null },
       normalbetrieb,
@@ -1089,12 +1162,12 @@ const PRUEFUNGEN = [
   {
     id: "P4",
     titel: "Notendschalter oben",
-    auftrag: "Prüfung des Notendschalters S6.1 oben: Die Kabine fährt langsam über die oberste Haltestelle, der Schalter muss den Sicherheitskreis öffnen.",
+    auftrag: "Prüfung des Notendschalters S6.1 oben: Die Kabine fährt über die oberste Haltestelle hinaus, der Schalter muss den Sicherheitskreis öffnen.",
     setup(s) {
-      parkAt(s, 3);
+      parkAt(s, 5);
     },
     schritte: [
-      { text: "Kabine an die oberste Haltestelle (05) holen", ok: (s) => s.atFloor() === N - 1 },
+      { text: "Kabine mindestens eine Etage unter die oberste Haltestelle (05) stellen", ok: (s) => s.atFloor() >= 0 && s.atFloor() < N - 1, hilfe: "Aus der Endhaltestelle startet der Test nicht." },
       { text: "Testmenü Endsch. Test Oben: Kabine fährt über die Haltestelle, S6.1 öffnet", ok: (s) => !s.glied("S6.1").closed && !s.faehrt() },
       { text: "Mit Rückholsteuerung AB zurück, bis S6.1 wieder schließt", ok: (s) => s.glied("S6.1").closed },
       normalbetrieb,
@@ -1104,12 +1177,12 @@ const PRUEFUNGEN = [
   {
     id: "P5",
     titel: "Notendschalter unten",
-    auftrag: "Prüfung des Notendschalters S6.1 unten: Die Kabine fährt langsam unter die unterste Haltestelle.",
+    auftrag: "Prüfung des Notendschalters S6.1 unten: Die Kabine fährt unter die unterste Haltestelle, der Schalter muss den Sicherheitskreis öffnen.",
     setup(s) {
-      parkAt(s, 2);
+      parkAt(s, 0);
     },
     schritte: [
-      { text: "Kabine an die unterste Haltestelle (00) holen", ok: (s) => s.atFloor() === 0 },
+      { text: "Kabine mindestens eine Etage über die unterste Haltestelle (00) stellen", ok: (s) => s.atFloor() > 0, hilfe: "Aus der Endhaltestelle startet der Test nicht." },
       { text: "Testmenü Endsch. Test Unten: Kabine fährt unter die Haltestelle, S6.1 öffnet", ok: (s) => !s.glied("S6.1").closed && !s.faehrt() },
       { text: "Mit Rückholsteuerung AUF zurück, bis S6.1 wieder schließt", ok: (s) => s.glied("S6.1").closed },
       normalbetrieb,
@@ -1242,10 +1315,10 @@ const TESTMENUE = [
   { name: "V-Mod. Test Oben", hold: (f2, d) => f2.haltetest(d, () => f2.sim.vmon = 1, N - 1) },
   { name: "V-Mod. Test Unten", hold: (f2, d) => f2.haltetest(d, () => f2.sim.vmon = -1, 0) },
   { name: "LSU Test", run: (f2) => {
-    f2.sim.lsuT = 8;
+    f2.sim.lsuT = 4;
     f2.home();
   } },
-  // Zeile B: LSU-TEST AUSGELOEST!, danach Stillsetzen
+  // Zeile B: LSU-TEST AUSGELOEST!, spricht 4 s nach dem nächsten Fahrtbeginn an
   { name: "Puffer Test Oben" },
   { name: "Puffer Test Unten" },
   { name: "UCM-A3 Test Aufw." },
@@ -1368,11 +1441,11 @@ class Fst {
     this.sim.call(k2, true, true);
   }
   // Innenruf; nimmt die FST ihn nicht an, passiert sichtbar nichts
-  /** Endschaltertest: „kann nur aus der obersten (untersten) Haltestelle gestartet werden“ */
+  /** Endschaltertest: startet nicht aus der Endhaltestelle, die Kabine muss mindestens eine Etage davor stehen */
   endTest(dir) {
     const end2 = dir > 0 ? N - 1 : 0;
     if (this.sim.gesperrt(true)) return this.msg("TEST NICHT", "MOEGLICH");
-    if (this.sim.atFloor() !== end2) return this.msg("NUR AUS DER", dir > 0 ? "OBERSTEN" : "UNTERSTEN", "HALTESTELLE");
+    if (this.sim.atFloor() === end2) return this.msg("NICHT AUS DIESER", "HALTESTELLE");
     this.sim.endTest = dir;
     this.home();
   }
@@ -1403,7 +1476,7 @@ class Fst {
     if (k2 === "down" && n > 0) this.ruf(n - 1);
     if (k2 === "right") s.cRechts = naechstes(s.cRechts);
     if (k2 === "left") s.cLinks = naechstes(s.cLinks);
-    if (k2 === "enter") this.seite(() => ["INFO FST-2XT", "HW Rev. D3.1b", "SW LiftSim 1.0", "AUFTRAG 140052"]);
+    if (k2 === "enter") this.seite(() => ["INFO FST-2XT", "HW Rev. D3.1b", "SW LiftSim 1.0", "AUFTRAG 000000"]);
   }
   single(k2) {
     const s = this.sim, v = this.view;
@@ -1950,10 +2023,10 @@ const FARBE = {
   N: 4032220,
   PE: -1,
   SK: 9592890,
-  DC: 2578120,
-  GND: 15856108,
+  DC: 12853280,
+  GND: 8143012,
   MOT: 1842204,
-  SIG: 9064392,
+  SIG: 15769782,
   fremd: 14839838
   // SK braun wie im echten Schrank
 };
@@ -1964,109 +2037,142 @@ const farbe = (id) => {
 const net = (id, name, art, o = {}) => {
   NETZE.set(id, { id, name, art, ...o });
 };
-const verb = (a, b, bmk, zu = () => true) => {
-  VERB.push({ a, b, bmk, zu });
+const verb = (a, b, bmk, zu = () => true, neben = false) => {
+  VERB.push({ a, b, bmk, zu, neben });
 };
 const quelle = (netz, name, live2) => {
   QUELLEN.push({ netz, name, live: live2 });
 };
 for (const p of ["L1", "L2", "L3"]) {
   net(`NETZ.${p}`, `Zuleitung ${p} (Hausverteilung → -X1)`, "L", { fremd: true });
-  net(`${p}.F1`, `${p} hinter F1 (vor Q1)`, "L", { fremd: true, ende: p === "L1" ? "F120, Q1, F1000.1" : "F120, Q1" });
-  net(`${p}.Q1`, `${p} hinter Hauptschalter Q1`, "L", { ende: p === "L1" ? "F110, K1002, Z1, F5" : "F110, K1002" });
+  net(`${p}.F1`, `${p} hinter F1 (vor Q1)`, "L", { fremd: true, ende: "F120, Q1" });
+  net(`${p}.Q1`, `${p} hinter Hauptschalter Q1`, "L", { ende: p === "L1" ? "F110, K1002, F1000.1" : "F110, K1002" });
   net(`${p}.FU`, `${p} Umrichter-Einspeisung`, "L", { ende: "Umrichter N1 (Wandeleinbau Schachtkopf)" });
   quelle(`NETZ.${p}`, `Hausverteilung ${p}`, (s) => s.netz);
   verb(`NETZ.${p}`, `${p}.F1`, "F1", (s) => s.sich.F1);
   verb(`${p}.F1`, `${p}.Q1`, "Q1", (s) => s.q1);
   verb(`${p}.Q1`, `${p}.FU`, "K1002", (s) => s.k1002());
 }
-net("NETZ.N", "Neutralleiter N (Zuleitung, N-Klemme -X1)", "N", { fremd: true, ende: "Z1, USV, -X31.1" });
+net("NETZ.N", "Neutralleiter N (Zuleitung, N-Klemme -X1)", "N", { fremd: true, ende: "F120, F121, USV-Eingang (-X35.141)" });
 quelle("NETZ.N", "Hausverteilung N", (s) => s.netz);
 net("PE.ein", "Schutzleiter PE (Zuleitung)", "PE");
 quelle("PE.ein", "Haupterdungsschiene", () => true);
-net("L1.Z1", "L1 hinter Netzfilter Z1", "L", { ende: "F4" });
-net("L1.F4", "L1a Steuerspannung hinter F4 (vor F4.1)", "L", { ende: "G1 Netzteil, F121, F4.1, K7.1, S101" });
-net("N.Z1", "N hinter Netzfilter Z1", "N");
-net("N.F4", "N Steuerung hinter F4 (N-SHK)", "N", { ende: "G1 Netzteil, FST N-SHK (X20.2), Spulen K7/K7.1, Y101" });
-verb("L1.Q1", "L1.Z1", "Z1");
-verb("NETZ.N", "N.Z1", "Z1");
-verb("L1.Z1", "L1.F4", "F4", (s) => s.sich.F4);
-verb("N.Z1", "N.F4", "F4", (s) => s.sich.F4);
+net("L.F1000", "USV-Eingang hinter F1000.1 (hinter Q1)", "L", { ende: "USV A1000 (Eingang, -X35.142)" });
+verb("L1.Q1", "L.F1000", "F1000.1", (s) => s.sich["F1000.1"]);
+net("USV.L", "USV-Ausgang L (-X35.145)", "L", { fremd: true, ende: "F1002" });
+quelle("USV.L", "USV A1000 (Ausgang, Netz oder Akku)", (s) => s.usvOut());
+net("N.USV", "No_1: N aus der USV (-X35.144)", "N", { fremd: true, ende: "K1000, K1000.1, Notbetrieb-USV (-X70.2), -X31.1, Spulen K1002/K1000.1" });
+quelle("N.USV", "USV A1000 (Ausgang N)", (s) => s.usvOut());
+net("L.F1002", "USV-Ausgang hinter F1002", "L", { fremd: true, ende: "Q1 33/34, K1000.1" });
+verb("USV.L", "L.F1002", "F1002", (s) => s.sich.F1002);
+net("L.Lo", "Lo_1: Steuerspannung aus der USV (hinter Q1 33/34)", "L", { ende: "K1000, F5, F110 (Kontakt), Notbetrieb-USV (Eingang -X70.1)" });
+verb("L.F1002", "L.Lo", "Q1", (s) => s.q1);
+verb("L.F1002", "L1.FU", "K1000.1", (s) => s.k1000_1());
+net("L.F4V", "Steuerspannung vor F4 (hinter K1000)", "L", { ende: "F4" });
+net("N.F4V", "N Steuerung vor F4 (hinter K1000)", "N", { ende: "F4" });
+verb("L.Lo", "L.F4V", "K1000", (s) => !s.k1000());
+verb("N.USV", "N.F4V", "K1000", (s) => !s.k1000());
+net("L.F4H", "Steuerspannung hinter F4 (vor Z1)", "L", { ende: "F121, Z1" });
+net("N.F4H", "N Steuerung hinter F4 (vor Z1)", "N", { ende: "F121, Z1" });
+verb("L.F4V", "L.F4H", "F4", (s) => s.sich.F4);
+verb("N.F4V", "N.F4H", "F4", (s) => s.sich.F4);
+net("L1.F4", "L1a Steuerspannung hinter F4 und Z1 (vor F4.1)", "L", { ende: "G1 Netzteil, F4.1, K7, S101" });
+net("N.F4", "N1 Steuerung hinter F4 und Z1 (N-SHK)", "N", { ende: "G1 Netzteil, FST N-SHK (X15.6), Bremsgleichrichter, Y101" });
+net("N.K", "N der Schützspulen über die FST (X15.6 → X20.2)", "N", { ende: "Spulen K1, K2, K7, K7.1" });
+verb("N.F4", "N.K", "-A1");
+verb("L.F4H", "L1.F4", "Z1");
+verb("N.F4H", "N.F4", "Z1");
+net("USV2.L", "Notbetrieb-USV Ausgang L (-X70.4)", "L", { fremd: true, ende: "F1001" });
+quelle("USV2.L", "Notbetrieb-USV (Ausgang)", (s) => s.usv2Out());
+net("N.USV2", "Notbetrieb-USV Ausgang N (-X70.5)", "N", { fremd: true, ende: "Q1 21/22" });
+quelle("N.USV2", "Notbetrieb-USV (Ausgang N)", (s) => s.usv2Out());
+net("L.F1001", "Notbetrieb hinter F1001", "L", { fremd: true, ende: "Q1 11/12 (Öffner), Notbetrieb-Monitor" });
+verb("USV2.L", "L.F1001", "F1001", (s) => s.sich.F1001);
+net("L.Q1N", "Notbetrieb hinter dem Q1-Öffner 11/12 (nur bei Q1 AUS)", "L", { fremd: true, ende: "S1000, K1000 13/14" });
+net("N.Q1N", "N Notbetrieb hinter dem Q1-Öffner 21/22", "N", { fremd: true, ende: "K1000 43/44, Spule K1000" });
+verb("L.F1001", "L.Q1N", "Q1", (s) => !s.q1);
+verb("N.USV2", "N.Q1N", "Q1", (s) => !s.q1);
+net("L.S1000", "Spule K1000 über S1000 (Notbetrieb EIN)", "L", { fremd: true, ende: "K1000 Spule" });
+verb("L.Q1N", "L.S1000", "S1000", (s) => s.s1000);
+verb("L.Q1N", "L.F4V", "K1000", (s) => s.k1000());
+verb("N.Q1N", "N.F4V", "K1000", (s) => s.k1000());
 const kette$1 = new Sim().chain;
 const SK_NETZ = (p) => p === 0 ? "L1.F4" : `SK.${p}`;
 kette$1.forEach((g, i) => {
   const p = i + 1;
-  net(SK_NETZ(p), `Sicherheitskreis nach ${g.bmk} (${g.name})`, "SK", p === kette$1.length ? { ende: "K14 „SK geschlossen“, Fahr- und Bremsschütze K1, K2, K7, K7.1" } : {});
-  verb(SK_NETZ(i), SK_NETZ(p), g.bmk, (s) => s.chain[i].closed || (s.s21 || s.insp) && !!s.chain[i].rueck);
+  net(SK_NETZ(p), `Sicherheitskreis nach ${g.bmk} (${g.name})`, "SK", p === kette$1.length ? { ende: "K14 „SK geschlossen“, Freigabe der Fahr- und Bremsschütze (FST 20.1–20.5)" } : {});
+  verb(SK_NETZ(i), SK_NETZ(p), g.bmk, (s) => s.leitet(i));
 });
-net("L.K7.1", "Bremsspannung hinter K7.1", "L", { ende: "K7" });
-net("L.K7", "Bremsspannung hinter K7", "L", { ende: "Gleichrichter A7.1 und A7.2" });
-net("L.A7.1", "Eingang Gleichrichter A7.1 (Bremse A)", "L", { ende: "A7.1" });
-net("L.A7.2", "Eingang Gleichrichter A7.2 (Bremse B)", "L", { ende: "A7.2" });
-verb("L1.F4", "L.K7.1", "K7.1", (s) => s.schuetze()["K7.1"]);
-verb("L.K7.1", "L.K7", "K7", (s) => s.schuetze().K7);
-verb("L.K7", "L.A7.1", "-A7.1");
-verb("L.K7", "L.A7.2", "-A7.2");
-for (const k2 of ["1", "2"]) {
-  net(`DC.A7.${k2}`, `Bremsmagnet Y1.${k2} (Gleichspannung aus A7.${k2}, -X35.${k2 === "1" ? 22 : 25})`, "DC", { ende: `Y1.${k2} Bremsmagnet ${k2 === "1" ? "A" : "B"} am Motor` });
-  quelle(`DC.A7.${k2}`, `Gleichrichter A7.${k2} (Übererregung)`, (s) => liveNetze(s).has(`L.A7.${k2}`));
+const skNach = (bmk) => SK_NETZ(kette$1.findIndex((g) => g.bmk === bmk) + 1);
+verb(skNach("S77.5"), skNach("S3.1"), "S21", (s) => s.umgehung(), true);
+const SK_ENDE$1 = SK_NETZ(kette$1.length);
+net("L.K1F", "Freigabe hinter dem FST-Kontakt (FST 20.5, -XO.5/-XO.4)", "L", { ende: "Spulen K1, K2 und K7.1, Bremskontakt des Umrichters" });
+verb(SK_ENDE$1, "L.K1F", "-A1", (s) => s.schuetze().K1);
+net("L.XO3", "Bremsfreigabe des Umrichters (-XO.3)", "L", { ende: "Spule K7" });
+verb("L.K1F", "L.XO3", "Umrichter Bremskontakt", (s) => s.schuetze().K7);
+net("DC.STO", "+24 V für die sichere Abschaltung (STO) aus dem Umrichter", "DC", { ende: "K1.14, K2.14" });
+quelle("DC.STO", "Umrichter N1 (24 V STO)", (s) => liveNetze(s).has("L1.FU"));
+net("DC.STOA", "STO Kanal A hinter K1", "DC", { ende: "Umrichter N1 (STO A)" });
+net("DC.STOB", "STO Kanal B hinter K2", "DC", { ende: "Umrichter N1 (STO B)" });
+verb("DC.STO", "DC.STOA", "K1", (s) => s.schuetze().K1);
+verb("DC.STO", "DC.STOB", "K2", (s) => s.schuetze().K2);
+net("L.K7", "Bremsspannung 230 V (Eingang beider Gleichrichter)", "L", { ende: "Gleichrichter A7.1 und A7.2" });
+verb("L1.F4", "L.K7", "K7", (s) => s.schuetze().K7);
+verb("L1.F4", "L.K7", "S143", (s) => s.s143);
+net("L.K1000", "Notbetrieb hinter K1000 53/54", "L", { ende: "K140, K141" });
+verb("L1.F4", "L.K1000", "K1000", (s) => s.k1000());
+net("L.S140", "Spule K140 über S140 (Bremse A lüften)", "L", { ende: "K140 Spule" });
+net("L.S141", "Spule K141 über S141 (Bremse B lüften)", "L", { ende: "K141 Spule" });
+verb("L1.F4", "L.S140", "S140", (s) => s.s140);
+verb("L1.F4", "L.S141", "S141", (s) => s.s141);
+for (const [k2, h, kl] of [["1", "K140", 22], ["2", "K141", 25]]) {
+  verb("L.K1000", "L.K7", h, (s) => s.schuetze()[h]);
+  net(`DC.A7.${k2}`, `Gleichspannung + aus A7.${k2} (vor K7.1)`, "DC", { ende: `K7.1, ${h}` });
+  quelle(`DC.A7.${k2}`, `Gleichrichter A7.${k2} (Übererregung)`, (s) => liveNetze(s).has("L.K7"));
+  net(`DC.Y1.${k2}`, `Bremsmagnet Y1.${k2} + (hinter K7.1, -X35.${kl})`, "DC", { ende: `Y1.${k2} Bremsmagnet ${k2 === "1" ? "A" : "B"} am Motor` });
+  verb(`DC.A7.${k2}`, `DC.Y1.${k2}`, "K7.1", (s) => s.schuetze()["K7.1"]);
+  verb(`DC.A7.${k2}`, `DC.Y1.${k2}`, h, (s) => s.schuetze()[h]);
+  net(`GND.Y1.${k2}`, `Bremsmagnet Y1.${k2} − (-X35.${kl + 1})`, "GND", { ende: `Y1.${k2} Bremsmagnet ${k2 === "1" ? "A" : "B"} am Motor` });
+  quelle(`GND.Y1.${k2}`, `Gleichrichter A7.${k2} (−)`, (s) => liveNetze(s).has("L.K7"));
 }
-net("L.F1000", "USV-Eingang hinter F1000.1", "L", { fremd: true, ende: "USV A1000 (Eingang)" });
-verb("L1.F1", "L.F1000", "F1000.1", (s) => s.sich["F1000.1"]);
-net("USV.L", "USV-Ausgang L", "L", { fremd: true, ende: "F1001, F1002" });
-quelle("USV.L", "USV A1000 (Ausgang, Netz oder Akku)", (s) => s.usvOut());
-net("L.F1001", "USV-Ausgang hinter F1001 (Steuerung Notbetrieb)", "L", { fremd: true, ende: "K1000, K1000.1, Notbetrieb-Monitor" });
-net("L.F1002", "USV-Ausgang hinter F1002 (Umrichter Notbetrieb)", "L", { fremd: true, ende: "K1000.1" });
-verb("USV.L", "L.F1001", "F1001", (s) => s.sich.F1001);
-verb("USV.L", "L.F1002", "F1002", (s) => s.sich.F1002);
-verb("L.F1002", "L1.FU", "K1000.1", (s) => s.k1000_1());
-verb("L.F1001", "L1.Z1", "K1000.1", (s) => s.k1000_1());
-net("L.K1000", "Notbetrieb hinter K1000 (S1000)", "L", { fremd: true, ende: "S140, S141, K140, K141" });
-net("L.S1000", "Spule K1000 über S1000 (Notbetrieb EIN)", "L", { fremd: true, ende: "K1000 Spule" });
-verb("L.F1001", "L.S1000", "S1000", (s) => s.s1000);
-verb("L.F1001", "L.K1000", "K1000", (s) => s.k1000());
-net("L.S140", "Spule K140 über S140 (Bremse A lüften)", "L", { fremd: true, ende: "K140 Spule" });
-net("L.S141", "Spule K141 über S141 (Bremse B lüften)", "L", { fremd: true, ende: "K141 Spule" });
-verb("L.K1000", "L.S140", "S140", (s) => s.s140);
-verb("L.K1000", "L.S141", "S141", (s) => s.s141);
-verb("L.K1000", "L.A7.1", "K140", (s) => s.k140());
-verb("L.K1000", "L.A7.2", "K141", (s) => s.k141());
-net("N.USV", "N der USV (Ein- und Ausgang)", "N", { fremd: true, ende: "USV A1000" });
-verb("NETZ.N", "N.USV", "-X1000");
 net("LICHT.L", "Einspeisung Licht L (Hausverteilung, -X5.3 und -X5.9)", "L", { fremd: true, ende: "F9, F21" });
 net("LICHT.N", "Einspeisung Licht N (Hausverteilung, -X5.2 und -X5.8)", "N", { fremd: true, ende: "F9, F21" });
 quelle("LICHT.L", "Hausverteilung (eigener Lichtstromkreis)", (s) => s.netz);
 quelle("LICHT.N", "Hausverteilung (eigener Lichtstromkreis)", (s) => s.netz);
-net("L.F9", "Schachtlicht und Steckdosen hinter F9", "L", { fremd: true, ende: "Steckdose X110, K72, Steckdose Grube" });
+net("L.F9", "Schachtlicht und Steckdosen hinter F9", "L", { fremd: true, ende: "Steckdose X110, K72, Schachtlichttaster, Steckdose Notruf-Gateway" });
 net("N.F9", "N Schachtlicht hinter F9", "N", { fremd: true, ende: "X110, Schachtleuchten E72" });
-net("L.K72", "Schachtleuchten hinter K72 (-X5.14)", "L", { fremd: true, ende: "Schachtleuchten E72 (8 Stück an der Schachtwand)" });
+net("L.K72", "Schachtlicht hinter K72 (-X5.14, -X5.17)", "L", { fremd: true, ende: "Schachtleuchten E72 (8 Stück an der Schachtwand), Steckdose Grube" });
 verb("LICHT.L", "L.F9", "F9", (s) => s.sich.F9);
 verb("LICHT.N", "N.F9", "F9", (s) => s.sich.F9);
 verb("L.F9", "L.K72", "K72", (s) => s.k72);
+net("L.S72", "Schachtlicht-Taster S72 → Spule K72 (-X5.10, -X31.7)", "L", { fremd: true, ende: "K72 A1 (Spannung nur, solange ein Taster gedrückt ist)" });
+verb("L.F9", "L.S72", "S72", () => false);
 net("L.F21", "Fahrkorblicht hinter F21", "L", { fremd: true, ende: "H71 Schrankleuchte (-X70), -X31.6 Hängekabel" });
 net("N.F21", "N Fahrkorblicht hinter F21", "N", { fremd: true, ende: "H71, -X31.5" });
 net("L.K10", "Fahrkorblicht hinter K10 (FSM im Inspektionskasten)", "L", { fremd: true, ende: "Fahrkorbleuchten E10 (Spots in der Decke)" });
 verb("LICHT.L", "L.F21", "F21", (s) => s.f21);
 verb("LICHT.N", "N.F21", "F21", (s) => s.f21);
 verb("L.F21", "L.K10", "K10", (s) => !s.lampBad);
-net("L.F5", "Türantriebe hinter F5 (-X31.2–4 Hängekabel)", "L", { ende: "Türsteuergeräte A und B auf dem Fahrkorb" });
+net("L.F5", "Türantriebe hinter F5 (-X31.2 Hängekabel)", "L", { ende: "Türsteuergeräte A und B auf dem Fahrkorb" });
 net("N.X31", "N Steuerung zum Fahrkorb (-X31.1)", "N", { ende: "Türsteuergeräte A und B" });
-verb("L1.Q1", "L.F5", "F5", (s) => s.sich.F5);
-verb("NETZ.N", "N.X31", "-X31");
+verb("L.Lo", "L.F5", "F5", (s) => s.sich.F5);
+verb("N.USV", "N.X31", "-X31");
 net("L.S101", "Fernauslösung GB hinter S101 (-X35.40)", "L", { ende: "Y101 Magnet am Geschwindigkeitsbegrenzer" });
 verb("L1.F4", "L.S101", "S101", (s) => s.y101T > 0);
-net("DC.G1", "+24 V aus Netzteil G1 (-X29)", "DC", { ende: "FST -A1, G2 HSG, -X24, -X30" });
+net("DC.G1", "+24 V aus Netzteil G1 (-X29)", "DC", { ende: "FST -A1 (weiter über X30 und X4), -X24" });
 net("GND.G1", "0 V aus Netzteil G1 (-X29)", "GND", { ende: "FST -A1, -X24, -X30" });
 quelle("DC.G1", "Netzteil G1 (230 V → 24 V)", (s) => liveNetze(s).has("L1.F4"));
 quelle("GND.G1", "Netzteil G1 (Bezugspotential)", (s) => liveNetze(s).has("L1.F4"));
-net("DC.X30", "+24 V Hängekabel (-X30.1) zum Inspektionskasten", "DC", { ende: "FSM-2 im Inspektionskasten, Lichtgitter, Tableau" });
-net("GND.X30", "0 V Hängekabel (-X30) zum Inspektionskasten", "GND", { ende: "FSM-2 im Inspektionskasten" });
-net("DC.X24", "+24 V Schacht (FST 4.1, -X76.1)", "DC", { ende: "Korrekturschalter, Lastmessung im Schacht, Magnetschalter" });
+net("DC.X30", "+24 V Hängekabel (X30.1 und X30.22) zum Inspektionskasten", "DC", { ende: "FSM-2 im Inspektionskasten, Lichtgitter, Tableau" });
+net("GND.X30", "0 V Hängekabel (X30.11 und X30.12) zum Inspektionskasten", "GND", { ende: "FSM-2 im Inspektionskasten" });
+net("DC.X24", "+24 V Schacht (FST 4.1, -X76.1)", "DC", { ende: "Lastmessung im Schacht" });
 verb("DC.G1", "DC.X30", "-X30");
 verb("GND.G1", "GND.X30", "-X30");
 verb("DC.G1", "DC.X24", "-A1");
-net("DC.G2", "+24 V gepuffert (HSG G2)", "DC", { ende: "Notruf, Notlicht Fahrkorb, Notbetrieb-Monitor" });
-quelle("DC.G2", "Hilfsstromgerät G2 (Akku)", () => true);
+net("DC.G2", "+24 V gepuffert (G2)", "DC", { ende: "Notruf, Notlicht Fahrkorb, Notbetrieb-Monitor" });
+quelle("DC.G2", "Hilfsstromgerät G2 (230 V aus F21, sonst Akku)", () => true);
+net("GND.G2", "0 V gepuffert (G2, -X25.6)", "GND", { ende: "Notruf (FST X17.3), Alarmhupe (-X40.1)" });
+quelle("GND.G2", "Hilfsstromgerät G2 (Bezugspotential)", () => true);
 net("SIG.BUS", "LON-Bus FST ↔ FSM-2 (Hängekabel -X30)", "SIG", { ende: "FSM-2, Fahrkorbtableau, Etagenmodule" });
 quelle("SIG.BUS", "FST -A1 Busanschluss", (s) => s.on());
 net("MOT.UVW", "Motorleitung U/V/W (Umrichter → Motor M1)", "MOT", { ende: "Motor M1 (Treibscheibe)" });
@@ -2085,18 +2191,20 @@ const pe$1 = [
   ["PE.X31", "PE Hängekabel (-X31.9) zum Fahrkorb", "Fahrkorbrahmen, Türantriebe, Inspektionskasten"],
   ["PE.FU", "PE Umrichter N1", "Umrichter"],
   ["PE.USV", "PE USV A1000", "USV-Gehäuse"],
-  ["PE.E72", "PE Schachtleuchten", "Schachtleuchten"],
-  ["PE.E123", "Potentialausgleich E123 (Schienen, Maschinenrahmen)", "Führungsschienen, Maschinenrahmen, Begrenzer"]
+  ["PE.E72", "PE Schachtleuchten", "Schachtleuchten"]
 ];
+net("PE.E123", "Potentialausgleich E123 (Schienen, Maschinenrahmen, -XP.1)", "PE", { ende: "Führungsschienen, Maschinenrahmen, Begrenzer" });
 for (const [id, name, ende] of pe$1) {
   net(id, name, "PE", { ende });
   verb("PE.ein", id, "PE-Schiene");
 }
+verb("PE.F120", "PE.E123", "F120");
 net("PE.M1", "PE Motor (in der Motorleitung)", "PE", { ende: "Motorgehäuse" });
 verb("PE.FU", "PE.M1", "Umrichter PE");
 function alle(s) {
   return VERB.concat(s.bridges.map(([a, b]) => ({ a: SK_NETZ(Math.min(a, b)), b: SK_NETZ(Math.max(a, b)), bmk: "Brücke", zu: () => true })));
 }
+const weiter$1 = (c, n) => c.a === n || c.b === n && c.a.startsWith("SK.") && n.startsWith("SK.");
 let cacheT = NaN, cacheSim = null, cache$1 = /* @__PURE__ */ new Set();
 function liveNetze(s) {
   if (s === cacheSim && s.t === cacheT) return cache$1;
@@ -2114,7 +2222,7 @@ function liveNetze(s) {
     for (const q of QUELLEN) if (!out.has(q.netz) && q.live(s)) add2(q.netz);
     while (todo.length) {
       const n = todo.pop();
-      for (const c of v) if (c.a === n && c.zu(s)) add2(c.b);
+      for (const c of v) if (weiter$1(c, n) && c.zu(s)) add2(c.a === n ? c.b : c.a);
     }
   }
   return out;
@@ -2132,9 +2240,12 @@ function spur(s, id) {
       const q = [qu.netz];
       while (q.length) {
         const n = q.shift();
-        for (const c of v) if (c.a === n && !eltern.has(c.b) && (!nurZu || c.zu(s))) {
-          eltern.set(c.b, { von: n, bmk: c.bmk });
-          q.push(c.b);
+        for (const c of v) if (nurZu ? weiter$1(c, n) && c.zu(s) : c.a === n && !c.neben) {
+          const b = c.a === n ? c.b : c.a;
+          if (!eltern.has(b)) {
+            eltern.set(b, { von: n, bmk: c.bmk });
+            q.push(b);
+          }
         }
       }
     }
@@ -2163,11 +2274,11 @@ function spur(s, id) {
   return { netze, weg: weg2, ueber, quelle: (qn == null ? void 0 : qn.name) ?? weg2[0], unten, live: live2 };
 }
 const ALIAS = {
-  X1000: "X35",
   "PE-Schiene": "X1",
   "Umrichter PE": "N1",
+  "Umrichter Bremskontakt": "XO",
   TKC: "A1",
-  X30: "X31",
+  X30: "A1",
   Y101: "S3.1",
   K14: "A1"
 };
@@ -2180,8 +2291,15 @@ const QUELLE = {
   "LICHT.L": "HV",
   "LICHT.N": "HV",
   "USV.L": "A1000",
+  "N.USV": "A1000",
+  "USV2.L": "A1000",
+  "N.USV2": "A1000",
   "DC.A7.1": "A7.1",
   "DC.A7.2": "A7.2",
+  "GND.Y1.1": "A7.1",
+  "GND.Y1.2": "A7.2",
+  "DC.STO": "N1",
+  "GND.G2": "G2",
   "DC.G1": "G1",
   "GND.G1": "G1",
   "DC.G2": "G2",
@@ -2193,7 +2311,7 @@ const ENDE = {
   "NETZ.L1": ["X1"],
   "NETZ.L2": ["X1"],
   "NETZ.L3": ["X1"],
-  "NETZ.N": ["X1"],
+  "NETZ.N": ["X1", "F120", "A1000"],
   "LICHT.L": ["X5"],
   "LICHT.N": ["X5"],
   "L1.F1": ["F120"],
@@ -2203,35 +2321,48 @@ const ENDE = {
   "L2.Q1": ["F110"],
   "L3.Q1": ["F110"],
   "L1.FU": ["N1"],
-  "L2.FU": ["N1"],
+  "L2.FU": ["N1", "K1000.1"],
   "L3.FU": ["N1"],
-  "L1.F4": ["G1", "F121"],
-  "N.F4": ["G1", "A1", "K7"],
-  "L.A7.1": ["A7.1"],
-  "L.A7.2": ["A7.2"],
-  "DC.A7.1": ["M1"],
-  "DC.A7.2": ["M1"],
+  "L1.F4": ["G1"],
+  "L.F4H": ["F121"],
+  "N.F4H": ["F121"],
+  // L2.FU: K1000.1 3/4 legt im Notbetrieb No_1 auf -X1.7
+  "N.K": ["K1", "K2", "K7", "K7.1"],
+  "N.F4": ["G1", "K140", "K141", "A7.1", "A7.2", "A20"],
+  "L.K7": ["A7.1", "A7.2"],
+  "DC.Y1.1": ["M1"],
+  "DC.Y1.2": ["M1"],
+  "GND.Y1.1": ["M1"],
+  "GND.Y1.2": ["M1"],
+  "L.K1F": ["XO", "K1", "K2", "K7.1"],
+  "L.XO3": ["K7"],
+  "DC.STOA": ["N1"],
+  "DC.STOB": ["N1"],
   "L.F1000": ["A1000"],
-  "N.USV": ["A1000"],
+  "L.Lo": ["A1000", "F110"],
+  "N.USV": ["A1000", "K1002", "K1000.1"],
+  "N.Q1N": ["K1000"],
   "L.S1000": ["K1000"],
   "L.S140": ["K140"],
   "L.S141": ["K141"],
-  "L.F9": ["X110", "X72G"],
-  "N.F9": ["X110", "E72"],
-  "L.K72": ["E72"],
-  "L.F21": ["H71", "X31"],
-  "N.F21": ["H71", "X31", "E10"],
+  "L.F9": ["X110"],
+  "N.F9": ["X110", "K72", "E72", "X72G"],
+  "L.K72": ["E72", "X72G"],
+  "L.S72": ["K72"],
+  "L.F21": ["H71", "X31", "G2"],
+  "N.F21": ["H71", "X31", "G2", "E10"],
   "L.K10": ["E10"],
   "L.F5": ["X31", "TA", "TB"],
   "N.X31": ["X31", "TA", "TB"],
   "L.S101": ["S3.1"],
-  "DC.G1": ["A1", "G2"],
-  "GND.G1": ["A1"],
-  "DC.G2": ["A1"],
+  "DC.G1": ["A1", "K61", "K90.1", "K200", "K7", "P1"],
+  "GND.G1": ["A1", "B40"],
+  "DC.G2": ["A1", "A20"],
+  "GND.G2": ["A1"],
   "DC.X30": ["A20"],
   "GND.X30": ["A20"],
   "DC.X24": ["B24"],
-  "SIG.BUS": ["X31", "A20"],
+  "SIG.BUS": ["A20"],
   "MOT.UVW": ["M1"],
   "SIG.ENC": ["N1"],
   "PE.Tuer": ["TUER"],
@@ -2249,11 +2380,9 @@ const ENDE = {
   "PE.E123": ["E123"],
   "PE.M1": ["M1"]
 };
-const SK_ENDE$1 = [...NETZE.keys()].filter((k2) => k2.startsWith("SK.")).at(-1);
-ENDE[SK_ENDE$1] = ["A1", "K7", "K7.1"];
-const skNach = (bmk) => SK_NETZ(kette$1.findIndex((g) => g.bmk === bmk) + 1);
-for (const b of ["S21", "S6.1", "S3.1", "S120.2", "S120.1", "S130.1"]) (ENDE[_a2 = skNach(b)] ?? (ENDE[_a2] = [])).push("A1");
-ENDE[skNach("S130.1")].push("K90.1");
+ENDE[SK_ENDE$1] = ["A1"];
+for (const b of ["S77", "S21", "S77.5", "S6.1", "S3.1", "S120.2", "S120.1", "S130.1"]) (ENDE[_a2 = skNach(b)] ?? (ENDE[_a2] = [])).push("A1");
+ENDE[skNach("S77")].push("A20");
 const key = (bmk) => {
   const b = bmk.replace(/^-/, "");
   return ALIAS[b] ?? b;
@@ -2272,120 +2401,120 @@ const bk = (nr, art, was, blatt, netz, sk) => ({ ...k(nr, art, was, blatt, netz,
 const nach = (kk, ziel) => ({ ...kk, ziel });
 const B$1 = "Brücke (Platz für weiteren Schachtkontakt, nicht belegt)";
 const LEISTEN = [
-  { id: "X70", titel: "Klemmleiste Aufzugswärterbereich (USV-Ausgang, Schrankleuchte)", k: [
-    k(1, "L", "USV-Ausgang L", 7, "USV.L"),
-    k(2, "N", "USV-Ausgang N", 7, "N.USV"),
-    k(3, "PE", "PE USV", 7, "PE.USV"),
-    k(4, "L", "L hinter F1001 (Notbetrieb)", 7, "L.F1001"),
-    k(5, "N", "N Notbetrieb", 7, "N.USV"),
-    k(14, "N", "Schaltschrankleuchte H71 N", 26, "N.F21"),
-    k(15, "PE", "Schaltschrankleuchte H71 PE", 26, "PE.X70"),
-    k(16, "L", "Schaltschrankleuchte H71 L", 26, "L.F21")
+  { id: "X70", titel: "Klemmleiste Aufzugswärterbereich (Notbetrieb-USV, Schrankleuchte)", feld: "O", k: [
+    nach(k(1, "L", "Notbetrieb-USV Eingang L (Lo_1)", 7, "L.Lo"), "A1000"),
+    nach(k(2, "N", "Notbetrieb-USV Eingang N (No_1)", 7, "N.USV"), "A1000"),
+    nach(k(3, "PE", "PE Notbetrieb-USV", 7, "PE.USV"), "A1000"),
+    nach(k(4, "L", "Notbetrieb-USV Ausgang L (→ F1001)", 7, "USV2.L"), "A1000"),
+    nach(k(5, "N", "Notbetrieb-USV Ausgang N (→ Q1 21/22)", 7, "N.USV2"), "A1000"),
+    nach(k(14, "N", "Schaltschrankleuchte H71 N", 26, "N.F21"), "H71"),
+    nach(k(15, "PE", "Schaltschrankleuchte H71 PE", 26, "PE.X70"), "H71"),
+    nach(k(16, "L", "Schaltschrankleuchte H71 L", 26, "L.F21"), "H71")
   ] },
-  { id: "X24", titel: "Stützklemmleiste 24 V", k: [
-    k(4, "S", "+24 V Überwachung Stillstand (S143, K7.1, K7 → FST 1.23)", 20, "DC.G1"),
-    k(14, "S", "+24 V Temperaturfühler B40 (→ FST 1.16)", 20, "DC.G1"),
-    k(5, "S", "+24 V Zähler P1/P2, Notbetrieb K1000.1", 21, "DC.G1"),
-    k(15, "S", "0 V Relais K61, K90.1, K200", 21, "GND.G1")
+  { id: "X24", titel: "Stützklemmleiste 24 V", kamm: true, br: [["4", "5"], ["14", "15"]], k: [
+    k(4, "S", "+24 V Überwachung Stillstand (K7, K7.1, S143 → FST 1.23) und Bremslüftkontakte", 20, "DC.G1"),
+    k(5, "S", "+24 V Spulen K61, K90.1, K200, Zähler P1/P2", 21, "DC.G1"),
+    k(14, "S", "GND Temperaturfühler B40, Über-/Volllast (-X40.32)", 20, "GND.G1"),
+    k(15, "S", "GND Brandfall (-X40.39), Alarmkontakt Notruf-Gateway", 21, "GND.G1")
   ] },
   { id: "X25", titel: "Stützklemmleiste Hilfsstromgerät", k: [
-    k(1, "S", "HSG + (24 V gepuffert)", 22, "DC.G2"),
-    k(6, "S", "HSG −", 22)
+    k(1, "S", "G2 + (24 V gepuffert)", 22, "DC.G2"),
+    k(6, "S", "G2 −", 22, "GND.G2")
   ] },
   { id: "X31", titel: "Hängekabel Fahrkorblicht / Schachtlicht / Türantrieb", feld: "O", k: [
-    k(1, "N", "Steuerung N", 6, "N.X31"),
-    k(2, "L", "Türantrieb L1", 6, "L.F5"),
-    k(3, "L", "Türantrieb L2", 6, "L.F5"),
-    k(4, "L", "Türantrieb L3", 6, "L.F5"),
-    k(5, "N", "Fahrkorblicht N", 6, "N.F21"),
-    k(6, "L", "Fahrkorblicht L1", 6, "L.F21"),
-    k(7, "L", "Schachtlicht Taster S72 (→ K72)", 25),
+    k(9, "PE", "Schutzleiter Hängekabel", 6, "PE.X31"),
     k(8, "L", "Schachtlicht L1 (zum Taster S72)", 25, "L.F9"),
-    k(9, "PE", "Schutzleiter Hängekabel", 6, "PE.X31")
+    k(7, "L", "Schachtlicht Taster S72 (→ K72)", 25, "L.S72"),
+    k(6, "L", "Fahrkorblicht L1", 6, "L.F21"),
+    k(5, "N", "Fahrkorblicht N", 6, "N.F21"),
+    k(4, "L", "nicht angeschlossen (Türantrieb L3)", 12),
+    k(3, "L", "nicht angeschlossen (Türantrieb L2)", 12),
+    k(2, "L", "Türantrieb L1 (hinter F5)", 6, "L.F5"),
+    k(1, "N", "Türantrieb N (No_1)", 6, "N.X31")
   ] },
-  { id: "X75", titel: "Klemmleiste Lastmesssystem", feld: "O", k: [
+  { id: "X75", titel: "Klemmleiste Lastmesssystem", feld: "O", kamm: true, br: [["5", "6"]], k: [
     k(1, "L", "L1a Versorgung Lastmessung", 14, "L1.F4"),
     k(2, "N", "N1 Versorgung Lastmessung", 14, "N.F4"),
+    k(5, "L", "Nothalt Schacht zurück (→ FST 14.7, Steckbrücke von 6)", 18, void 0, "F120"),
+    k(6, "L", "Nothalt Schacht hin (von F120 12)", 18, void 0, "F120"),
     k(10, "L", "L Fahrkorblicht-Kreis", 26, "L.F21"),
-    k(11, "N", "N Fahrkorblicht-Kreis", 26, "N.F21"),
-    k(5, "L", "Nothalt Schacht zurück (→ FST 14.7)", 18, void 0, "F120"),
-    k(6, "L", "Nothalt Schacht hin (von F120 12)", 18, void 0, "F120")
+    k(11, "N", "N Fahrkorblicht-Kreis", 26, "N.F21")
   ] },
   { id: "X76", titel: "Klemmleiste Lastmesssystem 24 V", feld: "O", k: [
     k(1, "S", "+24 V Schacht (FST 4.1)", 7, "DC.X24"),
-    k(2, "S", "0 V Schacht (FST 4.2)", 7)
+    k(2, "S", "GND Schacht (FST 4.2)", 7, "GND.G1")
   ] },
-  { id: "X23", titel: "Stützklemmleiste 230 V (L1a/N1 hinter F4)", k: [
-    k(4, "L", "L1a Zusatzkomponenten 230 V", 14, "L1.F4"),
-    k(14, "N", "N1 Zusatzkomponenten 230 V", 14, "N.F4"),
-    k(9, "L", "L1a Sicherheitskreis (→ F4.1)", 16, "L1.F4", ""),
-    k(19, "N", "N1 Sicherheitskreis (Bezug für alle Messungen)", 16, "N.F4", "N"),
-    k(10, "L", "L1a Überwachung", 20, "L1.F4"),
-    k(20, "N", "N1 Überwachung", 20, "N.F4"),
+  { id: "X23", titel: "Stützklemmleiste 230 V (L1a/N1 hinter F4 und Z1)", kamm: true, br: [["2", "4"], ["4", "9"], ["9", "10"], ["12", "14"], ["14", "19"], ["19", "20"]], k: [
     k(2, "L", "L1a Bremsansteuerung", 11, "L1.F4"),
-    k(12, "N", "N1 Bremsansteuerung", 11, "N.F4")
+    k(4, "L", "L1a Zusatzkomponenten 230 V", 14, "L1.F4"),
+    k(9, "L", "L1a Sicherheitskreis (→ F4.1)", 16, "L1.F4", ""),
+    k(10, "L", "L1a Überwachung", 20, "L1.F4"),
+    k(12, "N", "N1 Bremsansteuerung", 11, "N.F4"),
+    k(14, "N", "N1 Zusatzkomponenten 230 V", 14, "N.F4"),
+    k(19, "N", "N1 Sicherheitskreis (Bezug für alle Messungen)", 16, "N.F4", "N"),
+    k(20, "N", "N1 Überwachung", 20, "N.F4")
   ] },
-  { id: "XO", titel: "Ausgänge Umrichter (potentialfrei)", feld: "O", k: [
+  { id: "XO", titel: "Ausgänge Umrichter (potentialfrei)", feld: "U", kamm: true, br: [["4", "5"]], k: [
     k(1, "S", "Störmeldekontakt Umrichter (O11)", 20),
     k(2, "S", "Störmeldekontakt Umrichter (O14)", 20),
-    k(3, "S", "Mechanische Bremse (O24)", 9),
-    k(4, "S", "Mechanische Bremse (O21)", 9),
-    k(5, "S", "Regler bereit (O34)", 9),
-    k(6, "S", "Regler bereit (O31)", 9),
+    k(3, "S", "Mechanische Bremse (O24) → Spule K7", 9, "L.XO3"),
+    k(4, "S", "Mechanische Bremse (O21) → Spulen K1, K2, K7.1", 9, "L.K1F"),
+    k(5, "S", "Regler bereit (O31), Freigabe von FST 20.5", 9, "L.K1F"),
+    k(6, "S", "Regler bereit (O34)", 9),
     k(7, "S", "v < 0,2 m/s für Türzone (O41)", 19),
     k(8, "S", "v < 0,2 m/s für Türzone (O44)", 19),
     k(9, "S", "frei programmierbar (O51)", 9),
     k(10, "S", "frei programmierbar (O54)", 9)
   ] },
   { id: "X29", titel: "PE-Verbindung Netzteil G1 (0 V an PE)", k: [k("PE", "PE", "0 V Netzteil G1 fest an PE (bei Isolationsmessung lösen!)", 7, "PE.G1")] },
-  // 26 Klemmen, Nummern 4 und 23–27 gibt es nicht (Blatt 41, Foto). Außen: S77 an 2/3, S3.1 an 6/14, Grube mit S10.1 an 16/22,
-  // Sperrmittel an 28/29/32 (29 = Abgriff zwischen Seite A und B). Innen braune Drahtbrücken über die freien Plätze.
+  // 26 Klemmen, Nummern 4 und 23–27 gibt es nicht (Blatt 41, Foto). Außen (rechts): S77 an 2/3, S3.1 an 6/7, S10.1 an 19/21,
+  // Sperrmittel A an 28/29, B an 31/32 (29 = Abgriff dazwischen). FST 15.5 speist 14 und 16. Innen braune Drahtbrücken über die freien Plätze.
   {
     id: "X100",
     titel: "Klemmleiste Sicherheitskreis Schacht",
-    feld: "L",
-    br: [["7", "8"], ["8", "9"], ["9", "11"], ["11", "12"], ["12", "13"], ["13", "14"], ["14", "16"], ["16", "17"], ["17", "18"], ["18", "19"], ["21", "22"], ["29", "31"]],
+    feld: "R",
+    br: [["7", "8"], ["8", "9"], ["9", "11"], ["11", "12"], ["12", "13"], ["13", "14"], ["16", "17"], ["17", "18"], ["18", "19"], ["21", "22"], ["29", "31"]],
     k: [
       k(1, "PE", "PE NOT-STOP Schachtgrube S77", 16, "PE.X0"),
       k(2, "L", "NOT-STOP Schachtgrube S77 hin (hinter F4.1)", 16, void 0, "F4.1"),
-      k(3, "L", "NOT-STOP Schachtgrube S77 zurück (→ FST 19.3)", 16, void 0, "S77"),
+      k(3, "L", "NOT-STOP Schachtgrube S77 zurück (→ FST 15.3)", 16, void 0, "S77"),
       k(5, "PE", "PE Begrenzerschalter S3.1", 18, "PE.X0"),
       k(6, "L", "Begrenzerschalter S3.1 hin (von FST 14.8)", 18, void 0, "S6.1"),
-      bk(7, "L", "Brücke 7–14, Ende der Rückhol-Überbrückung (→ FST 19.4)", 18, void 0, "S3.1"),
+      k(7, "L", "Begrenzerschalter S3.1 zurück (Brücke bis 14)", 18, void 0, "S3.1"),
       bk(8, "L", B$1, 18, void 0, "S3.1"),
       bk(9, "L", B$1, 18, void 0, "S3.1"),
       k(10, "PE", "PE Sicherheitsschalter Schacht", 18, "PE.X0"),
       bk(11, "L", B$1, 18, void 0, "S3.1"),
       bk(12, "L", B$1, 18, void 0, "S3.1"),
       bk(13, "L", B$1, 18, void 0, "S3.1"),
-      k(14, "L", "Begrenzerschalter S3.1 zurück (Brücke nach 7 und 16)", 18, void 0, "S3.1"),
+      bk(14, "L", "Begrenzer zurück und Ende der Rückhol-Überbrückung (→ FST 15.5)", 18, void 0, "S3.1"),
       k(15, "PE", "PE Sicherheitsschalter Schacht", 18, "PE.X0"),
-      k(16, "L", "Grube: Reglerschlaffseilschalter S10.1 hin", 18, void 0, "S3.1"),
+      bk(16, "L", "Grube hin (von FST 15.5, Brücke bis 19)", 18, void 0, "S3.1"),
       bk(17, "L", B$1, 18, void 0, "S3.1"),
       bk(18, "L", B$1, 18, void 0, "S3.1"),
-      bk(19, "L", B$1, 18, void 0, "S3.1"),
+      k(19, "L", "Reglerschlaffseilschalter S10.1 hin", 18, void 0, "S3.1"),
       k(20, "PE", "PE Reglerschlaffseilschalter S10.1", 18, "PE.X0"),
-      bk(21, "L", "Brücke von 22, weiter zu S140 (manuelle Bremslüftung)", 18, void 0, "S10.1"),
-      k(22, "L", "Reglerschlaffseilschalter S10.1 zurück", 18, void 0, "S10.1"),
+      k(21, "L", "Reglerschlaffseilschalter S10.1 zurück (Brücke nach 22)", 18, void 0, "S10.1"),
+      bk(22, "L", "Grube zurück, weiter zu S141 und S140 (manuelle Bremslüftung)", 18, void 0, "S10.1"),
       k(28, "L", "Sperrmittel hin, Seite A S130.1 (von FST 14.4)", 19, void 0, "S120.1"),
       k(29, "L", "Sperrmittel Abgriff zwischen Seite A und B (→ FST 14.3)", 19, void 0, "S130.1"),
       k(30, "PE", "PE Sperrmittel", 19, "PE.X0"),
-      bk(31, "L", "Brücke von 29 zum UCM-Testrelais K90.1", 19, void 0, "S130.1"),
-      k(32, "L", "Sperrmittel zurück, Seite B S130.2 (→ FST 14.2)", 19, void 0, "S130.2")
+      k(31, "L", "Sperrmittel hin, Seite B S130.2 (Brücke von 29)", 19, void 0, "S130.1"),
+      k(32, "L", "Sperrmittel zurück, Seite B S130.2 (→ K90.1 → FST 14.2)", 19, void 0, "S130.2")
     ]
   },
-  { id: "X1", titel: "Klemmleiste Einspeisung / Motor", k: [
-    k(1, "PE", "Einspeisung PE", 7, "PE.ein"),
-    k(2, "N", "Einspeisung N", 7, "NETZ.N"),
-    k(3, "L", "Einspeisung L1 (vor F1)", 7, "NETZ.L1"),
-    k(4, "L", "Einspeisung L2 (vor F1)", 7, "NETZ.L2"),
-    k(5, "L", "Einspeisung L3 (vor F1)", 7, "NETZ.L3"),
+  { id: "X1", titel: "Klemmleiste Einspeisung / Motor", feld: "L", k: [
+    nach(k(1, "PE", "Einspeisung PE", 7, "PE.ein"), "HV"),
+    nach(k(2, "N", "Einspeisung N", 7, "NETZ.N"), "HV"),
+    nach(k(3, "L", "Einspeisung L1 (vor F1)", 7, "NETZ.L1"), "HV"),
+    nach(k(4, "L", "Einspeisung L2 (vor F1)", 7, "NETZ.L2"), "HV"),
+    nach(k(5, "L", "Einspeisung L3 (vor F1)", 7, "NETZ.L3"), "HV"),
     k(6, "L", "Umrichter N1 L1 (hinter K1002)", 8, "L1.FU"),
     k(7, "L", "Umrichter N1 L2 (hinter K1002)", 8, "L2.FU"),
     k(8, "L", "Umrichter N1 L3 (hinter K1002)", 8, "L3.FU"),
     k(10, "PE", "PE Umrichter N1", 8, "PE.FU")
   ] },
-  { id: "XP", titel: "Schützsignal Umrichter", feld: "L", k: [k(1, "S", "Schützüberwachung Umrichter", 7)] },
+  { id: "XP", titel: "Potentialausgleich", feld: "L", k: [k(1, "S", "Schutzleiter von F120 zur Potentialausgleichsschiene", 7, "PE.E123")] },
   { id: "X5", titel: "Klemmleiste Fahrkorblicht / Schachtlicht (eigene Einspeisung, vor Q1!)", feld: "L", br: [["1", "7"], ["2", "8"], ["3", "9"]], k: [
     nach(k(1, "PE", "Einspeisung Licht PE (Hausverteilung)", 26), "HV"),
     nach(k(2, "N", "Einspeisung Licht N (Hausverteilung → F21)", 26, "LICHT.N"), "HV"),
@@ -2393,25 +2522,25 @@ const LEISTEN = [
     bk(7, "PE", "Einspeisung Schachtlicht PE (Brücke von 1)", 25),
     bk(8, "N", "Einspeisung Schachtlicht N (Brücke von 2 → F9)", 25, "LICHT.N"),
     bk(9, "L", "Einspeisung Schachtlicht L (Brücke von 3 → F9)", 25, "LICHT.L"),
-    k(10, "L", "Schachtlicht Taster Grube S72 (L)", 25, "L.F9"),
-    k(11, "L", "Schachtlicht Taster Grube S72 (→ K72)", 25),
+    k(10, "L", "Schachtlicht Taster Grube S72 (→ K72 A1)", 25, "L.S72"),
+    k(11, "L", "Schachtlicht Taster Grube S72 (L)", 25, "L.F9"),
     k(12, "PE", "Schachtbeleuchtung E72 PE", 25, "PE.E72"),
     k(13, "N", "Schachtbeleuchtung E72 N", 25, "N.F9"),
     k(14, "L", "Schachtbeleuchtung E72 L (hinter K72)", 25, "L.K72"),
     k(15, "PE", "Steckdose Schachtgrube X72.1 PE", 25, "PE.X0"),
     k(16, "N", "Steckdose Schachtgrube X72.1 N", 25, "N.F9"),
-    k(17, "L", "Steckdose Schachtgrube X72.1 L", 25, "L.F9"),
+    k(17, "L", "Steckdose Schachtgrube X72.1 L (hinter K72)", 25, "L.K72"),
     nach(k(23, "PE", "Steckdose Notruf-Gateway X600 PE", 25), "X600"),
     nach(k(24, "N", "Steckdose Notruf-Gateway X600 N", 25, "N.F9"), "X600"),
     nach(k(25, "L", "Steckdose Notruf-Gateway X600 L", 25, "L.F9"), "X600")
   ] },
   { id: "X35", titel: "Klemmleiste 60–400 V Komponenten", feld: "L", k: [
     k(21, "PE", "PE Bremsmagnet A Y1.1", 11),
-    k(22, "S", "Bremsmagnet A Y1.1 + (aus A7.1)", 11, "DC.A7.1"),
-    k(23, "S", "Bremsmagnet A Y1.1 −", 11),
+    k(22, "S", "Bremsmagnet A Y1.1 + (aus A7.1 über K7.1)", 11, "DC.Y1.1"),
+    k(23, "S", "Bremsmagnet A Y1.1 −", 11, "GND.Y1.1"),
     k(24, "PE", "PE Bremsmagnet B Y1.2", 11),
-    k(25, "S", "Bremsmagnet B Y1.2 + (aus A7.2)", 11, "DC.A7.2"),
-    k(26, "S", "Bremsmagnet B Y1.2 −", 11),
+    k(25, "S", "Bremsmagnet B Y1.2 + (aus A7.2 über K7.1)", 11, "DC.Y1.2"),
+    k(26, "S", "Bremsmagnet B Y1.2 −", 11, "GND.Y1.2"),
     k(33, "PE", "PE Zusatzkomponenten 230 V", 14),
     k(34, "N", "N1 Zusatzkomponenten 230 V", 14, "N.F4"),
     k(35, "L", "L1a Zusatzkomponenten 230 V", 14, "L1.F4"),
@@ -2423,31 +2552,31 @@ const LEISTEN = [
     nach(k(142, "L", "USV-Eingang L (hinter F1000.1)", 8, "L.F1000"), "A1000"),
     nach(k(143, "PE", "PE USV-Ausgang", 8, "PE.USV"), "A1000"),
     nach(k(144, "N", "USV-Ausgang N", 8, "N.USV"), "A1000"),
-    nach(k(145, "L", "USV-Ausgang L (→ F1001/F1002)", 8, "USV.L"), "A1000")
+    nach(k(145, "L", "USV-Ausgang L (→ F1002)", 8, "USV.L"), "A1000")
   ] },
   // außen an jeder Klemme eine bunte Ader (Steuerleitung), innen schwarz; rote Steckbrücken nach Foto
   { id: "X40", titel: "Klemmleiste 0–60 V (Meldungen, Notruf)", feld: "L", kamm: true, br: [["24", "25"], ["39", "40b"], ["159", "160"]], k: [
-    bk(1, "S", "Alarmhupe H24 (außen nicht angeschlossen)", 22),
+    bk(1, "S", "Alarmhupe H24 G2 − (außen nicht angeschlossen)", 22, "GND.G2"),
     bk(2, "S", "Alarmhupe H24 (außen nicht angeschlossen)", 22),
     bk(3, "S", "Notruf potentialfrei weiter (K13.A) (außen nicht angeschlossen)", 23),
     bk(4, "S", "Notruf potentialfrei weiter (K13.A) (außen nicht angeschlossen)", 23),
     bk(5, "S", "Notruf potentialfrei weiter (K13.A) (außen nicht angeschlossen)", 23),
     k(6, "S", "Notruftaster Schachtgrube S24", 22),
     k(7, "S", "Notruftaster Schachtgrube S24", 22),
-    k(24, "S", "Bremslüftüberwachung A S150.1 (24 V, Brücke nach 25)", 20, "DC.G1"),
+    k(24, "S", "Bremslüftüberwachung A S150.1 (+24 V von 160, Brücke nach 25)", 20, "DC.G1"),
     bk(25, "S", "Bremslüftüberwachung B S150.2 (24 V über Steckbrücke von 24)", 20),
     k(27, "S", "Bremslüftüberwachung A S150.1 (→ FST 1.19)", 20),
     k(28, "S", "Bremslüftüberwachung B S150.2 (→ FST 1.20)", 20),
-    k(32, "S", "Über-/Volllast 24 V", 20, "DC.G1"),
+    k(32, "S", "Über-/Volllast GND", 20, "GND.G1"),
     k(33, "S", "Überlast B35 (→ FST 1.17)", 20),
     bk(34, "S", "Volllast B37 (→ FST 1.18) (außen nicht angeschlossen)", 20),
-    bk(39, "S", "Brandfall S64.1 (24 V): kein Brandmelder angeschlossen, Steckbrücke nach 40b", 21, "DC.G1"),
-    bk("40b", "S", "Brandfall (→ FST 1.6): über die Brücke immer 24 V = kein Brand", 21),
+    bk(39, "S", "Brandfall S64.1 (GND): kein Brandmelder angeschlossen, Steckbrücke nach 40b", 21, "GND.G1"),
+    bk("40b", "S", "Brandfall (→ FST 1.6): über die Brücke immer GND = kein Brand", 21, "GND.G1"),
     bk(63, "S", "Sammelstörmeldung K61 (Mitte) (außen nicht angeschlossen)", 21),
-    bk(64, "S", "Sammelstörmeldung K61 (Öffner) (außen nicht angeschlossen)", 21),
-    bk(65, "S", "Sammelstörmeldung K61 (Schließer) (außen nicht angeschlossen)", 21),
-    bk(159, "S", "Brücke K7 bei Bremslüftkontakten", 20),
-    bk(160, "S", "Brücke K7 bei Bremslüftkontakten", 20),
+    bk(64, "S", "Sammelstörmeldung K61 (Schließer) (außen nicht angeschlossen)", 21),
+    bk(65, "S", "Sammelstörmeldung K61 (Öffner) (außen nicht angeschlossen)", 21),
+    bk(159, "S", "+24 V Bremslüftkontakte (von -X24.4, Steckbrücke parallel zu K7)", 20, "DC.G1"),
+    bk(160, "S", "+24 V Bremslüftkontakte (→ 24)", 20, "DC.G1"),
     k(181, "S", "Evakuierung Umrichter +24 V", 8),
     k(182, "S", "Evakuierung Umrichter IO8", 8)
   ] }
@@ -2852,7 +2981,8 @@ function buildGsm(world2, cab) {
   ut.tube(std$4(7159584), 9e-4, [[u(-0.049), v(-0.052), zm], [u(-0.04), v(-0.049), ZA], [u(-0.023), v(-0.048), ZA], [u(-0.023), v(-0.042), ZA]]);
   ut.tube(gelb, 9e-4, [[u(-0.05), v(-0.053), zm], [u(-0.03), v(-0.0505), ZA + 2e-3], [u(0.051), v(-0.049), ZA + 2e-3], [u(0.051), v(-0.042), ZA]]);
   ut.tube(gruen, 9e-4, [[u(-0.049), v(-0.053), zm], [u(-0.03), v(-0.0515), ZA + 3e-3], [u(0.059), v(-0.0495), ZA + 3e-3], [u(0.059), v(-0.042), ZA]]);
-  ut.tube(std$4(3899344), 9e-4, [[u(-0.0505), v(-0.052), zm], [u(-0.056), v(-0.05), zm + 4e-3], [u(-0.057), v(-0.062), zm + 4e-3]]);
+  ut.tube(std$4(3899344), 9e-4, [[u(-0.0505), v(-0.052), zm], [u(-0.057), v(-0.047), ZA], [u(-0.056), v(-0.042), ZA]]);
+  ut.tube(std$4(13225166), 9e-4, [[u(-0.0495), v(-0.052), zm], [u(-0.05), v(-0.047), ZA], [u(-0.048), v(-0.042), ZA]]);
   ut.tube(silber, 8e-4, [[u(-0.0495), v(-0.052), zm], [u(-0.044), v(-0.056), zm + 6e-3], [u(-0.043), v(-0.064), zm + 6e-3]]);
   const AX2 = u(0.012), AY2 = v(-0.081), AZ = ZB + 0.0215, AT = AY2 + 0.024, AF = ZB + 0.043;
   ut.box(schwarz, AX2, AY2, AZ, 0.097, 0.048, 0.043);
@@ -3078,13 +3208,13 @@ function buildGsm(world2, cab) {
   });
   drin(u(-0.052), v(-0.03), ZP + 8e-3, 0.024, 0.045, 0.016, {
     label: "Klemme MRT (Telefon Triebwerksraum)",
-    info: i("Klemme MRT und TAE-Buchse", "Anschluss für ein Telefon im Triebwerksraum: Der Techniker kann darüber mit der Kabine oder der Zentrale sprechen. Hier nicht belegt.", () => "frei")
+    info: i("Klemme MRT und TAE-Buchse", "Anschluss für das Telefon beim Schrank: Der Techniker kann darüber mit der Kabine oder der Zentrale sprechen. Hier liegen eine blaue und eine graue Ader.", () => "belegt")
   });
   drin(u(0.055), v(-0.037), ZP + 8e-3, 0.02, 0.014, 0.016, {
     label: "Klemme ALARM (Alarmkontakt zur FST)",
     info: i(
       "Alarmausgang (potentialfreier Kontakt)",
-      "Höchstens 24 V / 1 A. Ab Werk aus, mit dem Programmiergerät als Öffner eingestellt: Er öffnet, wenn kein Notruf möglich ist (kein Netz, keine Einbuchung, Akku defekt). Gelb und grün gehen an die FST, Eingang PORT5 (X1.9, +24 V von X1.15). Bleibt er 30 s offen, schaltet die FST den Aufzug ab: Fernabschaltung.",
+      "Höchstens 24 V / 1 A. Ab Werk aus, mit dem Programmiergerät als Öffner eingestellt: Er öffnet, wenn kein Notruf möglich ist (kein Netz, keine Einbuchung, Akku defekt). Gelb und grün gehen an die FST, Eingang PORT5 (X1.9), der Rückleiter liegt auf GND (X24.15). Bleibt er 30 s offen, schaltet die FST den Aufzug ab: Fernabschaltung.",
       () => s.gsmAlarm() ? `OFFEN seit ${Math.round(s.gsmAlarmT)} s${s.fernAus ? " → Fernabschaltung aktiv" : ""}` : "geschlossen (alles in Ordnung)"
     )
   });
@@ -3256,7 +3386,7 @@ function buildNrt(world2, car, roofY) {
     info: () => ({
       titel: "FK-B60 Notrufsprechstelle (EN 81-28)",
       zustand: `STATUS ${status()} · USV ${s.ok("DC.G2") ? "grün: Versorgung gut" : "rot blinkt: Pufferbetrieb"} · Notruf ${{ aus: "keiner", wahl: `wählt (Versuch ${s.notruf.versuch}/12)`, spricht: "Sprechverbindung", gespeichert: "GESPEICHERT, keine Verbindung" }[s.notruf.phase]}`,
-      spannung: `24 V DC gepuffert über X13 am FSM-2 (${s.ok("DC.G2") ? "liegt an" : "fehlt, eigene USV übernimmt"}) · Leitung a/b über X20.3/4 und das Hängekabel`,
+      spannung: `24 V DC gepuffert über X13 am FSM-2 (${s.ok("DC.G2") ? "liegt an" : "fehlt, eigene USV übernimmt"}) · Leitung a/b über X17.3/4 und das Hängekabel`,
       blatt: "Blatt 23",
       zweck: "Sprechstelle mit Lautsprecher und Mikrofon. Nach einem Notruf zeigt sie in der Kabine gelb „Notruf abgesetzt“, wählt die Zentrale (bis 12 Versuche, je ca. 10 s), sagt die Kennung der Anlage an und schaltet auf Sprechen (grün). Ein Notruf bleibt gespeichert, bis er durchgekommen ist. Alle 3 Tage ein Prüfruf, scheitert er: Symbole blinken im Wechsel. Eigener Akku (9 V NiMH, spätestens alle 3 Jahre tauschen). LEDs: STATUS grün blinkend = bereit, rot blinkend = Störung, rot = keine Leitung; USV grün = gut, rot blinkend = Pufferbetrieb, rot = Akku defekt. E: OFF-Taste beendet einen Notruf."
     })
@@ -3273,101 +3403,136 @@ const PZ = -0.085;
 const ZR = PZ + 75e-4;
 const MOD = 0.0175, PITCH = 52e-4;
 const ZC = ZR + 0.046;
-const R075 = 12e-4, R15 = 15e-4, R25 = 18e-4, R4$1 = 21e-4;
-const GE = 15057434, GN = 3119685, SW = 1842204, BR = 7159584, GR = 9408395, BL = 2578120, HB = 4032220, OR = 14839838, RT = 12853280, WS = 15658730, VI = 8143012, RS = 15769782, BE = 13149048, GY = -1;
+const R075 = 12e-4, R15 = 15e-4, R25 = 18e-4, R4 = 21e-4;
+const GE = 15057434, GN = 3119685, SW = 1842204, BR = 7159584, GR = 9408395, HB = 4032220, RT = 12853280, WS = 15658730, VI = 8143012, RS = 15769782, GY = -1;
 const KG = 11119526, KB = 3964888, KGY = -2;
 const A1TXT = {
   "X1.1": ["+24 V Versorgung vom Netzteil G1", "Blatt 7"],
   "X1.2": ["0 V Versorgung vom Netzteil G1", "Blatt 7"],
-  "X1.3": ["+24 V für die Bremslüftüberwachung (-X40.24)", "Blatt 20, Pin nach Foto"],
   "X1.4": ["PORT0 Sammelstörmeldung (K61)", "Blatt 21"],
   "X1.5": ["PORT1 UCM-Testrelais (K90.1)", "Blatt 21"],
   "X1.6": ["PORT2 Brandfall (-X40.40b)", "Blatt 21"],
   "X1.7": ["PORT3 Notbetrieb (K1000.1)", "Blatt 21"],
   "X1.8": ["PORT4 Fahrtsignal (K200)", "Blatt 21"],
-  "X1.9": ["PORT5 Notruf-Gateway Alarm (Öffner): offen = Fernabschaltung", "Blatt 21"],
-  "X1.10": ["+24 V für Über-/Volllast (-X40.32)", "Blatt 20, Pin nach Foto"],
-  "X1.11": ["+24 V für Brandfall (-X40.39)", "Blatt 21, Pin nach Foto"],
-  "X1.12": ["Fahrkorblicht AUS S14 (Ausgang)", "Blatt 26"],
-  "X1.13": ["Fahrkorblicht AUS S14 (Rückmeldung)", "Blatt 26"],
-  "X1.14": ["Phasenüberwachung F110", "Blatt 8, Pin nach Foto"],
-  "X1.15": ["+24 V für den Alarmkontakt des Notruf-Gateways", "Blatt 21"],
+  "X1.9": ["PORT5 Notruf-Gateway Alarm (Öffner gegen GND): offen = Fernabschaltung", "Blatt 21"],
+  "X1.12": ["GND für S14 (Fahrkorblicht AUS)", "Blatt 26"],
+  "X1.13": ["Fahrkorblicht AUS S14 (Eingang)", "Blatt 26"],
   "X1.16": ["Temperatur Triebwerksraum B40", "Blatt 20"],
   "X1.17": ["Überlast (-X40.33)", "Blatt 20"],
   "X1.18": ["Volllast (-X40.34)", "Blatt 20"],
   "X1.19": ["Bremslüftüberwachung A S150.1 (-X40.27)", "Blatt 20"],
   "X1.20": ["Bremslüftüberwachung B S150.2 (-X40.28)", "Blatt 20"],
-  "X1.21": ["Überwachung Antrieb: Störmeldung Umrichter (-XO.2)", "Blatt 20"],
+  "X1.21": ["Überwachung Antrieb: Brücke nach 1.24", "Blatt 20"],
+  "X1.24": ["Überwachung Antrieb: Brücke nach 1.21", "Blatt 20"],
   "X1.23": ["Überwachung Stillstand (S143, K7.1, K7)", "Blatt 20"],
-  "X3.1": ["Bus zum Notbetrieb-Monitor", "Blatt 31"],
-  "X3.2": ["Bus zum Notbetrieb-Monitor", "Blatt 31"],
+  "X3.1": ["Bus A zum Notbetrieb-Monitor", "Blatt 31"],
+  "X3.2": ["Bus B zum Notbetrieb-Monitor", "Blatt 31"],
+  "X3.3": ["+24 V Notbetrieb-Monitor", "Blatt 31"],
+  "X3.4": ["GND Notbetrieb-Monitor", "Blatt 31"],
   "X4.1": ["+24 V Schacht (-X76.1)", "Blatt 7"],
-  "X4.2": ["0 V Schacht (-X76.2)", "Blatt 7"],
-  "X5.1": ["Etagenbus Tür A (Etagen 01/03/05)", "Blatt 31"],
-  "X5.2": ["Etagenbus Tür A (Etagen 01/03/05)", "Blatt 31"],
-  "X6.1": ["Etagenbus Tür B (Etagen 00/02/04)", "Blatt 31"],
-  "X6.2": ["Etagenbus Tür B (Etagen 00/02/04)", "Blatt 31"],
+  "X4.2": ["GND Schacht (-X76.2)", "Blatt 7"],
+  "X5.1": ["Etagenbus A, Tür A (Etagen 01/03/05)", "Blatt 31"],
+  "X5.2": ["Etagenbus B, Tür A (Etagen 01/03/05)", "Blatt 31"],
+  "X5.3": ["+24 V Etagenmodule Tür A", "Blatt 31"],
+  "X5.4": ["GND Etagenmodule Tür A", "Blatt 31"],
+  "X6.1": ["Etagenbus A, Tür B (Etagen 00/02/04)", "Blatt 31"],
+  "X6.2": ["Etagenbus B, Tür B (Etagen 00/02/04)", "Blatt 31"],
+  "X6.3": ["+24 V Etagenmodule Tür B", "Blatt 31"],
+  "X6.4": ["GND Etagenmodule Tür B", "Blatt 31"],
   "X30.1": ["+24 V zum Fahrkorb (Hängekabel)", "Blatt 6"],
-  "X30.2": ["0 V zum Fahrkorb (Hängekabel)", "Blatt 6"],
-  "X30.3": ["LON-Bus Fahrkorb A", "Blatt 6/31"],
-  "X30.4": ["LON-Bus Fahrkorb B", "Blatt 6/31"],
-  "X30.5": ["Korrekturschalter oben KO", "Blatt 6/24"],
-  "X30.6": ["Korrekturschalter unten KU", "Blatt 6/24"],
+  "X30.2": ["LON-Bus Fahrkorb A", "Blatt 6/31"],
   "X30.7": ["Tür-Zonengeber A", "Blatt 6/19"],
-  "X30.8": ["Tür-Zonengeber B", "Blatt 6/19"],
-  "X14.2": ["Abfrage Sperrmittel B (SPB)", "Blatt 19"],
+  "X30.8": ["Telefonleitung a zum Fahrkorb", "Blatt 6/23"],
+  "X30.10": ["G2 + zum Fahrkorb (24 V gepuffert)", "Blatt 6/22"],
+  "X30.11": ["GND zum Fahrkorb (Hängekabel)", "Blatt 6"],
+  "X30.12": ["GND zum Fahrkorb (Hängekabel)", "Blatt 6"],
+  "X30.13": ["Notruf", "Blatt 6/22"],
+  "X30.14": ["LON-Bus Fahrkorb B", "Blatt 6/31"],
+  "X30.19": ["Tür-Zonengeber B", "Blatt 6/19"],
+  "X30.20": ["Telefonleitung b zum Fahrkorb", "Blatt 6/23"],
+  "X30.22": ["+24 V zum Fahrkorb (Hängekabel)", "Blatt 6"],
+  ...Object.fromEntries([3, 4, 5, 6, 9, 15, 16, 17, 18, 21].map((n) => [`X30.${n}`, ["Ader im Hängekabel, Funktion hier nicht nachgebildet", "Blatt 6"]])),
+  "X14.1": ["Ende Sicherheitskreis (Brücke von 14.2)", "Blatt 19"],
+  "X14.2": ["Abfrage Sperrmittel B (SPB), von K90.1", "Blatt 19"],
   "X14.3": ["Abfrage Sperrmittel A (SPA)", "Blatt 19"],
   "X14.4": ["Türkontakt A (TKA), weiter zum Sperrmittel A", "Blatt 19"],
   "X14.5": ["Abfrage Türkontakt B (TKB)", "Blatt 19"],
-  "X14.6": ["Abfrage Drehtür C (TKC)", "Blatt 19"],
+  "X14.6": ["Abfrage Drehtür C (TKC), keine Tür C: Brücke von 14.7", "Blatt 19"],
   "X14.7": ["Abfrage Schacht-Nothalt (NH)", "Blatt 18"],
   "X14.8": ["Fahrkorb-Nothalt (FKNH), weiter zum GB-Schalter", "Blatt 17/18"],
+  "X15.1": ["Brücke mit 15.3 und 15.4 (Schacht-Nothalt S77 zu)", "Blatt 16"],
+  "X15.3": ["Sicherheitskreis von der Schachtgrube S77 (-X100.3)", "Blatt 16"],
+  "X15.4": ["Brücke mit 15.1 und 15.3 (→ 32.5)", "Blatt 16"],
+  "X15.5": ["Ende der Rückhol-Überbrückung (-X100.14 und -X100.16)", "Blatt 17/18"],
+  "X15.7": ["Abfrage Schacht-Nothalt, Brücke von 14.7", "Blatt 19"],
   "X15.6": ["N für alle Sicherheitskreis-Abfragen", "Blatt 32"],
   "X19.1": ["Sicherheitskreis Normalfahrt (von S21)", "Blatt 16"],
-  "X19.4": ["Ende der Rückhol-Überbrückung (-X100.7)", "Blatt 18"],
-  "X20.6": ["Ende Sicherheitskreis zu den Schützen", "Blatt 9, Pin nach Foto"],
-  "X20.7": ["N für die Schütze", "Blatt 9, Pin nach Foto"],
+  "X19.2": ["Rückhol-Überbrückung hin (S21 Kontakt 7)", "Blatt 17"],
+  "X19.3": ["Zuleitung zu S21 (von S77)", "Blatt 16"],
+  "X19.4": ["Rückhol-Überbrückung zurück (S21 Kontakt 8, → 15.5)", "Blatt 17"],
+  "X18.1": ["+24 V für S21", "Blatt 16"],
+  "X18.2": ["Rückholung EIN (S21)", "Blatt 16"],
+  "X18.3": ["Rückholung AUF (S21)", "Blatt 16"],
+  "X18.4": ["Rückholung AB (S21)", "Blatt 16"],
+  "X20.1": ["Ende Sicherheitskreis, Brücke nach 20.3 (Freigabekontakt)", "Blatt 9"],
+  "X20.2": ["N für die Spulen K1, K2, K7, K7.1", "Blatt 9"],
+  "X20.3": ["Freigabekontakt, Brücke von 20.1", "Blatt 9"],
+  "X20.5": ["Freigabe für K1, K2, K7, K7.1 (-XO.5)", "Blatt 9"],
   "X32.1": ["Türkontakt A (Fahrkorb)", "Blatt 6"],
   "X32.2": ["Türkontakt B (Fahrkorb)", "Blatt 6"],
   "X32.3": ["Türkontakt C", "Blatt 6"],
   "X32.4": ["Fahrkorb-Nothalt", "Blatt 6"],
-  "X32.5": ["Inspektions-Endschalter AUF", "Blatt 6"],
+  "X32.5": ["Sicherheitskreis zum Fahrkorb (von 15.4)", "Blatt 6/16"],
   "X32.6": ["Inspektions-Endschalter AB", "Blatt 6"],
   "X32.7": ["Sicherheitskreis Normalfahrt", "Blatt 6"],
-  "X32.8": ["Umgehung Rückholsteuerung", "Blatt 6"],
+  "X32.8": ["Sicherheitskreis vom Fahrkorb zurück (→ 19.2)", "Blatt 6/17"],
   "X32.9": ["N Sicherheitskreis", "Blatt 6"],
-  "X13.3": ["Notruftaster Schachtgrube S24 (-X40.6)", "Blatt 22, Pin nach Foto"],
-  "X13.4": ["Notruftaster Schachtgrube S24 (-X40.7)", "Blatt 22, Pin nach Foto"],
-  "X13.5": ["Notruf potentialfrei weiter (-X40.3)", "Blatt 23, Pin nach Foto"],
-  "X13.6": ["Notruf potentialfrei weiter (-X40.4)", "Blatt 23, Pin nach Foto"],
-  "X13.7": ["Notruf potentialfrei weiter (-X40.5)", "Blatt 23, Pin nach Foto"],
-  "X13.8": ["Alarmhupe H24 (-X40.1)", "Blatt 22, Pin nach Foto"],
-  "X13.9": ["Alarmhupe H24 (-X40.2)", "Blatt 22, Pin nach Foto"],
-  "X13.10": ["Türzone frei: v < 0,2 m/s vom Umrichter (-XO.8)", "Blatt 19, Pin nach Foto"],
-  "X13.11": ["+24 V gepuffert vom HSG G2", "Blatt 22, Pin nach Foto"],
-  "X13.12": ["+24 V gepuffert weiter (-X25.1)", "Blatt 22, Pin nach Foto"],
-  "X13.13": ["0 V HSG (-X25.6)", "Blatt 22, Pin nach Foto"],
-  "X13.14": ["Reserve-Relais neben -XO", "Pin nach Foto"],
-  RJ45: ["Netzwerk (V140, Fernüberwachung)", "Pin nach Foto"],
+  "X13.7": ["v < 0,2 m/s vom Umrichter für die Türzone (-XO.7)", "Blatt 19"],
+  "X13.14": ["v < 0,2 m/s vom Umrichter für die Türzone (-XO.8)", "Blatt 19"],
+  "X13.10": ["Meldekontakt „DC OK“ vom Netzteil (-G1.14)", "Blatt 19"],
+  "X13.11": ["Meldekontakt „DC OK“ vom Netzteil (-G1.13)", "Blatt 19"],
+  "X17.0": ["Notruftaster Schachtgrube S24 (-X40.6)", "Blatt 22"],
+  "X17.1": ["Notruftaster Schachtgrube S24 (-X40.7)", "Blatt 22"],
+  "X17.2": ["G2 + (-X25.1)", "Blatt 22"],
+  "X17.3": ["G2 − (-X25.6)", "Blatt 22"],
+  "X17.6": ["Telefonleitung a vom Notruf-Gateway", "Blatt 23"],
+  "X17.7": ["Telefonleitung b vom Notruf-Gateway", "Blatt 23"],
+  "X21.13": ["Notruf potentialfrei weiter (-X40.3)", "Blatt 23"],
+  "X21.14": ["Notruf potentialfrei weiter (-X40.5)", "Blatt 23"],
+  "X21.15": ["Notruf potentialfrei weiter (-X40.4)", "Blatt 23"],
+  "X21.16": ["G2 + für die Alarmhupe (-X25.1)", "Blatt 22"],
+  "X21.17": ["Alarmhupe H24 (-X40.2)", "Blatt 22"],
   X11: ["DCP-Verbindung zum Umrichter N1 (Kabel W6)", "Blatt 10"]
 };
 const A1SK = {
-  "X14.2": "S130.2",
+  "X14.1": "K90.1",
+  "X14.2": "K90.1",
   "X14.3": "S130.1",
   "X14.4": "S120.1",
   "X14.5": "S120.2",
   "X14.6": "TKC",
   "X14.7": "F120",
   "X14.8": "S6.1",
+  "X15.1": "S77",
+  "X15.3": "S77",
+  "X15.4": "S77",
+  "X15.5": "S3.1",
+  "X15.7": "F120",
   "X19.1": "S21",
+  "X19.2": "S77.5",
+  "X19.3": "S77",
   "X19.4": "S3.1",
-  "X20.6": "S130.2",
+  "X20.1": "K90.1",
+  "X20.3": "K90.1",
   "X32.1": "S120.1",
   "X32.2": "S120.2",
   "X32.3": "TKC",
   "X32.4": "S6.1",
-  "X32.8": "S21"
+  "X32.5": "S77",
+  "X32.7": "S21",
+  "X32.8": "S77.5"
 };
+const A1BR = [["X14.1", "X14.2"], ["X14.6", "X14.7"], ["X14.7", "X15.7"], ["X15.1", "X15.3"], ["X15.3", "X15.4"], ["X20.1", "X20.3"], ["X1.21", "X1.24"]];
 function tex(w, h, draw, aniso = 8) {
   const c = document.createElement("canvas");
   c.width = w;
@@ -3617,7 +3782,7 @@ function hsgTex() {
     g.lineTo(114, 58);
     g.stroke();
     text(g, "Alhamdan", 128, 252, 28, { b: true, i: true, a: "center", c: "#1c4f9c" });
-    text(g, "HSG 24V", 128, 312, 38, { b: true, a: "center", c: "#1a1a1a" });
+    text(g, "G2 24V", 128, 312, 38, { b: true, a: "center", c: "#1a1a1a" });
     text(g, "CE", 200, 370, 26, { b: true, a: "center", c: "#222" });
     g.fillStyle = "#555";
     for (let i = 0; i < 4; i++) g.fillRect(24, 360 + i * 12, 110 - i * 14, 4);
@@ -3992,7 +4157,7 @@ function kurzTex() {
     y = para(g, "Während der Servicearbeiten werden auftretende Fehlermeldungen nicht nach außen gemeldet.", 10, y, 190, 10, 12.5) + 10;
     head("Endschaltertest Oben/Unten", 10, y, 12);
     y += 18;
-    para(g, "Nur aus der obersten bzw. untersten Haltestelle. Der Fahrkorb fährt langsam auf den Notendschalter. Zurück mit der Rückholsteuerung.", 10, y, 190, 10, 12.5);
+    para(g, "Oben: nicht aus der obersten, unten: nicht aus der untersten Haltestelle starten. Der Fahrkorb fährt auf den Notendschalter. Zurück mit der Rückholsteuerung.", 10, y, 190, 10, 12.5);
     y = 30;
     const X2 = 218;
     text(g, "Spalte", X2, y, 10, { b: true });
@@ -4420,8 +4585,8 @@ function buildCabinet(world2, px2, py, pz) {
     if (k2 && !world2.anker.has(k2)) world2.ankern(k2, m, "cab");
     return m;
   };
-  const q1 = () => s.q1;
-  const inf = (titel, zweck, blatt, zustand = () => q1() ? "in Betrieb" : "aus (Q1 AUS)", spannung2) => () => ({ titel, zustand: zustand(), zweck, blatt, spannung: spannung2 == null ? void 0 : spannung2() });
+  const q1 = () => s.on();
+  const inf = (titel, zweck, blatt, zustand = () => q1() ? "in Betrieb" : "aus (keine Steuerspannung)", spannung2) => () => ({ titel, zustand: zustand(), zweck, blatt, spannung: spannung2 == null ? void 0 : spannung2() });
   const occluders = /* @__PURE__ */ new Set([
     world2.box(cab, C.body, 0, 1, -0.09325, 0.4, 2, 0.0135, true),
     // Vorderseite 1,5 mm hinter der Montageplatte
@@ -4506,8 +4671,8 @@ function buildCabinet(world2, px2, py, pz) {
   S2(C.white, -0.153, 1.611, ZR + 0.03, 0.036, 0.026, 0.062);
   S2(C.white, -0.153, 1.539, ZR + 0.03, 0.036, 0.026, 0.062);
   const row1 = [
-    ["-F1001", -0.162, 1, "F1001 Leitungsschutzschalter C3A USV-Ausgang", "Sichert den Ausgang der USV (Notbetrieb/Evakuierung).", "Blatt 7"],
-    ["-F1002", -0.1445, 1, "F1002 Leitungsschutzschalter C10A USV-Ausgang", "Sichert die Einspeisung des Umrichters aus der USV.", "Blatt 8"]
+    ["-F1001", -0.162, 1, "F1001 Leitungsschutzschalter C3A Notbetrieb-USV", "Sichert den Ausgang der Notbetrieb-USV (-X70). Sie speist die Steuerung nur bei Q1 AUS mit S1000/K1000.", "Blatt 7"],
+    ["-F1002", -0.1445, 1, "F1002 Leitungsschutzschalter C10A USV-Ausgang", "Sichert die Steuerspannung aus der USV (über Q1 33/34) und bei Netzausfall über K1000.1 den Umrichter.", "Blatt 8"]
   ];
   const togs = [];
   const sicher = (k2, text2) => () => {
@@ -4526,18 +4691,18 @@ function buildCabinet(world2, px2, py, pz) {
       mod * MOD,
       0.09,
       0.075,
-      inf(t2, z, b, () => s.sich[k2] ? "EIN" : "AUS", () => s.usvOut() && s.sich[k2] ? "230 V AC aus der USV" : "0 V"),
-      { use: sicher(k2, k2 === "F1001" ? "Steuerkreis Notbetrieb" : "Umrichter-Einspeisung aus der USV") }
+      inf(t2, z, b, () => s.sich[k2] ? "EIN" : "AUS", () => (k2 === "F1001" ? s.usv2Out() : s.usvOut()) && s.sich[k2] ? "230 V AC aus der USV" : "0 V"),
+      { use: sicher(k2, k2 === "F1001" ? "Notbetrieb-USV" : "Steuerspannung und Umrichter-Einspeisung aus der USV") }
     );
   }
   const k1000_1 = -0.11, k1002 = -0.0546, k140 = 0.0438, k141 = 0.0888;
-  contactor(k1000_1, 1.575, "-K1000.1", { zeit: true });
-  contactor(k1002, 1.575, "-K1002", { zeit: true });
-  contactor(k140, 1.575, "K140", { varistor: true });
-  contactor(k141, 1.575, "K141", { varistor: true });
+  contactor(k1000_1, 1.575, "-K1000.1", { zeit: true, dunkel: true });
+  contactor(k1002, 1.575, "-K1002", { zeit: true, dunkel: true });
+  contactor(k140, 1.575, "K140", { varistor: true, dunkel: true });
+  contactor(k141, 1.575, "K141", { varistor: true, dunkel: true });
   S2(C.dark, 0.116, 1.575, ZR + 0.03, 0.01, 0.08, 0.06);
   const ctInfo = [
-    ["-K1000.1", k1000_1, "K1000.1 Schütz Notbetrieb", "Schaltet im Notbetrieb den Umrichter auf die USV. Gegenseitig verriegelt mit K1002.", "Blatt 8", schZust("K1000.1")],
+    ["-K1000.1", k1000_1, "K1000.1 Schütz Notbetrieb", "Schaltet bei Netzausfall (Phasenwächter F110) den Umrichter für die Evakuierung auf die USV. Gegenseitig verriegelt mit K1002.", "Blatt 8", schZust("K1000.1")],
     ["-K1002", k1002, "K1002 Schütz Normalbetrieb", "Speist den Umrichter im Normalbetrieb aus dem Netz.", "Blatt 8", schZust("K1002")],
     ["K140", k140, "K140 Relais Bremslüftung A", "Lüftet im Notbetrieb mit S140 die Bremse A.", "Blatt 11", schZust("K140")],
     ["K141", k141, "K141 Relais Bremslüftung B", "Lüftet im Notbetrieb mit S141 die Bremse B.", "Blatt 11", schZust("K141")]
@@ -4553,9 +4718,9 @@ function buildCabinet(world2, px2, py, pz) {
   tag("-B40", 9e-3, 1.55, ZR + 0.0605, 35e-4);
   hull("-F110 Phasen- und Drehfeldüberwachung", -0.0156, 1.575, ZR + 0.03, 0.0172, 0.09, 0.06, inf(
     "F110 Phasen- und Drehfeldüberwachung",
-    "Meldet Phasenausfall oder falsches Drehfeld an die FST.",
+    "Überwacht die drei Phasen hinter Q1. Bei Phasenausfall fällt sein Kontakt um: K1002 fällt ab, K1000.1 legt den Umrichter auf die USV.",
     "Blatt 8",
-    () => q1() ? "Drehfeld in Ordnung" : "spannungslos"
+    () => s.q1 && s.netz ? "Drehfeld in Ordnung" : "spannungslos"
   ));
   hull("-B40 Temperaturfühler Schaltschrank", 9e-3, 1.575, ZR + 0.03, 0.0172, 0.085, 0.06, inf("B40 Temperaturfühler Schaltschrank", "Überwacht die Temperatur im Schrank (FST-Eingang 1.16).", "Blatt 20", () => "21 °C, in Ordnung"));
   const tabDeckel = new THREE.Group();
@@ -4652,7 +4817,7 @@ function buildCabinet(world2, px2, py, pz) {
   const s141btn = real(C.grey, new THREE.BoxGeometry(0.0112, 0.0112, 42e-4), 0.0489, ty - 9e-3, ZR + 0.0701);
   const raste = (k2) => () => {
     s[k2] = !s[k2];
-    world2.act.toast(`${k2.toUpperCase()} ${s[k2] ? "gedrückt (E: loslassen)" : "losgelassen"}${s.k1000() ? "" : " – ohne S1000/K1000 keine Wirkung"}`);
+    world2.act.toast(`${k2.toUpperCase()} ${s[k2] ? "gedrückt (E: loslassen)" : "losgelassen"}${s.k1000() || s.s143 ? "" : " – ohne S1000/K1000 (oder S143) keine Wirkung"}`);
   };
   hull("S14 Fernabschaltung Fahrkorbbeleuchtung", -36e-4, ty, ZC + 0.011, MOD, 0.046, 0.026, inf("S14 Fernabschaltung Fahrkorbbeleuchtung", "Schaltet das Fahrkorblicht über die FST ab. Macht die Leuchte NICHT spannungsfrei – dafür F21 AUS.", "Blatt 26", () => "EIN (Licht freigegeben)"));
   hull(
@@ -4663,10 +4828,10 @@ function buildCabinet(world2, px2, py, pz) {
     MOD,
     0.046,
     0.026,
-    inf("S1000 Notbetrieb AUS/EIN", "Schaltet K1000 über die USV ein (Schritt 4 der Evakuierungsanleitung). Erst dann wirken S140/S141.", "Blatt 7/8", () => s.s1000 ? "EIN" : "AUS"),
+    inf("S1000 Notbetrieb AUS/EIN", "Schaltet K1000 über die Notbetrieb-USV ein (Schritt 4 der Evakuierungsanleitung). Wirkt nur bei Q1 AUS: vorher bekommt S1000 keine Spannung. Erst dann wirken S140/S141.", "Blatt 7/8", () => s.s1000 ? "EIN" : "AUS"),
     { use: () => {
       s.s1000 = !s.s1000;
-      world2.act.toast(`S1000 Notbetrieb ${s.s1000 ? "EIN" : "AUS"}`);
+      world2.act.toast(`S1000 Notbetrieb ${s.s1000 ? "EIN" : "AUS"}${s.s1000 && s.q1 ? " – ohne Wirkung, solange Q1 EIN ist" : ""}`);
     } }
   );
   hull("S140 Bremse A öffnen (Notbetrieb)", 0.0314, ty, ZC + 0.011, MOD, 0.046, 0.026, () => ({ ...world2.gliedInfo("S140"), titel: "S140 Bremse A öffnen (Notbetrieb) – Öffner im Sicherheitskreis" }), { use: raste("s140") });
@@ -4685,7 +4850,7 @@ function buildCabinet(world2, px2, py, pz) {
   hull("Q1 Hauptschalter", -0.136, by, ZC + 0.012, 0.05, 0.052, 0.024, () => ({
     titel: "Q1 Hauptschalter",
     zustand: s.q1 ? "EIN (I)" : "AUS (0)",
-    spannung: s.q1 ? "3×400 V / 230 V" : "Steuerung 0 V. Schacht- und Fahrkorblicht, X1, X5, X70 und Steckdosen bleiben unter Spannung!",
+    spannung: s.q1 ? "3×400 V / 230 V" : "Steuerung 0 V. Schacht- und Fahrkorblicht, X1, X5, X70, die USV-Klemmen (-X35) und Steckdosen bleiben unter Spannung!",
     zweck: "Schaltet Antrieb, Steuerung und Sicherheitskreis frei. AUS sichert die Anlage gegen Fahren.",
     blatt: "Blatt 7"
   }), { use: () => {
@@ -4707,14 +4872,14 @@ function buildCabinet(world2, px2, py, pz) {
       world2.act.toast(`Schachtlicht ${s.k72 ? "EIN" : "AUS"}`);
     } }
   );
-  rdg(-0.077, by, 2, { test: true, an: () => s.sich.F4 });
-  hull("F4 FI/LS Steuerung", -0.077, by, ZC + 0.011, 2 * MOD, 0.046, 0.026, inf(
+  togs.push([rdg(-0.077, by, 2, { tog: "mesh", test: true, an: () => s.sich.F4 }).tog, by, () => s.sich.F4]);
+  hull("F4 FI/LS Steuerung (EIN/AUS)", -0.077, by, ZC + 0.011, 2 * MOD, 0.046, 0.026, inf(
     "F4 FI/LS-Schalter C6A 30 mA Steuerung",
-    "Versorgt Steuerung, Netzfilter Z1 und Netzteil G1 hinter dem Hauptschalter.",
+    "Sitzt hinter K1000 und vor dem Netzfilter Z1: versorgt die ganze Steuerung mit Netzteil G1 und Sicherheitskreis. Die Spannung kommt aus der USV.",
     "Blatt 7",
-    () => "EIN",
-    () => q1() ? "230 V AC" : "0 V (hinter Q1)"
-  ));
+    () => s.sich.F4 ? "EIN" : "AUS",
+    () => q1() ? "230 V AC (aus der USV)" : "0 V"
+  ), { use: sicher("F4", "Steuerspannung") });
   const f41Mat = C.dev.clone();
   const f41 = rdg(-0.0507, by, 1, { collar: f41Mat, tog: "mesh", an: () => s.glied("F4.1").closed });
   world2.gliedObj["F4.1"] = f41.collar;
@@ -4756,7 +4921,7 @@ function buildCabinet(world2, px2, py, pz) {
   tag("-F1000.1", 0.0543, by + 0.017, ZR + 0.0685, 32e-4);
   hull("F1000.1 Sicherung USV-Eingang", 0.0543, by, ZC + 0.011, MOD, 0.046, 0.026, inf(
     "F1000.1 Leitungsschutzschalter C16A USV-Eingang",
-    "Speist die USV. Vor dem Hauptschalter! AUS = Netzausfall für die USV (USV-Test).",
+    "Speist die USV. Sitzt hinter dem Hauptschalter: bei Q1 AUS läuft die USV vom Akku. AUS = Netzausfall für die USV (USV-Test).",
     "Blatt 8",
     () => s.sich["F1000.1"] ? "EIN" : "AUS",
     () => s.usvIn() ? "230 V AC" : "0 V"
@@ -4840,21 +5005,22 @@ function buildCabinet(world2, px2, py, pz) {
   world2.ankern("A1", front, "cab");
   world2.hit(front, { label: "FST-2XT Steuerung (bedienen)", use: () => world2.act.openFst(), info: () => ({
     titel: "-A1 Steuerung FST-2XT",
-    zustand: s.q1 ? s.blockiert ? `Störabschaltung: ${s.blockiert}` : "In Betrieb" : "Aus",
-    spannung: s.q1 ? "24 V DC, Sicherheitskreis-Abfragen 230 V AC über Optokoppler" : "0 V",
+    zustand: s.on() ? s.blockiert ? `Störabschaltung: ${s.blockiert}` : "In Betrieb" : "Aus",
+    spannung: s.on() ? "24 V DC, Sicherheitskreis-Abfragen 230 V AC über Optokoppler" : "0 V",
     zweck: "Hauptsteuerung. Display, 11 Tasten, 8 Sicherheitskreis-LEDs (SKZU … FKNH). Kurzanleitung hängt innen an der Tür.",
     blatt: "Blatt 19–21"
   }) });
   tag("-A1", 6e-3, 1.147, pcbZ + 2e-4, 4e-3);
   const A1PIN = /* @__PURE__ */ new Map(), A1ZU = /* @__PURE__ */ new Map();
   const stecker = (id, n, x0, y0, d, dir, was, b, o = {}) => {
+    const ab = o.ab ?? 1;
     const v = dir === "L" || dir === "R", t2 = dir === "R" || dir === "U" ? 1 : -1, len = n * d + (v ? 15e-4 : 0);
     const w = v ? b : len, h = v ? len : b, cx = v ? x0 : x0 + (n - 1) * d / 2, cy = v ? y0 - (n - 1) * d / 2 : y0;
     const e = dir === "L" ? cx - w / 2 : dir === "R" ? cx + w / 2 : dir === "D" ? cy - h / 2 : cy + h / 2;
     S2(o.m ?? C.green, cx, cy, pcbZ + 5e-3, w, h, 0.01);
     for (let i = 0; i < n; i++) {
-      const key2 = `${id}.${i + 1}`, x = v ? x0 : x0 + i * d, y = v ? y0 - i * d : y0;
-      A1PIN.set(key2, { x, y, dir, e, cw: v ? w : d, ch: v ? d : h });
+      const key2 = `${id}.${i + ab}`, x = v ? x0 : x0 + i * d, y = v ? y0 - i * d : y0;
+      A1PIN.set(key2, { x, y, dir, e, cw: v ? w : d, ch: v ? d : h, z: o.z });
       S2(C.black, v ? e + t2 * 3e-4 : x, v ? y : e + t2 * 3e-4, pcbZ + 45e-4, v ? 1e-3 : d * 0.55, v ? d * 0.55 : 1e-3, 5e-3);
       const sx2 = v ? x + t2 * 2e-3 : x, sy2 = v ? y : y + t2 * b * 0.18, r = Math.min(17e-4, d * 0.34);
       const kopf = o.hebel ? new THREE.BoxGeometry(d * 0.62, 4e-3, 12e-4) : new THREE.CylinderGeometry(r, r, 8e-4, 10).rotateX(Math.PI / 2);
@@ -4866,7 +5032,7 @@ function buildCabinet(world2, px2, py, pz) {
       world2.messKlemmen.push([real(new THREE.MeshStandardMaterial({ color: o.hebel ? 14839838 : 12040893, roughness: 0.4, metalness: o.hebel ? 0 : 0.8 }), kopf, sx2, sy2, pcbZ + 0.0106), s.idx(g) + 1]);
     }
     if (o.nr) {
-      const l = Array.from({ length: n }, (_, i) => String(i + 1));
+      const l = Array.from({ length: n }, (_, i) => String(i + ab));
       if (v) strip(l, x0 - t2 * 26e-4, y0 + d / 2, pcbZ + 0.0101, d);
       else stripH(l, x0 - d / 2, y0 - t2 * b * 0.25, pcbZ + 0.0101, d, b * 0.42);
     }
@@ -4881,23 +5047,28 @@ function buildCabinet(world2, px2, py, pz) {
   S2(C.white, phx(318), phy(825), pcbZ + 5e-3, 93e-4, 0.01, 0.01);
   for (const [dx, dy2] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) S2(C.black, phx(318) + dx * 2e-3, phy(825) + dy2 * 22e-4, pcbZ + 0.0101, 18e-4, 18e-4, 4e-4);
   hull("-A1 X2 Handterminal (frei)", phx(318), phy(825), pcbZ + 5e-3, 93e-4, 0.0106, 0.01, inf("-A1 X2 Anschluss Handterminal", "Für das Handprogrammiergerät, im Betrieb frei.", "Blatt 31", () => "nicht gesteckt"));
-  stecker("X3", 2, phx(312), phy(855), 4e-3, "L", "Bus Notbetrieb-Monitor", 0.0105, { m: C.white, blatt: "Blatt 31" });
+  const reihe2 = (id, n, x, y, d, was, b, blatt) => {
+    stecker(id, n, x - b / 4, y, d, "L", was, b / 2, { m: C.white, blatt });
+    stecker(id, n, x + b / 4, y, d, "L", was, b / 2, { m: C.white, blatt, ab: n + 1, z: 8e-3 });
+  };
+  reihe2("X3", 2, phx(312), phy(855), 4e-3, "Bus Notbetrieb-Monitor", 0.0105, "Blatt 31");
   stecker("X4", 2, phx(318), phy(895), 61e-4, "L", "+24 V / 0 V Schacht", 93e-4, { blatt: "Blatt 7" });
   S2(C.ledG, phx(345), phy(905), pcbZ + 12e-4, 2e-3, 15e-4, 1e-3);
-  stecker("X5", 2, phx(312), phy(941), 3e-3, "L", "Etagenbus Tür A", 0.0119, { m: C.white, blatt: "Blatt 31" });
-  stecker("X6", 2, phx(312), phy(971), 3e-3, "L", "Etagenbus Tür B", 0.0119, { m: C.white, blatt: "Blatt 31" });
-  stecker("X30", 8, phx(318), phy(1132), 24e-4, "L", "Hängekabel Signale", 0.0105, { m: C.white, blatt: "Blatt 6" });
+  reihe2("X5", 2, phx(312), phy(941), 3e-3, "Etagenbus Tür A", 0.0119, "Blatt 31");
+  reihe2("X6", 2, phx(312), phy(971), 3e-3, "Etagenbus Tür B", 0.0119, "Blatt 31");
+  reihe2("X30", 11, phx(318), phy(1132), 24e-4, "Hängekabel Signale", 0.0105, "Blatt 6");
   S2(C.silver, -0.1055, 1.137, pcbZ + 7e-3, 0.011, 0.0158, 0.014);
   S2(C.black, -0.1055, 1.133, pcbZ + 0.0142, 7e-3, 6e-3, 1e-3);
-  A1PIN.set("RJ45", { x: -0.1055, y: 1.133, dir: "F", e: 0, cw: 0.011, ch: 0.0158 });
   stecker("X14", 8, phx(330), phy(1024), 689e-5, "D", "Sicherheitskreis-Abfragen", 0.0125, { blatt: "Blatt 19" });
   stecker("X15", 7, phx(538.6), phy(1024), 681e-5, "D", "Inspektion, N der Abfragen", 0.0125, { blatt: "Blatt 19/32" });
-  stecker("X18", 4, phx(385), phy(1093), 424e-5, "D", "Rückholsteuerung S21 (Meldekontakte)", 7e-3, { blatt: "Blatt 16" });
+  stecker("X16", 4, phx(385), phy(1093), 424e-5, "D", "Sprechanlage (nicht gesteckt)", 7e-3, { blatt: "Blatt 23" });
+  stecker("X17", 8, phx(358), phy(1165), 38e-4, "D", "Notruf, G2, Telefonleitung", 7e-3, { ab: 0, blatt: "Blatt 22/23" });
+  stecker("X18", 4, phx(490), phy(1165), 66e-4, "D", "Rückholsteuerung S21 (Meldekontakte)", 8e-3, { blatt: "Blatt 16" });
   stecker("X32", 9, phx(465), phy(1107), 67e-4, "D", "Sicherheitskreis Fahrkorb", 9e-3, { m: C.ctGrey, hebel: true, nr: true, blatt: "Blatt 6" });
   stecker("X19", 4, phx(607), phy(1165), 66e-4, "D", "Sicherheitskreis Normalfahrt / Rückholung", 8e-3, { blatt: "Blatt 16/18" });
   stecker("X20", 12, phx(373), phy(1379), 437e-5, "U", "Ende Sicherheitskreis, Schütze", 8e-3, { nr: true, blatt: "Blatt 9" });
-  stecker("X21", 17, phx(623), phy(1379), 443e-5, "U", "Ausgänge 230 V", 8e-3, { nr: true, blatt: "Blatt 9" });
-  stecker("X13", 14, phx(940), phy(950), 4823e-6, "R", "Notruf, Alarm, HSG, Türzone", 0.0105, { nr: true, blatt: "Blatt 22" });
+  stecker("X21", 17, phx(623), phy(1379), 443e-5, "U", "Ausgänge, Notruf weiter, Alarmhupe", 8e-3, { nr: true, blatt: "Blatt 9/22/23" });
+  stecker("X13", 14, phx(940), phy(950), 4823e-6, "R", "Türzone, Meldung Netzteil", 0.0105, { nr: true, blatt: "Blatt 19" });
   for (const [n, oy] of [["X9", 392], ["X43", 522], ["X12", 800]]) {
     S2(C.silver, phx(935), phy(oy), pcbZ + 4e-3, 85e-4, 0.0199, 8e-3);
     S2(C.black, phx(935), phy(oy), pcbZ + 83e-4, 52e-4, 0.014, 12e-4);
@@ -4936,13 +5107,13 @@ function buildCabinet(world2, px2, py, pz) {
   for (const y of [0.917, 0.894]) S2(C.white, -0.086, y, PZ + 0.046, 0.016, 3e-3, 0.014);
   hull("-A1 Relaisreihe (Ausgänge)", phx(643), phy(1303), pcbZ + 8e-3, 0.158, 0.016, 0.016, inf("-A1 Relaisreihe", "Schalten die Ausgänge der FST: Freigaben, Bremse, Meldungen.", "Blatt 9/21"));
   for (let i = 0; i < 40; i++) S2(rnd2() > 0.5 ? C.black : C.dark, -0.126 + rnd2() * 0.02, 0.99 + rnd2() * 0.12, pcbZ + 15e-4, 2e-3 + rnd2() * 4e-3, 2e-3 + rnd2() * 4e-3, 3e-3);
-  hull("-A1 Platine FST-2XT", -0.0496, 1.0085, pcbZ - 5e-4, 0.1802, 0.281, 2e-3, inf("-A1 Platine FST-2XT", "Hauptplatine: links Ein-/Ausgänge und Busse, unter der Front der Sicherheitskreis, rechts Notruf und HSG. Jeden Pin anvisieren zeigt, wohin seine Ader geht.", "Blatt 19–21"));
+  hull("-A1 Platine FST-2XT", -0.0496, 1.0085, pcbZ - 5e-4, 0.1802, 0.281, 2e-3, inf("-A1 Platine FST-2XT", "Hauptplatine: links Ein-/Ausgänge und Busse, unter der Front der Sicherheitskreis, rechts Notruf und G2. Jeden Pin anvisieren zeigt, wohin seine Ader geht.", "Blatt 19–21"));
   railH(0.06, 0.145, 1.09);
   leisteH("X29", 0.062, 1.09);
   S2(C.devLight, 0.1135, 1.09, ZR + 0.05, 0.05, 0.13, 0.1);
   plane(texMat(psuTex(), 0.5), 0.1135, 1.09, ZR + 0.1005, 0.05, 0.13);
   tag("-G1", 0.128, 1.032, ZR + 0.101, 4e-3);
-  hull("-G1 Netzteil 24 V DC", 0.1135, 1.09, ZR + 0.05, 0.05, 0.13, 0.1, inf("G1 Netzteil 24 V DC / 5 A", "Versorgt die FST und alle 24-V-Kreise.", "Blatt 7", () => q1() ? "DC OK" : "aus (Q1 AUS)"));
+  hull("-G1 Netzteil 24 V DC", 0.1135, 1.09, ZR + 0.05, 0.05, 0.13, 0.1, inf("G1 Netzteil 24 V DC / 5 A", "Versorgt die FST und alle 24-V-Kreise.", "Blatt 7", () => q1() ? "DC OK" : "aus (keine Steuerspannung)"));
   rowH(0.065, 1.082, [KG, KG, KB]);
   tag("-X29", 0.083, 1.082, ZR + 0.036, 4e-3, Math.PI / 2);
   S2(C.devLight, 0.107, 0.9225, PZ + 0.026, 0.064, 0.115, 0.05);
@@ -4951,27 +5122,29 @@ function buildCabinet(world2, px2, py, pz) {
   S2(C.pcb, 0.107, 0.99, PZ + 0.0495, 0.064, 0.02, 16e-4);
   S2(C.green, 0.1, 0.99, PZ + 0.0545, 0.04, 8e-3, 8e-3);
   tag("-G2", 0.123, 0.86, PZ + 0.0515, 4e-3);
-  hull("-G2 HSG 24V Hilfsstromgerät", 0.107, 0.9225, PZ + 0.026, 0.064, 0.115, 0.05, inf("G2 HSG Hilfsstromgerät 24 V", "Puffert Notruf, Notlicht und Notbetrieb-Monitor bei Netzausfall.", "Blatt 7/22", () => "Akku geladen, Betrieb"));
+  hull("-G2 24V Hilfsstromgerät", 0.107, 0.9225, PZ + 0.026, 0.064, 0.115, 0.05, inf("G2 Hilfsstromgerät 24 V", "Puffert Notruf, Notlicht und Notbetrieb-Monitor bei Netzausfall.", "Blatt 7/22", () => "Akku geladen, Betrieb"));
   ductH(-0.18, 0.18, 0.82, 0.865);
   railH(-0.15, 0.09, 0.79);
   const ky = 0.79;
   let gx = -0.142;
-  for (const id of ["X24", "X25", "X31", "X75", "X76", "X23"]) gx = leisteH(id, gx, ky) + 3e-3;
+  for (const id of ["X23", "X24", "X25", "X31", "X75", "X76"]) gx = leisteH(id, gx, ky) + 3e-3;
   for (let i = 0; i < 5; i++) put(C.lan, new THREE.TorusGeometry(0.026 + i * 16e-4, 27e-4, 6, 40).translate(0.112 + (rnd2() - 0.5) * 6e-3, 0.793 + (rnd2() - 0.5) * 6e-3, PZ + 0.012 + i * 55e-4));
   tag("-V140", 0.152, 0.767, PZ + 0.04, 35e-4);
-  hull("-V140 Netzwerkkabel", 0.112, 0.793, PZ + 0.03, 0.06, 0.06, 0.04, inf("V140 Netzwerkkabel (Fernüberwachung)", "Datenverbindung der FST für Ferndiagnose und Notrufsystem.", void 0, () => "aufgerollt, gesteckt"));
+  hull("-V140 Netzwerkkabel", 0.112, 0.793, PZ + 0.03, 0.06, 0.06, 0.04, inf("V140 Netzwerkkabel (Fernüberwachung)", "Datenverbindung der FST für Ferndiagnose und Notrufsystem.", void 0, () => "aufgerollt, Stecker lose"));
   ductH(-0.18, 0.18, 0.715, 0.76);
   const ry = 0.668;
   railH(-0.18, 0.15, ry);
   contactor(-0.146, ry, "-K1000", { dunkel: true });
   S2(C.green, -0.118, ry, ZR + 0.03, 9e-3, 0.08, 0.06);
-  hull("-K1000 Notbetrieb-Schütz", -0.146, ry, ZR + 0.036, 0.045, 0.1, 0.072, inf("K1000 Notbetrieb-Schütz", "Zieht mit S1000 an und gibt die Bremslüftung S140/S141 frei.", "Blatt 7/11", schZust("K1000")));
+  hull("-K1000 Notbetrieb-Schütz", -0.146, ry, ZR + 0.036, 0.045, 0.1, 0.072, inf("K1000 Notbetrieb-Schütz", "Zieht mit S1000 an (nur bei Q1 AUS): legt die Steuerung auf die Notbetrieb-USV und gibt die Bremslüftung S140/S141 frei.", "Blatt 7/11", schZust("K1000")));
+  const k61Led = new THREE.MeshStandardMaterial({ color: 2054700, emissive: 3211088, emissiveIntensity: 0 });
+  const k61 = () => q1() && !s.blockiert;
   const relay = (x, y, led2 = false) => {
     S2(C.relBase, x, y - 6e-3, ZR + 0.02, 0.0156, 0.078, 0.04);
     S2(C.blue, x, y + 6e-3, ZR + 0.054, 0.0152, 0.036, 0.026);
     Cyl(C.silver, x, y + 0.03, ZR + 0.041, 25e-4, 2e-3);
     Cyl(C.silver, x, y - 0.038, ZR + 0.041, 25e-4, 2e-3);
-    if (led2) S2(C.ledG, x, y - 0.024, ZR + 0.0405, 3e-3, 3e-3, 1e-3);
+    if (led2) S2(k61Led, x, y - 0.024, ZR + 0.0405, 3e-3, 3e-3, 1e-3);
   };
   const rel = [
     ["-K61", -0.1029, "K61 Relais Sammelstörmeldung", "Meldet Störungen potentialfrei weiter (X40 63/64/65).", "Blatt 21"],
@@ -4979,9 +5152,9 @@ function buildCabinet(world2, px2, py, pz) {
     ["-K200", -0.0713, "K200 Relais Fahrtsignal", "Zählt Fahrten (P1) und Betriebsstunden (P2).", "Blatt 21"]
   ];
   for (const [n, x, t2, z, b] of rel) {
-    relay(x, ry, n === "-K90.1");
+    relay(x, ry, n === "-K61");
     tag(n, x, ry + 0.028, ZR + 0.0675, 34e-4, Math.PI / 2);
-    hull(n, x, ry, ZR + 0.035, 0.0156, 0.08, 0.07, inf(t2, z, b, () => n === "-K200" && s.v !== 0 ? "angezogen (Fahrt)" : "abgefallen"));
+    hull(n, x, ry, ZR + 0.035, 0.0156, 0.08, 0.07, inf(t2, z, b, () => n === "-K200" && s.v !== 0 ? "angezogen (Fahrt)" : n === "-K61" && k61() ? "angezogen (keine Störung)" : "abgefallen"));
   }
   const cntMat = texMat(counterTex(), 0.4);
   for (const [n, x] of [["-P1", -0.049], ["-P2", -0.0215]]) {
@@ -5007,7 +5180,7 @@ function buildCabinet(world2, px2, py, pz) {
       `${n.slice(1)} Übererregungsgleichrichter Bremse ${br}`,
       `Speist den Bremsmagneten ${br} (Y1.${br === "A" ? 1 : 2}) mit Gleichspannung: kurz übererregt zum Lüften, dann Halteerregung.`,
       "Blatt 11",
-      () => s.v !== 0 ? "Bremse gelüftet (Halteerregung)" : "aus – Bremse eingefallen"
+      () => liveNetze(s).has(br === "A" ? "DC.Y1.1" : "DC.Y1.2") ? "Bremse gelüftet (Halteerregung)" : "aus – Bremse eingefallen"
     ));
   }
   ductH(-0.18, 0.18, 0.575, 0.62);
@@ -5029,13 +5202,25 @@ function buildCabinet(world2, px2, py, pz) {
     MOD,
     0.09,
     0.074,
-    inf("S101 Taster Fernauslösung Geschwindigkeitsbegrenzer", "Löst den GB über den Magneten Y101 aus (Fangprobe ohne Schachtbetreten). FangTest-Sofort.„FangTest-Sofort“.", "Blatt 14", () => s.y101T > 0 ? "betätigt: Y101 zieht" : "nicht betätigt"),
+    inf("S101 Taster Fernauslösung Geschwindigkeitsbegrenzer", "Löst den GB über den Magneten Y101 aus (Fangprobe ohne Schachtbetreten), „FangTest-Sofort“.", "Blatt 14", () => s.y101T > 0 ? "betätigt: Y101 zieht" : "nicht betätigt"),
     { use: () => {
       s.fangAusloesen();
       world2.act.toast(s.fangY !== null ? "S101: Y101 hat den Begrenzer blockiert – Fang eingerückt" : "S101: Y101 zieht, Begrenzerkontakt S3.1 offen");
     } }
   );
-  hull("-S143 Taster Bremsprüfung", -0.0635, zy, ZR + 0.036, MOD, 0.09, 0.074, inf("S143 Taster Bremsprüfung", "Prüfung der Bremskreise A/B einzeln (EN 81-20).", "Blatt 11/20", () => "nicht betätigt"));
+  hull(
+    "-S143 Taster Bremsprüfung – gedrückt halten",
+    -0.0635,
+    zy,
+    ZR + 0.036,
+    MOD,
+    0.09,
+    0.074,
+    inf("S143 Taster Bremsprüfung", "Prüfung der Bremskreise A/B einzeln (EN 81-20): erst S140 oder S141 einrasten, dann S143 gedrückt halten. Es lüftet nur diese eine Bremse. Die andere muss den Fahrkorb allein halten.", "Blatt 11/20", () => s.s143 ? "gedrückt" : "nicht betätigt"),
+    { hold: (d) => {
+      s.s143 = d;
+    } }
+  );
   rdg(-0.046, zy, 1, { m: C.black, tog: false });
   tag("PLUG", -0.046, zy + 0.01, ZR + 0.0685, 34e-4, 0, "#d42a2a", "#ffffff");
   tag("-F121", -0.046, zy - 0.02, ZR + 0.0685, 32e-4);
@@ -5046,7 +5231,10 @@ function buildCabinet(world2, px2, py, pz) {
     hull(n, x, zy, ZR + 0.036, 0.045, 0.1, 0.072, inf(t2, "Schaltet die Bremsgleichrichter A7.1/A7.2. Fällt bei offenem Sicherheitskreis sofort ab.", "Blatt 9/11", schZust(n.slice(1))));
   }
   leisteH("XO", 0.058, zy);
-  relay(0.125, zy);
+  for (const [n, x, kan] of [["-K1", 0.1255, "A"], ["-K2", 0.142, "B"]]) {
+    relay(x, zy);
+    hull(`${n} Freigabe Umrichter Kanal ${kan}`, x, zy, ZR + 0.035, 0.0156, 0.08, 0.07, inf(`${n.slice(1)} Freigabe Umrichter (STO ${kan})`, `Zieht mit der Freigabe der FST (20.5) an, wenn der Sicherheitskreis zu ist, und schaltet 24 V auf den Eingang STO ${kan} des Umrichters. Fällt es ab, hat der Motor kein Drehmoment.`, "Blatt 9/10", schZust(n.slice(1))));
+  }
   for (const sx2 of [-1, 1]) {
     S2(C.frame, sx2 * 0.175, 0.56, PZ + 0.015, 0.012, 0.03, 0.03);
     Cyl(C.orange, sx2 * 0.175, 0.56, PZ + 0.032, 6e-3, 5e-3);
@@ -5119,14 +5307,14 @@ function buildCabinet(world2, px2, py, pz) {
     UD,
     inf(
       "A1000 USV 1 kVA (Online-USV)",
-      "Hält bei Netzausfall Steuerung und Umrichter am Leben: Evakuierungsfahrt (K1000.1) und Notbetrieb S1000/K1000. Eingang über F1000.1 vor dem Hauptschalter Q1, Ausgang auf F1001 und F1002. PE kommt über die Eingangsleitung.",
+      "Speist dauernd die Steuerung (F1002, Q1 33/34) und bei Netzausfall über K1000.1 den Umrichter für die Evakuierungsfahrt. Eingang über F1000.1 hinter dem Hauptschalter Q1. Die kleine Notbetrieb-USV (-X70, F1001) für S1000/K1000 bei Q1 AUS ist hier mit eingebaut dargestellt.",
       "Blatt 8",
       () => !s.usvAn ? "AUS" : s.usvIn() ? `Netzbetrieb, Akku ${Math.round(s.akku * 100)} %` : s.usvOut() ? `AKKUBETRIEB, Akku ${Math.round(s.akku * 100)} %` : "Akku leer, Ausgang aus",
       () => `Eingang ${s.usvIn() ? "230 V" : "0 V"}, Ausgang ${s.usvOut() ? "230 V" : "0 V"}`
     ),
     { use: () => {
       s.usvAn = !s.usvAn;
-      world2.act.toast(`USV ${s.usvAn ? "EIN" : "AUS"}${!s.usvAn && !s.usvIn() ? " – ohne Netz ist jetzt auch der Notbetrieb tot!" : ""}`);
+      world2.act.toast(`USV ${s.usvAn ? "EIN" : "AUS"}${!s.usvAn && !s.usvIn() ? " – ohne Netz ist jetzt die Steuerung tot!" : ""}`);
     } }
   );
   let usvKey = "";
@@ -5135,7 +5323,7 @@ function buildCabinet(world2, px2, py, pz) {
     usvLed[0].emissiveIntensity = mode === "NETZ" ? 1.5 : 0;
     usvLed[1].emissiveIntensity = mode === "BATT" && blink ? 1.5 : 0;
     usvLed[2].emissiveIntensity = mode === "LEER" || mode === "BATT" && s.akku < 0.2 && blink ? 1.5 : 0;
-    const pct = Math.round(s.akku * 100), last2 = s.k1000_1() || s.k1000() ? 64 : 9, key2 = `${mode}${pct}${last2}`;
+    const pct = Math.round(s.akku * 100), last2 = s.k1000_1() ? 64 : 9, key2 = `${mode}${pct}${last2}`;
     if (key2 === usvKey) return;
     usvKey = key2;
     ug.fillStyle = mode === "AUS" ? "#10161a" : "#a9d8f5";
@@ -5235,11 +5423,11 @@ function buildCabinet(world2, px2, py, pz) {
       const kp = KPOS.get(k2);
       if (kp) {
         const o = geraet({ x: kp.x, y: kp.y, z: ZR + 0.0175, w: kp.w, h: kp.h, d: 0.035 }, 0, 1), sd = LEISTE.get(k2.slice(0, k2.indexOf("."))).feld;
-        return sd && o.length > 1 ? [o[sd === "R" === feld2 ? 1 : 0]] : o;
+        return sd && o.length > 1 ? [o[(sd === "R" || sd === "U") === feld2 ? 1 : 0]] : o;
       }
       if (k2 === "F120") {
         const sk = id.startsWith("SK");
-        return [seitlich(lx2, 0.08, sk ? fy + (id === "SK.12" ? 0.01 : -0.01) : fy + 0.034 - (id.startsWith("PE") ? 4 : +id[1] - 1) * 0.017, "L", "M")[sk ? 1 : 0]];
+        return [seitlich(lx2, 0.08, sk ? fy + (id === "SK.12" ? 0.01 : -0.01) : fy + 0.034 - (id.startsWith("PE") ? 4 : id === "NETZ.N" ? 3 : +id[1] - 1) * 0.017, "L", "M")[sk ? 1 : 0]];
       }
       if (k2 === "F1") {
         const nz = id.startsWith("NETZ");
@@ -5254,7 +5442,7 @@ function buildCabinet(world2, px2, py, pz) {
         return [() => ({ an: { s: "L", y: T2.y }, lead: [T2, v3(-0.181, T2.y, 0.06), v3(-0.18, T2.y, PZ + 0.045)] })];
       }
       if (k2 === "A1000") {
-        const y = id === "USV.L" ? 0.17 : 0.13;
+        const y = /USV/.test(id) ? 0.17 : 0.13;
         return [(p) => ({ an: { s: "R", y }, lead: [v3(0.192, y + p.a * 3e-3, -0.045), v3(0.183, y + p.a * 3e-3, -0.05)] })];
       }
       if (k2 === "B60" || k2 === "X600") {
@@ -5265,11 +5453,9 @@ function buildCabinet(world2, px2, py, pz) {
         const x = -0.1 + p.a * 4e-3;
         return { an: { k: 0, x }, lead: [v3(-0.135 + j * 6e-3, 1.955, -0.012), v3(x, 1.93, -0.045), v3(x, 1.7, PZ + 0.042)] };
       }];
-      if (k2 === "RES") return geraet({ x: 0.125, y: zy, z: ZR + 0.035, w: 0.0156, h: 0.08, d: 0.07 }, j, m);
       if (k2 !== "A1") return geraet(box2(k2), j, m);
-      const q2 = A1PIN.get(pin ?? ""), zb = pcbZ + 5e-3;
+      const q2 = A1PIN.get(pin ?? ""), zb = pcbZ + 5e-3 + ((q2 == null ? void 0 : q2.z) ?? 0);
       if (!q2) return [() => ({ an: { s: "L", y: 1 }, lead: [v3(-0.12, 1, pcbZ + 0.01), v3(-0.15, 1, PZ + 0.035)] })];
-      if (pin === "RJ45") return [() => ({ an: { s: "L", y: 1.12 }, lead: [v3(q2.x, q2.y, pcbZ + 0.012), v3(q2.x, q2.y - 8e-3, PZ + 0.042), v3(-0.128, 1.121, PZ + 0.045), v3(-0.15, 1.12, PZ + 0.045)] })];
       if (pin === "X11") return [(p) => {
         const x = 0.05 + p.a * 3e-3;
         return { an: { k: 1, x }, lead: [v3(q2.x, q2.y - 0.012, pcbZ + 0.01), v3(q2.x + 4e-3, q2.y - 0.03, PZ + 0.034), v3(x, 0.995, PZ + 0.04), v3(x, 0.88, PZ + 0.045)] };
@@ -5337,96 +5523,94 @@ function buildCabinet(world2, px2, py, pz) {
       g.setIndex(idx);
       return g;
     };
-    const quer = (id, art) => /^(NETZ\.|L\d\.(F1|Q1)$|PE\.ein$)/.test(id) ? R4$1 : /^(L\d\.FU|PE\.FU)$/.test(id) ? R25 : ["SK", "DC", "GND", "SIG"].includes(art) ? R075 : R15;
-    const LAN = 3106505;
+    const quer = (id, art) => /^(NETZ\.|L\d\.(F1|Q1)$|PE\.ein$)/.test(id) ? R4 : /^(L\d\.FU|PE\.FU)$/.test(id) ? R25 : ["SK", "DC", "GND", "SIG"].includes(art) ? R075 : R15;
     const NEBEN = [
-      ["K90.1", "A1", BL, "X1.5"],
-      ["K200", "A1", BL, "X1.8"],
-      ["K200", "P1", BL],
-      ["K200", "P2", BL],
-      ["K61", "A1", BL, "X1.4"],
-      ["K1000.1", "A1", BL, "X1.7"],
-      ["B40", "A1", BL, "X1.16"],
-      ["B40", "X24.14", BL],
-      ["F110", "A1", BL, "X1.14"],
-      ["S14", "A1", BL, "X1.12"],
-      ["S14", "A1", BL, "X1.13"],
-      ["S143", "A1", BL, "X1.23"],
-      ["S143", "X24.4", BL],
-      ["K61", "X24.15", BL],
-      ["P1", "X24.5", BL],
-      ["X25.6", "A1", BL, "X13.13"],
-      ["X76.2", "A1", BL, "X4.2"],
-      ["X5.11", "K72", OR],
-      ["X31.7", "K72", OR],
-      ["XO.2", "A1", BL, "X1.21"],
-      ["XO.4", "K7", BL],
-      ["XO.6", "K7.1", BL],
-      ["XO.8", "A1", BL, "X13.10"],
+      ["K90.1", "A1", RS, "X1.5"],
+      ["K200", "A1", RS, "X1.8"],
+      ["K200", "P1", RS],
+      ["K200", "P2", RS],
+      ["K61", "A1", RS, "X1.4"],
+      ["K1000.1", "A1", RS, "X1.7"],
+      ["B40", "A1", RS, "X1.16"],
+      ["S14", "A1", VI, "X1.12"],
+      ["S14", "A1", RS, "X1.13"],
+      // Phasenwächter F110 schaltet die Spulen von K1002 und K1000.1 um, jede über den Öffner des anderen (Blatt 8)
+      ["F110", "K1002", BR],
+      ["F110", "K1000.1", BR],
+      ["K1002", "K1000.1", BR],
+      ["K1002", "K1000.1", BR],
+      // Überwachung Stillstand: +24 V (-X24.4) über K7, K7.1 und S143 (Blatt 20)
+      ["K7", "X24.4", RT, void 0, "DC.G1"],
+      ["K7", "K7.1", RS],
+      ["K7.1", "S143", RS],
+      ["S143", "A1", RS, "X1.23"],
+      ["X24.14", "X40.32", VI],
+      ["X24.15", "X40.39", VI],
+      ["X25.6", "X40.1", VI],
+      ["XO.7", "A1", RS, "X13.7"],
+      ["XO.8", "A1", RS, "X13.14"],
+      ["G1", "A1", RS, "X13.10"],
+      ["G1", "A1", RS, "X13.11"],
+      ["A1", "S21", RT, "X18.1"],
+      ["A1", "S21", RS, "X18.2"],
+      ["A1", "S21", RS, "X18.3"],
+      ["A1", "S21", RS, "X18.4"],
       // X40 innen: jede Klemme mit eigener Ader zur Steuerung, Farben wie im Foto (25 nur über die Steckbrücke)
       ...[
-        ["1", RS, "X13.8"],
-        ["2", RS, "X13.9"],
-        ["3", WS, "X13.5"],
-        ["4", WS, "X13.6"],
-        ["5", WS, "X13.7"],
-        ["6", RS, "X13.3"],
-        ["7", RS, "X13.4"],
-        ["24", RS, "X1.3"],
+        ["2", RS, "X21.17"],
+        ["3", WS, "X21.13"],
+        ["4", WS, "X21.15"],
+        ["5", WS, "X21.14"],
+        ["6", RS, "X17.0"],
+        ["7", RS, "X17.1"],
         ["27", RS, "X1.19"],
         ["28", RS, "X1.20"],
-        ["32", VI, "X1.10"],
         ["33", RS, "X1.17"],
         ["34", RS, "X1.18"],
-        ["39", VI, "X1.11"],
         ["40b", RS, "X1.6"]
       ].map(([n, c, p]) => [`X40.${n}`, "A1", c, p]),
       ["K61", "X40.63", WS],
       ["K61", "X40.64", WS],
       ["K61", "X40.65", WS],
-      ["X40.159", "K7", RS],
+      ["X40.159", "K7", RT],
       ["X40.160", "K7", RT],
+      ["X40.24", "X40.160", RT],
       ["X40.181", "K1000.1", WS],
       ["X40.182", "K1000.1", WS],
-      ["RES", "A1", BL, "X13.14"],
-      ["V140", "A1", LAN, "RJ45"],
       // weitere Leitungen der FST (Foto): Notbetrieb-Monitor, Etagenbusse, Umrichterkabel, Hängekabel-Signale und Sicherheitskreis zum Fahrkorb ohne Netz in der Simulation
-      ["NBM", "A1", VI, "X3.1"],
-      ["NBM", "A1", WS, "X3.2"],
-      ["A1", "raus", RT, "X5.1"],
-      ["A1", "raus", WS, "X5.2"],
-      ["A1", "raus", SW, "X6.1"],
-      ["A1", "raus", VI, "X6.2"],
+      ...[SW, WS, RT, VI].flatMap((c, i) => [["NBM", "A1", c, `X3.${i + 1}`], ["A1", "raus", c, `X5.${i + 1}`], ["A1", "raus", c, `X6.${i + 1}`]]),
       ["A1", "raus", GR, "X11"],
-      ["A1", "raus", RT, "X30.5"],
-      ["A1", "raus", BE, "X30.6"],
-      ["A1", "raus", HB, "X30.7"],
-      ["A1", "raus", RS, "X30.8"],
-      // Notruf-Gateway: Alarmkontakt an PORT5 der FST (1.9 Öffner, +24 V von 1.15), Telefonleitung a/b über das Hängekabel zur Sprechstelle
+      ...[[3, WS], [4, GE], [5, HB], [6, SW], [7, RS], [8, WS], [9, WS], [13, BR], [15, BR], [16, GN], [17, RT], [18, VI], [19, RT], [20, GN], [21, GE]].map(([n, c]) => ["A1", "raus", c, `X30.${n}`]),
+      // Notruf-Gateway: Alarmkontakt an PORT5 der FST (1.9 Öffner gegen GND -X24.15), Telefonleitung a/b über X17 und X30 der FST zur Sprechstelle
       ["B60", "A1", GE, "X1.9"],
-      ["B60", "A1", GN, "X1.15"],
-      ["B60", "raus", WS],
-      ["B60", "raus", BR],
-      ["A1", "raus", FARBE.SK, "X32.5"],
-      ["A1", "raus", FARBE.SK, "X32.6"],
-      ["A1", "raus", SW, "X32.7"]
+      ["B60", "X24.15", GN, void 0, "GND.G1"],
+      ["B60", "A1", WS, "X17.6"],
+      ["B60", "A1", BR, "X17.7"],
+      ["A1", "raus", FARBE.SK, "X32.6"]
     ];
     const A1NETZ = {
-      "N.F4": [["X15.6", "X23.19"], ["X20.7", "K7"], ["X32.9", "raus"]],
-      "SK.3": [["X19.1", "S21"], ["X32.8", "raus"]],
+      "N.F4": [["X15.6", "X23.19"], ["X32.9", "raus"]],
+      "N.K": [["X20.2", "K7"]],
+      "SK.2": [["X15.3", "X100.3"], ["X19.3", "S21"], ["X32.5", "raus"]],
+      "SK.3": [["X19.1", "S21"], ["X32.7", "raus"]],
+      "SK.7": [["X32.8", "raus"], ["X19.2", "S21"]],
       "SK.9": [["X14.8", "X100.6"], ["X32.4", "raus"]],
-      "SK.10": [["X19.4", "X100.7"]],
+      "SK.10": [["X19.4", "S21"], ["X15.5", "X100.14"], ["X15.5", "X100.16"]],
       "SK.13": [["X14.7", "X75.5"]],
       "SK.14": [["X32.3", "raus"]],
       "SK.15": [["X32.2", "raus"]],
       "SK.16": [["X14.4", "X100.28"], ["X32.1", "raus"]],
       "SK.17": [["X14.3", "X100.29"]],
-      "SK.18": [["X14.2", "X100.32"], ["X20.6", "K7"]],
-      "DC.G1": [["X1.1", "G1"], ["X30.1", "raus"]],
-      "GND.G1": [["X1.2", "G1"], ["X30.2", "raus"]],
+      "SK.19": [["X14.2", "K90.1"]],
+      "L.K1F": [["X20.5", "XO.5"]],
+      "DC.G1": [["X1.1", "G1"]],
+      "GND.G1": [["X1.2", "G1"], ["X4.2", "X76.2"]],
       "DC.X24": [["X4.1", "X76.1"]],
-      "DC.G2": [["X13.11", "G2"], ["X13.12", "X25.1"]],
-      "SIG.BUS": [["X30.3", "raus"], ["X30.4", "raus"]]
+      "DC.X30": [["X30.1", "raus"], ["X30.22", "raus"]],
+      "GND.X30": [["X30.11", "raus"], ["X30.12", "raus"]],
+      "DC.G2": [["X21.16", "X25.1"], ["X17.2", "X25.1"], ["X30.10", "raus"]],
+      "GND.G2": [["X17.3", "X25.6"]],
+      "SIG.BUS": [["X30.2", "raus"], ["X30.14", "raus"]]
     };
     const A1NZ = /* @__PURE__ */ new Map();
     const imSchrank = (k2) => {
@@ -5454,7 +5638,7 @@ function buildCabinet(world2, px2, py, pz) {
     for (const l of LEISTEN) for (const [a, b] of l.br ?? []) GRP.set(wurzel(`${l.id}.${b}`), wurzel(`${l.id}.${a}`));
     for (const n of NETZE.values()) {
       const fe = FELD.filter((f2) => f2.netz === n.id), gedeckt = new Set(fe.map((f2) => f2.ziel));
-      const e = enden(n.id).filter((k2) => !gedeckt.has(k2)), kl = KL.get(n.id) ?? [];
+      const e = enden(n.id).filter((k2) => !gedeckt.has(k2)).map((k2) => n.id === "N.USV" && k2 === "X31" ? "X31.1" : k2), kl = KL.get(n.id) ?? [];
       let ks = [.../* @__PURE__ */ new Set([...e.filter(imSchrank).filter((k2) => !(LEISTE.has(k2) && (kl.some((t2) => t2.startsWith(k2 + ".")) || fe.some((f2) => f2.l.id === k2)))), ...kl])];
       if (ks.length && e.some((k2) => !imSchrank(k2)) && !gedeckt.has("raus")) ks.push("raus");
       const a1 = ks.includes("A1") ? A1NETZ[n.id] : void 0;
@@ -5465,25 +5649,28 @@ function buildCabinet(world2, px2, py, pz) {
       if (ks.length > 1) jobs.push({ id: n.id, c: farbe(n.id), r: quer(n.id, n.art), ks, plan: true, a1 });
     }
     const BUNT = [RS, WS, RS, VI, WS, RS, RT, RS, WS, VI];
-    FELD.forEach((f2, i) => jobs.push({
-      id: f2.netz ?? `feld${i}`,
-      ks: [f2.key, f2.ziel],
-      plan: !!f2.netz,
-      feld: true,
-      c: f2.kk.art === "PE" ? GY : f2.kk.art === "N" ? HB : f2.kk.art === "L" ? FARBE.SK : f2.l.id === "X40" ? SW : BUNT[i % BUNT.length],
-      r: f2.kk.art === "S" ? R075 : R15
-    }));
+    FELD.forEach((f2, i) => {
+      var _a3;
+      return jobs.push({
+        id: f2.netz ?? `feld${i}`,
+        ks: [f2.key, f2.ziel],
+        plan: !!f2.netz,
+        feld: true,
+        c: f2.kk.art === "PE" || ((_a3 = NETZE.get(f2.netz ?? "")) == null ? void 0 : _a3.art) === "PE" ? GY : f2.kk.art === "N" ? HB : f2.kk.art === "L" ? f2.l.id === "X1" ? SW : FARBE.SK : /^X(40|O)$/.test(f2.l.id) ? SW : /^(DC|GND)\./.test(f2.netz ?? "") ? farbe(f2.netz) : BUNT[i % BUNT.length],
+        r: f2.kk.art === "S" ? R075 : f2.l.id === "X1" ? quer(f2.netz, "") : R15
+      });
+    });
     const nNetz = (a, b) => [a, b].filter((t2) => eigen.has(t2)).map((t2) => kNetz(klemme$1(t2).k)).find(Boolean);
-    NEBEN.filter(([a, b]) => [a, b].every((k2) => k2 === "raus" || k2 === "RES" || imSchrank(k2))).forEach(([a, b, c, pin], i) => {
-      const n = nNetz(a, b);
-      jobs.push({ id: c === LAN ? "LAN" : n ?? `neben${i}`, c, r: c === LAN ? 27e-4 : pin === "X11" ? 32e-4 : R075, ks: [a, b], plan: !!n, pin });
+    NEBEN.filter(([a, b]) => [a, b].every((k2) => k2 === "raus" || imSchrank(k2))).forEach(([a, b, c, pin, nn], i) => {
+      const n = nn ?? nNetz(a, b);
+      jobs.push({ id: n ?? `neben${i}`, c, r: pin === "X11" ? 32e-4 : R075, ks: [a, b], plan: !!n, pin });
     });
     for (const j of jobs) for (const k2 of j.ks) {
       let a = platz.get(k2);
       if (!a) platz.set(k2, a = []);
       a.push(j.id);
     }
-    const ref = (k2) => k2 === "raus" ? v3(RX2, 2, 0) : KPOS.has(k2) ? v3(KPOS.get(k2).x, KPOS.get(k2).y, 0) : k2 === "RES" ? v3(0.125, zy, 0) : k2 === "TUER" ? v3(-0.19, 0.1, 0) : world2.anker.get(k2)[0].obj.position;
+    const ref = (k2) => k2 === "raus" ? v3(RX2, 2, 0) : KPOS.has(k2) ? v3(KPOS.get(k2).x, KPOS.get(k2).y, 0) : k2 === "TUER" ? v3(-0.19, 0.1, 0) : world2.anker.get(k2)[0].obj.position;
     const belege = (t2, was) => {
       const b = world2.schrank.belegt;
       b.set(t2, [...b.get(t2) ?? [], was]);
@@ -5545,6 +5732,16 @@ function buildCabinet(world2, px2, py, pz) {
         }
       });
     });
+    for (const [a, b] of A1BR) {
+      const P = A1PIN.get(a), Q = A1PIN.get(b), z = pcbZ + 5e-3, v = P.dir === "L", t2 = P.dir === "U" ? 1 : -1;
+      const vor = (q2, d, zz) => v ? [q2.e + t2 * d, q2.y, zz] : [q2.x, q2.e + t2 * d, zz], A = vor(P, 7e-3, z + 5e-3), B2 = vor(Q, 7e-3, z + 5e-3);
+      wire(a.startsWith("X1.") ? RT : FARBE.SK, R075, vor(P, -3e-3, z), vor(P, 3e-3, z + 1e-3), [(A[0] + B2[0]) / 2, (A[1] + B2[1]) / 2, z + 7e-3], vor(Q, 3e-3, z + 1e-3), vor(Q, -3e-3, z));
+      for (const [k2, l] of [[a, b], [b, a]]) A1ZU.set(k2, [...A1ZU.get(k2) ?? [], `-A1 ${l} (Drahtbrücke)`]);
+    }
+    for (const [a, b] of [["X35.22", "X35.23"], ["X35.25", "X35.26"], ["X5.13", "X5.14"]]) {
+      const A = KPOS.get(a), B2 = KPOS.get(b);
+      Cyl(C.blue, A.x - A.w / 2 - 4e-3, (A.y + B2.y) / 2, ZR + 0.036, 4e-3, 3e-3);
+    }
     for (const [key2, q2] of A1PIN) {
       const zu = A1ZU.get(key2), g = A1SK[key2];
       if (!zu && !g) continue;
@@ -5571,23 +5768,29 @@ function buildCabinet(world2, px2, py, pz) {
         };
       } });
     }
-    const kammGeo = new THREE.BoxGeometry(35e-4, 1, 4e-3);
+    const kammGeo = new THREE.BoxGeometry(1, 1, 4e-3);
+    const kammLage = (obj, A, B2) => {
+      const quer2 = Math.abs(A.x - B2.x) > Math.abs(A.y - B2.y), dx = quer2 ? 0 : -0.0115, dy2 = quer2 ? -0.0115 : 0;
+      obj.position.set((A.x + B2.x) / 2 + dx, (A.y + B2.y) / 2 + dy2, ZR + 0.037);
+      obj.scale.set(quer2 ? Math.abs(A.x - B2.x) + 4e-3 : 35e-4, quer2 ? 35e-4 : Math.abs(A.y - B2.y) + 4e-3, 1);
+      return [v3(A.x + dx, A.y + dy2, ZR + 0.039), v3(B2.x + dx, B2.y + dy2, ZR + 0.039)];
+    };
     for (const l of LEISTEN) for (const [a, b] of l.br ?? []) {
       belege(`${l.id}.${a}`, "bruecke");
       belege(`${l.id}.${b}`, "bruecke");
       const A = KPOS.get(`${l.id}.${a}`), Bk = KPOS.get(`${l.id}.${b}`), kk = l.k.find((x) => x.nr === a), n = kNetz(kk), z = ZR + 0.035;
       let pts;
       if (l.kamm) {
-        const x = A.x - 0.0115, obj = new THREE.Mesh(kammGeo, C.red);
+        const obj = new THREE.Mesh(kammGeo, C.red);
         obj.userData.noHit = true;
         obj.raycast = () => {
         };
         cab.add(obj);
-        pts = [v3(x, A.y, z + 4e-3), v3(x, Bk.y, z + 4e-3)];
+        pts = kammLage(obj, A, Bk);
         draehte.push({ netz: n, c: 12591642, r: 0, pts, a: `${l.id}.${a}`, b: `${l.id}.${b}`, art: "kamm", obj });
       } else {
-        const sx2 = l.feld === "R" ? -1 : 1, x = A.x + sx2 * (A.w / 2 - 7e-3), dy2 = Math.abs(A.y - Bk.y), my = (A.y + Bk.y) / 2;
-        pts = [v3(x, A.y, z - 3e-3), v3(x + sx2 * 2e-3, A.y, z + 4e-3), v3(x + sx2 * (6e-3 + dy2 * 0.7), my, z + 0.012), v3(x + sx2 * 2e-3, Bk.y, z + 4e-3), v3(x, Bk.y, z - 3e-3)];
+        const x = A.x + (A.w / 2 - 7e-3), dy2 = Math.abs(A.y - Bk.y), my = (A.y + Bk.y) / 2;
+        pts = [v3(x, A.y, z - 3e-3), v3(x + 2e-3, A.y, z + 4e-3), v3(x + (6e-3 + dy2 * 0.7), my, z + 0.012), v3(x + 2e-3, Bk.y, z + 4e-3), v3(x, Bk.y, z - 3e-3)];
         draehte.push({ netz: n, c: kk.art === "PE" ? GY : kk.art === "N" ? HB : FARBE.SK, r: R15, pts, a: `${l.id}.${a}`, b: `${l.id}.${b}`, art: "bruecke" });
       }
       if (n) {
@@ -5642,8 +5845,7 @@ function buildCabinet(world2, px2, py, pz) {
       for (const d of ds) if (d.obj) {
         const A = KPOS.get(((_a3 = d.ea) == null ? void 0 : _a3.an) ?? d.a), B2 = KPOS.get(((_b2 = d.eb) == null ? void 0 : _b2.an) ?? d.b);
         d.obj.visible = (((_c = d.ea) == null ? void 0 : _c.steckt) ?? true) && (((_d2 = d.eb) == null ? void 0 : _d2.steckt) ?? true);
-        d.obj.position.set(A.x - 0.0115, (A.y + B2.y) / 2, ZR + 0.037);
-        d.obj.scale.set(1, Math.abs(A.y - B2.y) + 4e-3, 1);
+        kammLage(d.obj, A, B2);
       }
       const hs = [];
       for (const d of draehte) for (const [e, i] of [[d.ea, 0], [d.eb, -1]]) if (e && !e.steckt && d.art !== "kamm") {
@@ -5697,6 +5899,7 @@ function buildCabinet(world2, px2, py, pz) {
       s140btn.position.z = ZR + 0.0701 - (s.s140 ? 2e-3 : 0);
       s141btn.position.z = ZR + 0.0701 - (s.s141 ? 2e-3 : 0);
       const sz = s.schuetze();
+      k61Led.emissiveIntensity = k61() ? 1.2 : 0;
       for (const [id, c] of schuetz2) {
         const an = !!sz[id];
         c.mat.color.setHex(an ? 2277450 : 13901856);
@@ -5780,9 +5983,10 @@ function buildMechanik(w, m) {
   const s = w.sim, sc = w.scene, car = w.car, rad = Math.PI / 180;
   const info = (titel, zweck, zustand, blatt) => () => ({ titel, zustand: zustand(), zweck, blatt });
   const s31 = () => s.glied("S3.1").closed;
-  const gbY = m.TOP - 0.75, gb2 = w.gliedObj["S3.1"];
-  const G = group(sc, m.GB_X, gbY, 0.35);
-  const sheave = group(G, 0, 0, 0);
+  const gb2 = w.gliedObj["S3.1"];
+  const G2 = group(sc, m.GB_X, m.GB_Y, m.GB_Z);
+  G2.scale.x = -1;
+  const sheave = group(G2, 0, 0, 0);
   const dreh = (pts) => new THREE.LatheGeometry(pts.map(([r, x]) => new THREE.Vector2(r, x)), 56).rotateZ(-Math.PI / 2);
   const kreis = (r, a2) => new THREE.Vector2(-r * Math.cos(a2), r * Math.sin(a2));
   const platte = (sh, dicke) => new THREE.ExtrudeGeometry(sh, { depth: dicke, bevelEnabled: false, curveSegments: 24 }).rotateY(Math.PI / 2);
@@ -5792,7 +5996,7 @@ function buildMechanik(w, m) {
   gb2.position.set(0, 0, 0);
   gb2.rotation.set(0, 0, 0);
   sheave.add(new THREE.Mesh(dreh([[0.084, -0.014], [0.104, -0.014], [0.104, -6e-3], [0.0965, -25e-4], [0.0965, 25e-4], [0.104, 6e-3], [0.104, 0.014], [0.084, 0.014], [0.084, -0.014]]), M$2.yellow));
-  w.label(sheave, ["R 200"], 0.0145, 0.094, 0, 0.026, 8e-3, Math.PI / 2, "#f2c200", "#151515", 34);
+  w.label(sheave, ["R 200"], 0.0145, 0.094, 0, 0.026, 8e-3, Math.PI / 2, "#f2c200", "#151515", 34).scale.x = -1;
   for (let i = 0; i < 6; i++) {
     const a2 = i * 60 * rad;
     cyl(sheave, M$2.galv, 0.023, Math.sin(a2) * 0.021, Math.cos(a2) * 0.021, 28e-4, 4e-3, "x", 6);
@@ -5832,65 +6036,59 @@ function buildMechanik(w, m) {
   for (const x of [0.03, -0.036]) {
     const b = new THREE.Mesh(platte(bock, 6e-3), M$2.black);
     b.position.x = x;
-    G.add(b);
+    G2.add(b);
   }
-  cyl(G, M$2.galv, 0, 0, 0, 92e-4, 0.1, "x");
-  box(G, M$2.black, 0, -0.1215, 0, 0.11, 7e-3, 0.3);
+  cyl(G2, M$2.galv, 0, 0, 0, 92e-4, 0.1, "x");
+  box(G2, M$2.black, 0, -0.1215, 0, 0.11, 7e-3, 0.3);
   for (const x of [-0.042, 0.042]) for (const zz of [-0.13, 0.13]) {
-    cyl(G, M$2.galv, x, -0.117, zz, 0.011, 2e-3, "y", 16);
-    cyl(G, M$2.galv, x, -0.113, zz, 85e-4, 7e-3, "y", 6);
+    cyl(G2, M$2.galv, x, -0.117, zz, 0.011, 2e-3, "y", 16);
+    cyl(G2, M$2.galv, x, -0.113, zz, 85e-4, 7e-3, "y", 6);
   }
-  const wand = -0.13;
-  for (const [z0, z1] of [[-0.17, -0.115], [-0.085, 0.085], [0.115, 0.17]]) box(G, M$2.blue, (wand + 0.07) / 2, -0.145, (z0 + z1) / 2, 0.07 - wand, 0.04, z1 - z0);
-  box(G, M$2.blue, wand + 4e-3, -0.2, 0, 8e-3, 0.15, 0.34);
-  for (const zz of [-0.12, 0.12]) {
-    cyl(G, M$2.galv, wand + 0.012, -0.22, zz, 0.012, 8e-3, "x", 6);
-    box(G, M$2.blue, wand + 0.06, -0.19, zz, 0.1, 0.09, 6e-3).rotation.x = 0;
-  }
+  box(G2, M$2.blue, -0.02, -0.155, 0, 0.12, 0.06, 0.34);
   const bogen = new THREE.Mesh(new THREE.TorusGeometry(0.1, 3e-3, 6, 40, Math.PI), std$2(9080208, 0.5, 0.6));
   bogen.rotation.y = Math.PI / 2;
-  G.add(bogen);
-  box(G, M$2.galv, 0.046, -0.0315, 0, 2e-3, 0.087, 0.272);
-  for (const zz of [-0.135, 0.135]) box(G, M$2.galv, 3e-3, -0.0315, zz, 0.086, 0.087, 2e-3);
-  cyl(G, M$2.galv, 0.046, 0, 0, 0.021, 2e-3, "x", 24);
-  for (const zz of [-0.022, 0.022]) cyl(G, M$2.dark, 0.0472, -0.042, zz, 55e-4, 8e-4, "x", 16);
+  G2.add(bogen);
+  box(G2, M$2.galv, 0.046, -0.0315, 0, 2e-3, 0.087, 0.272);
+  for (const zz of [-0.135, 0.135]) box(G2, M$2.galv, 3e-3, -0.0315, zz, 0.086, 0.087, 2e-3);
+  cyl(G2, M$2.galv, 0.046, 0, 0, 0.021, 2e-3, "x", 24);
+  for (const zz of [-0.022, 0.022]) cyl(G2, M$2.dark, 0.0472, -0.042, zz, 55e-4, 8e-4, "x", 16);
   for (const zz of [-0.036, 0.036]) {
-    cyl(G, M$2.galv, 0.0478, 3e-3, zz, 6e-3, 16e-4, "x", 12);
-    cyl(G, M$2.galv, 0.0502, 3e-3, zz, 45e-4, 4e-3, "x", 6);
+    cyl(G2, M$2.galv, 0.0478, 3e-3, zz, 6e-3, 16e-4, "x", 12);
+    cyl(G2, M$2.galv, 0.0502, 3e-3, zz, 45e-4, 4e-3, "x", 6);
   }
-  cyl(G, M$2.galv, 0.048, 0, 0, 0.012, 2e-3, "x", 20);
-  cyl(G, M$2.galv, 0.0525, 0, 0, 9e-3, 7e-3, "x", 6);
-  const rolle2 = cyl(G, M$2.grey, 0.042, -0.096, 0.075, 0.019, 0.016, "x", 24);
+  cyl(G2, M$2.galv, 0.048, 0, 0, 0.012, 2e-3, "x", 20);
+  cyl(G2, M$2.galv, 0.0525, 0, 0, 9e-3, 7e-3, "x", 6);
+  const rolle2 = cyl(G2, M$2.grey, 0.042, -0.096, 0.075, 0.019, 0.016, "x", 24);
   cyl(rolle2, M$2.dark, 85e-4, 0, 0, 8e-3, 2e-3, "x", 16);
   cyl(rolle2, M$2.galv, 0.01, 0, 0, 4e-3, 3e-3, "x", 6);
   for (const zz of [-0.105, 0, 0.11]) {
-    cyl(G, M$2.galv, 0.0372, -0.108, zz, 7e-3, 16e-4, "x", 12);
-    cyl(G, M$2.galv, 0.0398, -0.108, zz, 55e-4, 4e-3, "x", 6);
+    cyl(G2, M$2.galv, 0.0372, -0.108, zz, 7e-3, 16e-4, "x", 12);
+    cyl(G2, M$2.galv, 0.0398, -0.108, zz, 55e-4, 4e-3, "x", 6);
   }
-  const kl = group(G, 0.012, -0.09, -0.058);
+  const kl = group(G2, 0.012, -0.09, -0.058);
   box(kl, M$2.klinke, 0, 5e-3, 0.026, 8e-3, 0.012, 0.052).rotation.x = -0.12;
   box(kl, M$2.klinke, 0, 0.011, 0.05, 8e-3, 0.01, 0.01);
   cyl(kl, M$2.galv, 0, 0, 0, 5e-3, 0.02, "x", 10);
-  const y101 = group(G, 0.02, -0.03, -0.168);
+  const y101 = group(G2, 0.02, -0.03, -0.168);
   box(y101, M$2.galv, 0, 0, 0, 0.036, 0.04, 0.036);
   box(y101, M$2.black, 0, 0.034, 0, 0.028, 0.028, 0.03);
   cyl(y101, M$2.galv, 0, 0.0485, 0, 4e-3, 2e-3, "y", 10);
   box(y101, M$2.black, 0, 0.034, -0.02, 0.016, 0.016, 0.012);
   box(y101, M$2.galv, 0, 0, 0.026, 0.03, 0.02, 0.016);
-  const stoessel = cyl(G, M$2.galv, 0.02, -0.062, -0.168, 55e-4, 0.022, "y", 12);
-  box(G, M$2.galv, 0.02, -0.077, -0.16, 0.03, 2e-3, 0.04);
-  box(G, M$2.galv, 0.02, -0.068, -0.141, 0.03, 0.02, 2e-3);
-  cyl(G, M$2.galv, 0.02, -0.0755, -0.152, 55e-4, 4e-3, "y", 6);
-  G.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, 4e-3, -0.196), new THREE.Vector3(0.02, -0.02, -0.215), new THREE.Vector3(-0.04, -0.11, -0.2), new THREE.Vector3(-0.124, -0.14, -0.18)]), 16, 35e-4, 6), M$2.grey));
-  const s31Box = box(G, std$2(13224904, 0.5), 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
+  const stoessel = cyl(G2, M$2.galv, 0.02, -0.062, -0.168, 55e-4, 0.022, "y", 12);
+  box(G2, M$2.galv, 0.02, -0.077, -0.16, 0.03, 2e-3, 0.04);
+  box(G2, M$2.galv, 0.02, -0.068, -0.141, 0.03, 0.02, 2e-3);
+  cyl(G2, M$2.galv, 0.02, -0.0755, -0.152, 55e-4, 4e-3, "y", 6);
+  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, 4e-3, -0.196), new THREE.Vector3(0.02, -0.02, -0.215), new THREE.Vector3(-0.04, -0.11, -0.2), new THREE.Vector3(-0.32, -0.14, -0.18)]), 16, 35e-4, 6), M$2.grey));
+  const s31Box = box(G2, std$2(13224904, 0.5), 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
   box(s31Box, M$2.dark, 0.0172, 0.016, 0, 1e-3, 2e-3, 0.03);
-  w.label(s31Box, ["S3.1"], 0.0175, -6e-3, 0, 0.02, 9e-3, Math.PI / 2, "#f4f4f4", "#111", 30);
-  box(G, M$2.galv, 0.02, -0.03, 0.146, 0.026, 0.03, 0.014);
-  cyl(G, std$2(15658730, 0.5), 0.02, -0.06, 0.168, 65e-4, 0.012, "y", 12);
-  G.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, -0.066, 0.168), new THREE.Vector3(0.015, -0.1, 0.175), new THREE.Vector3(-0.05, -0.13, 0.17), new THREE.Vector3(-0.124, -0.14, 0.16)]), 16, 32e-4, 6), M$2.grey));
-  const s31Stift = cyl(G, M$2.klinke, 0.02, 8e-3, 0.168, 4e-3, 0.016);
-  const s31Feder = feder$1(G, 65e-4, 11e-4, 4, 0.02, -5e-3, 0.168);
-  w.hit(G, { label: "Geschwindigkeitsbegrenzer (Scheibe, Fliehgewichte, Klinke)", info: () => ({
+  w.label(s31Box, ["S3.1"], 0.0175, -6e-3, 0, 0.02, 9e-3, Math.PI / 2, "#f4f4f4", "#111", 30).scale.x = -1;
+  box(G2, M$2.galv, 0.02, -0.03, 0.146, 0.026, 0.03, 0.014);
+  cyl(G2, std$2(15658730, 0.5), 0.02, -0.06, 0.168, 65e-4, 0.012, "y", 12);
+  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, -0.066, 0.168), new THREE.Vector3(0.015, -0.1, 0.175), new THREE.Vector3(-0.05, -0.13, 0.17), new THREE.Vector3(-0.32, -0.14, 0.16)]), 16, 32e-4, 6), M$2.grey));
+  const s31Stift = cyl(G2, M$2.klinke, 0.02, 8e-3, 0.168, 4e-3, 0.016);
+  const s31Feder = feder$1(G2, 65e-4, 11e-4, 4, 0.02, -5e-3, 0.168);
+  w.hit(G2, { label: "Geschwindigkeitsbegrenzer (Scheibe, Fliehgewichte, Klinke)", info: () => ({
     ...w.gliedInfo("S3.1"),
     zustand: `${s31() ? "S3.1 GESCHLOSSEN" : "S3.1 OFFEN, Klinke greift"} · v = ${Math.abs(s.v).toFixed(2)} m/s (löst bei ${VMAX$1} m/s aus)${s.y101T > 0 ? " · Y101 zieht" : ""}`,
     zweck: "Die Scheibe (Ø 200) läuft mit dem Begrenzerseil. Je schneller, desto weiter schwenken die Fliehgewichte gegen ihre Feder aus. Bei Übergeschwindigkeit öffnet erst S3.1, dann greift die rotbraune Klinke in die Sperrzähne am Kranz, die Scheibe blockiert und das Seil zieht den Fanghebel an der Kabine. Y101 löst das für die Fangprobe elektrisch aus."
@@ -5899,73 +6097,84 @@ function buildMechanik(w, m) {
   w.hit(s31Box, { label: "S3.1 Begrenzerschalter", info: () => w.gliedInfo("S3.1") });
   w.anker.set("S3.1", [{ obj: s31Box, zone: "schacht" }]);
   s31Box.userData.anker = "S3.1";
-  const aufh = [m.ROPE_L, m.CW_FIX].map((fx) => {
-    const H = group(sc, fx, m.TOP - 0.28, fx === m.ROPE_L ? m.CAR_Z : m.CW_Z), teile = [];
-    if (fx !== m.ROPE_L) H.rotation.y = Math.PI / 2;
-    for (let i = 0; i < 6; i++) {
-      const z = -0.06 + i * 0.024;
-      box(H, M$2.galv, 0, -0.145, z, 0.016, 0.07, 0.012);
-      const auge = new THREE.Mesh(new THREE.TorusGeometry(5e-3, 16e-4, 5, 12), M$2.galv);
-      auge.position.set(95e-4, -0.14, z);
-      auge.rotation.y = Math.PI / 2;
-      H.add(auge);
-      cyl(H, M$2.galv, 0, -0.05, z, 4e-3, 0.2);
-      cyl(H, std$2(5592405, 0.5, 0.7), 6e-3, -0.23, z + 2e-3, 28e-4, 0.1);
-      box(H, M$2.brass, 6e-3, -0.25, z + 2e-3, 0.012, 0.012, 0.01);
-      box(H, M$2.brass, 6e-3, -0.22, z + 2e-3, 0.012, 0.012, 0.01);
-      const f2 = feder$1(H, 9e-3, 18e-4, 6, 0, 0.03, z);
-      const top = group(H, 0, 0.1, z);
-      cyl(top, M$2.galv, 0, 0, 0, 0.012, 3e-3);
-      cyl(top, M$2.galv, 0, 5e-3, 0, 8e-3, 7e-3, "y", 6);
-      box(top, std$2(12591642), 0, 0.012, 0, 2e-3, 8e-3, 0.012);
-      teile.push({ f: f2, top });
-    }
+  const teile = [];
+  const aufh = (H, orte, federn2, sockel, name, zweck) => {
+    orte.forEach(([x, z], k2) => {
+      box(H, M$2.galv, x, sockel, z, 0.012, 0.07, 9e-3);
+      cyl(H, M$2.galv, x, (sockel + 0.14) / 2, z, 4e-3, 0.14 - sockel);
+      cyl(H, std$2(5592405, 0.5, 0.7), x + 6e-3, sockel - 0.085, z, 28e-4, 0.1);
+      box(H, M$2.brass, x + 6e-3, sockel - 0.105, z, 0.011, 0.012, 9e-3);
+      if (federn2) {
+        const f2 = feder$1(H, 0.017, 32e-4, 8, x, 0, z);
+        const top = group(H, x, 0.1, z);
+        cyl(top, M$2.galv, 0, 0, 0, 0.019, 4e-3);
+        cyl(top, M$2.galv, 0, 7e-3, 0, 8e-3, 7e-3, "y", 6);
+        box(top, M$2.galv, 0, 0.014, 0, 2e-3, 8e-3, 0.012);
+        teile.push({ f: f2, top, k: k2 });
+      } else {
+        cyl(H, M$2.galv, x, 0.14, z, 8e-3, 0.012, "y", 6);
+        box(H, std$2(9076072, 0.7), x - 0.012, sockel - 0.14 - k2 % 2 * 0.05, z, 0.02, 0.09, 0.018);
+      }
+    });
     const ring = [];
-    for (let k2 = 0; k2 < 24; k2++) {
-      const a2 = k2 / 24 * Math.PI * 2;
-      ring.push(new THREE.Vector3(95e-4, -0.14 + Math.sin(a2) * 4e-3, Math.cos(a2) * 0.072));
+    for (let i = 0; i < 24; i++) {
+      const b = i / 24 * Math.PI * 2;
+      ring.push(new THREE.Vector3(Math.cos(b) * 0.055, sockel + 0.02 + Math.sin(b) * 4e-3, Math.sin(b) * 0.09));
     }
     H.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring, true), 48, 11e-4, 5, true), M$2.galv));
-    box(H, M$2.brass, 95e-4, -0.14, 0.074, 4e-3, 6e-3, 0.01);
-    w.hit(H, { label: `Seilaufhängung ${fx === m.ROPE_L ? "Kabinenseite" : "Gegengewichtsseite"} (Keilschlösser, Federn, Ohrring)`, info: () => ({
-      titel: `Seilaufhängung ${fx === m.ROPE_L ? "Kabinenseite" : "Gegengewichtsseite"} (2:1-Festpunkt)`,
-      zustand: `≈ ${(kraft(fx) / 1e3).toFixed(2)} kN je Seil, Federn ${kraft(fx) > 900 ? "stärker" : "wenig"} zusammengedrückt`,
-      zweck: "Jedes der 6 Seile endet in einem Keilschloss. Die Druckfedern gleichen die Seilkräfte aus. Der Ohrring (Drahtschlaufe durch alle Augen) sichert die Keilschlösser gegen Verdrehen, die Messingklemmen sichern das Seilende. Splint unter jeder Mutter."
-    }) });
-    return { fx, teile };
-  });
+    w.hit(H, { label: name, info: () => ({ titel: `${name} (2:1-Festpunkt)`, zustand: `≈ ${(kraft(federn2) / 1e3).toFixed(2)} kN je Seil`, zweck }) });
+  };
+  aufh(
+    group(sc, m.CW_X, m.TOP - 0.44, m.FIX_Z),
+    FEDERN,
+    true,
+    m.FIX_Y - (m.TOP - 0.44) + 0.035,
+    "Seilaufhängung Gegengewichtsseite (7 Federn auf dem Träger)",
+    "Jedes der 7 Seile endet in einem Keilschloss. Die Druckfedern gleichen die Seilkräfte aus, die Drahtschlaufe sichert die Schlösser gegen Verdrehen."
+  );
+  aufh(
+    group(sc, m.ROPE_L, m.TOP - 0.28, m.CAR_Z),
+    FEDERN.map((_, k2) => [k2 % 2 * 0.03 - 0.015, 0.075 - 0.025 * k2]),
+    false,
+    -0.145,
+    "Seilaufhängung Kabinenseite (Lastsensoren)",
+    "Jedes der 7 Seile endet in einem Keilschloss. Unter jedem sitzt ein Lastsensor, der die Seilkraft für die Überlastmessung meldet."
+  );
   let a = 0, vAlt = s.v;
-  const kraft = (fx) => (fx === m.ROPE_L ? (600 + 630 * s.last) * (9.81 + a) : (600 + 315) * (9.81 - a)) / 12;
-  const roof = 2.4, px2 = m.x0 - 0.04;
-  box(car, M$2.galv, m.x0 - 0.02, roof + 0.06, 0.25, 0.04, 0.12, 0.06);
-  const hebel = group(car, px2, roof + 0.1, 0.25);
-  box(hebel, M$2.galv, -(px2 - m.GB_X) / 2, 0, 0, px2 - m.GB_X + 0.02, 0.035, 6e-3);
-  box(hebel, M$2.galv, -0.035, 0.012, 9e-3, 0.13, 0.026, 5e-3).rotation.z = -0.55;
-  for (const x of [0, -0.07]) cyl(hebel, M$2.galv, x, x ? 0.04 : 0, 0.013, 9e-3, 4e-3, "z", 6);
-  cyl(hebel, M$2.black, -(px2 - m.GB_X), 0.045, 0, 8e-3, 0.05);
-  box(hebel, M$2.galv, -(px2 - m.GB_X), 0, 0, 0.03, 0.04, 0.022);
-  cyl(hebel, M$2.galv, 0, 0, 0, 7e-3, 0.03, "z");
-  const hFeder = feder$1(car, 8e-3, 16e-4, 5, px2 - 0.1, roof + 0.1, 0.25);
-  box(car, M$2.galv, px2 - 0.1, roof + 0.172, 0.262, 0.03, 6e-3, 0.035);
-  box(car, M$2.galv, px2 - 0.1, roof + 0.11, 0.278, 0.03, 0.13, 6e-3);
-  const zug = stab(car, M$2.galv, 4e-3);
-  const s71 = box(car, M$2.grey, m.x0 - 0.03, roof + 0.05, 0.14, 0.03, 0.05, 0.03);
-  const s71Hebel = group(car, m.x0 - 0.03, roof + 0.075, 0.155);
-  box(s71Hebel, M$2.black, 0, 0.012, 0.035, 4e-3, 4e-3, 0.07);
-  const keile = [];
-  const keilMat = std$2(12591642, 0.5);
-  for (const x of [m.CX - 0.72, m.CX + 0.69]) for (const z of [-0.0103, 0.0103]) keile.push(box(car, keilMat, x, -0.39, z, 0.028, 0.06, 35e-4));
-  const sync = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1, 0.03), M$2.blue);
+  const kraft = (ggw2) => (ggw2 ? (600 + 337.5) * (9.81 - a) : (600 + 675 * s.last) * (9.81 + a)) / 14;
+  const fx = m.x1 + 0.105, fy = -0.3, z0 = 0.05, zs = m.GB_Z - 0.1 - z0, xs = m.GB_X - fx;
+  const sync = new THREE.Group();
+  sync.position.set(m.CX, fy, z0);
   car.add(sync);
-  const syncEnd = [m.x0 + 0.03, m.x1 - 0.03].map((x) => box(car, M$2.galv, x, -0.37, 0, 0.04, 0.04, 0.04));
+  box(sync, M$2.blue, (fx - m.CX - 0.72) / 2, 0, 0, fx - m.CX + 0.72, 0.028, 0.028);
+  const hebel = group(car, fx, fy, z0);
+  box(hebel, M$2.galv, 0, 0, 0.12, 8e-3, 0.05, 0.27);
+  for (const z of [0.06, 0.2]) cyl(hebel, M$2.dark, 45e-4, 0, z, 0.01, 2e-3, "x", 12);
+  cyl(hebel, M$2.galv, 0, 0, 0, 0.03, 0.02, "x");
+  cyl(hebel, M$2.galv, 0.014, 0, 0, 0.012, 0.012, "x", 6);
+  box(hebel, M$2.galv, -6e-3, 0, zs, 6e-3, 0.22, 0.04);
+  for (const y of [-0.095, 0.095]) {
+    box(hebel, M$2.galv, xs / 2, y, zs, -xs, 0.016, 0.024);
+    box(hebel, M$2.galv, xs, y * 1.25, zs, 0.018, 0.06, 0.018);
+    box(hebel, M$2.brass, xs, y * 1.65, zs, 0.012, 0.012, 0.012);
+  }
+  const hFeder = feder$1(car, 9e-3, 18e-4, 5, fx + 0.012, fy + 0.028, z0 + 0.05);
+  box(car, M$2.galv, fx - 0.04, fy + 0.155, z0 + 0.05, 0.13, 6e-3, 0.035);
+  const s71 = box(car, M$2.black, m.x1 + 0.03, fy - 0.075, z0 + 0.09, 0.032, 0.05, 0.032);
+  box(car, M$2.galv, m.x1 + 0.012, fy - 0.075, z0 + 0.09, 4e-3, 0.09, 0.05);
+  const s71Hebel = group(car, m.x1 + 0.03, fy - 0.048, z0 + 0.078);
+  box(s71Hebel, M$2.black, 0, 8e-3, -0.022, 6e-3, 6e-3, 0.05);
+  cyl(sync, M$2.black, m.x1 + 0.03 - m.CX, 0, 0, 0.024, 0.02, "x");
+  const keile = [];
+  const keilMat = std$2(9080208, 0.45, 0.8);
+  for (const x of [m.CX - 0.72, m.CX + 0.69]) for (const z of [-0.0103, 0.0103]) keile.push(box(car, keilMat, x, -0.39, z, 0.028, 0.06, 35e-4));
   w.hit(hebel, { label: "Fanghebel (Begrenzerseil)", info: () => ({
     titel: "Fanghebel mit Rückstellfeder",
-    zustand: fh2 > 0.5 ? "hochgezogen: Fangkeile greifen" : "Ruhelage, Feder hält ihn unten",
-    zweck: "Das Begrenzerseil ist an der Seilklemme am Hebelende festgeklemmt. Blockiert der Begrenzer und fährt die Kabine abwärts, hält das Seil das Hebelende fest: der Hebel schwenkt hoch, die Zugstange zieht die Fangkeile in die Schienen. S7.1 öffnet dabei den Sicherheitskreis.",
-    blatt: "Blatt 17"
+    zustand: fh2 > 0.5 ? "gezogen: Fangkeile greifen" : "Ruhelage, Feder hält ihn unten",
+    zweck: "Das Begrenzerseil ist an den zwei Seilschlössern der Lasche befestigt. Blockiert der Begrenzer und fährt die Kabine abwärts, hält das Seil den Hebel fest: er dreht die Synchronstange, die in beiden Fangvorrichtungen die Keile in die Schienen zieht."
   }) });
   w.hit(s71, { label: "S7.1 Fangschalter", info: () => w.gliedInfo("S7.1") });
-  for (const k2 of keile) w.hit(k2, { label: "Fangkeil", info: info("Fangkeile (Bremsfangvorrichtung)", "Werden vom Fanghebel hochgezogen und klemmen die Führungsschiene. Lösen nur durch Hochfahren (Rückholsteuerung AUF).", () => fh2 > 0.5 ? "EINGERÜCKT, klemmen die Schiene" : "gelöst") });
+  for (const k2 of keile) w.hit(k2, { label: "Fangkeil", info: info("Fangkeile (Bremsfangvorrichtung)", "Werden vom Fanghebel hochgezogen und klemmen die Führungsschiene. Lösen nur durch Hochfahren (Rückholsteuerung AUF).", () => fh2 > 0.5 ? "eingerückt" : "gelöst") });
   w.anker.set("S7.1", [{ obj: s71, zone: "korb" }]);
   s71.userData.anker = "S7.1";
   let fh2 = 0;
@@ -6004,7 +6213,7 @@ function buildMechanik(w, m) {
       a += ((s.v - vAlt) / dt - a) * Math.min(1, dt * 8);
       vAlt = s.v;
       const k2 = Math.min(1, dt * 6), weg2 = s.carY, klinke = !s31() || s.y101T > 0;
-      sheave.rotation.x = -weg2 / 0.1;
+      if (!klinke) sheave.rotation.x = weg2 / 0.1;
       const phi = (klinke ? 26 : 24 * Math.min(1, (s.v / VMAX$1) ** 2)) * rad;
       const [ea, eb] = fw.map((f2) => {
         f2.p.rotation.x = -phi;
@@ -6015,32 +6224,27 @@ function buildMechanik(w, m) {
       stoessel.position.y = -0.062 - (s.y101T > 0 ? 8e-3 : 0);
       s31Stift.position.y = 8e-3 + (klinke ? 6e-3 : 0);
       s31Feder.scale.y = klinke ? 4e-3 : 0.01;
-      rolle2.rotation.x = -weg2 / 0.019;
-      for (const h of aufh) {
-        const F = kraft(h.fx);
-        h.teile.forEach((t2, i) => {
-          const hh = 0.075 * (1 - 28e-5 * F * (1 + (i % 3 - 1) * 0.04));
-          t2.f.scale.y = hh;
-          t2.top.position.y = 0.03 + hh + 2e-3;
-        });
+      rolle2.rotation.x = -sheave.rotation.x * 0.1 / 0.019;
+      const F = kraft(true);
+      for (const t2 of teile) {
+        const hh = 0.1 * (1 - 3e-4 * F * (1 + (t2.k % 3 - 1) * 0.04));
+        t2.f.scale.y = hh;
+        t2.top.position.y = hh + 2e-3;
       }
       const zu = s.fangY !== null || !s31() && s.v < -0.02;
       fh2 += ((zu ? 1 : 0) - fh2) * k2;
       const th = 12 * fh2 * rad;
-      hebel.rotation.z = -th;
-      const hp = new THREE.Vector3(-0.1, -0.011, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), -th).add(hebel.position);
-      hFeder.position.y = hp.y + 0.022;
-      hFeder.scale.y = Math.max(0.01, roof + 0.169 - hFeder.position.y);
-      const zp = new THREE.Vector3(-0.05, 0, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), -th).add(hebel.position);
-      spanne(zug, zp, new THREE.Vector3(m.x0 - 0.028, -0.2 + 0.02 * fh2, 0.06));
-      spanne(sync, new THREE.Vector3(m.x0 - 0.02, -0.37 + 0.02 * fh2, 0), new THREE.Vector3(m.x1 + 0.02, -0.37 + 0.02 * fh2, 0));
-      for (const e of syncEnd) e.position.y = -0.37 + 0.02 * fh2;
+      hebel.rotation.x = -th;
+      sync.rotation.x = Math.PI / 4 - th;
+      const hy = fy + Math.sin(th) * 0.05 + 0.028;
+      hFeder.position.y = hy;
+      hFeder.scale.y = Math.max(0.01, fy + 0.152 - hy);
       for (const kk of keile) kk.position.y = -0.39 + 0.02 * fh2;
       keilMat.emissive.setHex(fh2 > 0.5 ? 6688784 : 0);
       s71Hebel.rotation.x = s.glied("S7.1").closed ? 0 : -0.5;
       armW += ((s.glied("S10.1").closed ? 0 : 14 * rad) - armW) * k2;
       piv.rotation.x = armW;
-      sp.rotation.x = -weg2 / 0.1;
+      sp.rotation.x = sheave.rotation.x;
       es2 += ((s.glied("S6.1").closed ? 0 : 1) - es2) * k2;
       esH.rotation.z = -12 * es2 * rad;
       if (es2 > 0.05) esRolle.rotation.z = -weg2 / 0.012;
@@ -6105,16 +6309,16 @@ function gb() {
   ${tx(306, 46, "Abdeckwinkel")}${zeig(300, 238, 218, 222)}${tx(302, 240, "Andrückrolle")}
   ${tx(8, 184, "Klinke")}${tx(8, 98, "Stecker")}${tx(8, 236, "S3.1")}${tx(284, 312, "zum Fanghebel ↓")}${tx(30, 312, "↓ zur Spannrolle")}<text id="d-gbt" x="8" y="20" class="dt-t"></text>`;
 }
-const HX = (i) => 65 + i * 58;
+const HX = (i) => 65 + i * 48;
 function sa() {
   let s = `<rect x="20" y="104" width="380" height="26" class="dt-blau"${tip("Blauer Rahmen (Treibwerksträger) mit den Aufhängungen")}/>`;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     const x = HX(i);
     s += `<path d="M${x} 10V214" class="dt-stange"${tip("Gewindestange durch den Rahmen")}/><rect x="${x - 18}" y="98" width="36" height="6" class="dt-verz"${tip("Verzinkter Federteller (unten)")}/><path id="d-sf${i}" class="dt-feder dt-dick"${tip("Große schwarze Druckfeder: gleicht die Seilkräfte aus, wird bei Last kürzer")}/><g id="d-sk${i}"><rect x="${x - 18}" y="0" width="36" height="6" class="dt-verz"${tip("Federteller oben")}/>${mutter(x, -6)}${mutter(x, -16, 5)}<path d="M${x - 10} -24h20" class="dt-splint"${tip("Splint gegen Losdrehen")}/></g><path d="M${x - 9} 140L${x + 9} 140L${x + 6} 196L${x - 6} 196Z" class="dt-verz"${tip("Keilschloss (verzinkt): das Seil läuft um einen Keil und klemmt sich unter Last selbst fest")}/><circle cx="${x}" cy="148" r="5" class="dt-auge"${tip("Auge des Keilschlosses")}/><path d="M${x} 196V300" class="dt-seil2"${tip("Tragseil zur Kabine")}/><path d="M${x + 5} 196V216" class="dt-seil2"${tip("Totes Seilende, zurückgeführt")}/><rect x="${x - 6}" y="214" width="16" height="10" rx="2" class="dt-messing"${tip("Messing-Seilklemme (U-Bügel mit zwei Muttern): sichert das tote Seilende")}/>${mutter(x - 6, 219, 3)}${mutter(x + 10, 219, 3)}<rect x="${x - 3}" y="236" width="6" height="6" class="dt-weiss"/><rect x="${x - 3}" y="242" width="6" height="6" class="dt-schwarz"${tip("Markierungsband am Seil: zeigt, ob ein Seil im Keilschloss rutscht")}/>`;
   }
   let d = `M${HX(0)} 148`;
-  for (let i = 1; i < 6; i++) d += `Q${(HX(i - 1) + HX(i)) / 2} 160 ${HX(i)} 148`;
-  d += `C${HX(5) + 30} 150 ${HX(5) + 30} 182 ${HX(5)} 182H${HX(0)}C${HX(0) - 30} 182 ${HX(0) - 30} 150 ${HX(0)} 148`;
+  for (let i = 1; i < 7; i++) d += `Q${(HX(i - 1) + HX(i)) / 2} 160 ${HX(i)} 148`;
+  d += `C${HX(6) + 30} 150 ${HX(6) + 30} 182 ${HX(6)} 182H${HX(0)}C${HX(0) - 30} 182 ${HX(0) - 30} 150 ${HX(0)} 148`;
   s += `<path d="${d}" class="dt-ohrring"${tip("„Ohrring“: Stahldrahtring mit Schnappverschluss durch die Augen aller Keilschlösser – kein Schloss kann sich verdrehen oder lösen")}/><rect x="${HX(0) - 27}" y="164" width="9" height="14" rx="3" class="dt-verz2"${tip("Schnappverschluss des Ohrrings")}/>`;
   return `<g transform="translate(0 30)">${s}</g>${tx(10, 18, "Druckfedern auf Tellern, Muttern mit Splinten")}${tx(10, 312, "Keilschlösser mit Ohrring, Messingklemmen, Markierung")}<text id="d-sat" x="410" y="18" class="dt-t" text-anchor="end"></text>`;
 }
@@ -6212,8 +6416,8 @@ class Details {
         break;
       }
       case "sa": {
-        const F = (600 + 630 * s.last) * (9.81 + this.a) / 12;
-        for (let i = 0; i < 6; i++) {
+        const F = (600 + 675 * s.last) * (9.81 + this.a) / 14;
+        for (let i = 0; i < 7; i++) {
           const x = HX(i), h = 64 - 0.018 * F * (1 + (i % 3 - 1) * 0.04), top = 98 - h;
           this.set("d-sf" + i, "d", feder(x, 98, x, top, 13, 9));
           this.set("d-sk" + i, "transform", `translate(0 ${(top - 6).toFixed(1)})`);
@@ -6273,7 +6477,7 @@ const Y$1 = (m) => 1080 - m * 52;
 const CAB = { x0: 900, x1: 1460, y0: 40, y1: 1100 };
 const VL = 925, VR$1 = 1435;
 const DUCT = [62, 200, 322, 464, 630, 715, 835, 945, 1075];
-const RX$3 = 114, BAND = 22;
+const RX$2 = 114, BAND = 22;
 const PBX = 528;
 const HKX = 160, HKC = 200, HKF = 8.6, HKL = 9.2;
 const CAR0 = Y$1(floorY(0));
@@ -6355,17 +6559,17 @@ const held = (dir) => (s, down) => {
 };
 const DEVS = [
   // Reihe 1: Notbetrieb oben
-  sicherung("F1001", 950, 88, 1, "C3", ["USV.L"], ["L.F1001"], "F1001 Sicherung USV → Notbetrieb-Steuerung", "Sichert den USV-Ausgang für K1000, K1000.1 und den Notbetrieb-Monitor (Blatt 8)."),
-  sicherung("F1002", 974, 88, 1, "C10", ["USV.L"], ["L.F1002"], "F1002 Sicherung USV → Umrichter", "Sichert den USV-Ausgang, der bei der Evakuierung über K1000.1 den Umrichter speist (Blatt 8)."),
+  sicherung("F1001", 950, 88, 1, "C3", ["USV2.L"], ["L.F1001"], "F1001 Sicherung Notbetrieb-USV", "Sichert den Ausgang der Notbetrieb-USV für S1000, K1000 und den Notbetrieb-Monitor (Blatt 7)."),
+  sicherung("F1002", 974, 88, 1, "C10", ["USV.L"], ["L.F1002"], "F1002 Sicherung Evakuierungs-USV", "Sichert den USV-Ausgang. Daran hängen über Q1 dauernd die ganze Steuerung und bei der Evakuierung über K1000.1 der Umrichter (Blatt 8). AUS = Steuerung tot."),
   schuetz(
     "K1000.1",
     1004,
     92,
     88,
-    ["L.F1002", "L.F1001"],
-    ["L1.FU", "L1.Z1"],
+    ["L.F1002", "N.USV"],
+    ["L1.FU", "L2.FU"],
     "K1000.1 Schütz Notbetrieb (mit Zeitrelais)",
-    "Bei Netzausfall: schaltet Umrichter und Steuerung auf die USV, gegen K1002 verriegelt. Fällt 10 s nach der Evakuierung ab.",
+    "Bei Netzausfall: schaltet den Umrichter auf die USV, gegen K1002 verriegelt. Fällt 10 s nach der Evakuierung ab.",
     true
   ),
   schuetz(
@@ -6373,7 +6577,7 @@ const DEVS = [
     1060,
     92,
     88,
-    ["L1.Q1", "L2.Q1", "L3.Q1"],
+    ["L1.Q1", "L2.Q1", "L3.Q1", "N.USV"],
     ["L1.FU", "L2.FU", "L3.FU"],
     "K1002 Schütz Normalbetrieb (mit Zeitrelais)",
     "Zieht an, solange F110 alle drei Phasen sieht. Speist den Umrichter aus dem Netz.",
@@ -6388,15 +6592,15 @@ const DEVS = [
     y: 92,
     w: 36,
     h: 80,
-    o: ["L1.Q1", "L2.Q1", "L3.Q1"],
+    o: ["L1.Q1", "L2.Q1", "L3.Q1", "L.Lo"],
     u: [],
     an: (s) => ["L1.Q1", "L2.Q1", "L3.Q1"].every((n) => live(s, n)),
     zustand: (s) => ["L1.Q1", "L2.Q1", "L3.Q1"].every((n) => live(s, n)) ? "alle Phasen da, LED grün" : "Phase fehlt – K1002 fällt ab",
     zweck: "Überwacht L1, L2, L3 hinter Q1. Fehlt eine Phase, fällt K1002 ab und der Notbetrieb übernimmt."
   },
   { id: "B40", name: "B40 Thermostat Schaltschrank", zone: "cab", kind: "thermo", x: 1164, y: 96, w: 30, h: 60, o: [], u: [], zweck: "Schaltet die Schranklüftung bei zu hoher Temperatur." },
-  schuetz("K140", 1204, 92, 84, ["L.K1000", "L.S140"], ["L.A7.1"], "K140 Bremslüftung A", "Legt im Notbetrieb die Bremsspannung an Gleichrichter A7.1 (Bremse A). Nur mit K1000."),
-  schuetz("K141", 1258, 92, 84, ["L.K1000", "L.S141"], ["L.A7.2"], "K141 Bremslüftung B", "Legt im Notbetrieb die Bremsspannung an Gleichrichter A7.2 (Bremse B). Nur mit K1000."),
+  schuetz("K140", 1204, 92, 84, ["L.K1000", "DC.A7.1", "L.S140"], ["L.K7", "DC.Y1.1", "N.F4"], "K140 Bremslüftung A", "Legt 230 V hinter K1000 an die Gleichrichter und die Gleichspannung an Bremsmagnet Y1.1. Lüftet nur mit K1000 oder S143."),
+  schuetz("K141", 1258, 92, 84, ["L.K1000", "DC.A7.2", "L.S141"], ["L.K7", "DC.Y1.2", "N.F4"], "K141 Bremslüftung B", "Legt 230 V hinter K1000 an die Gleichrichter und die Gleichspannung an Bremsmagnet Y1.2. Lüftet nur mit K1000 oder S143."),
   {
     id: "H71",
     name: "H71 Schrankleuchte",
@@ -6448,7 +6652,7 @@ const DEVS = [
     y: 228,
     w: 44,
     h: 62,
-    o: ["L.F1001"],
+    o: ["L.Q1N"],
     u: ["L.S1000"],
     an: (s) => s.s1000,
     zustand: (s) => s.s1000 ? "EIN" : "AUS",
@@ -6456,7 +6660,7 @@ const DEVS = [
       s.s1000 = !s.s1000;
       return `S1000 Notbetrieb ${s.s1000 ? "EIN" : "AUS"}`;
     },
-    zweck: "Schaltet K1000 über die USV ein. Erst dann wirken die Bremslüfttaster S140/S141."
+    zweck: "Schaltet K1000 über die Notbetrieb-USV ein, aber nur bei Q1 AUS. Erst dann wirken die Bremslüfttaster S140/S141."
   },
   {
     id: "S140",
@@ -6468,7 +6672,7 @@ const DEVS = [
     w: 40,
     h: 62,
     col: "#1b1b1b",
-    o: [skO("S140"), "L.K1000"],
+    o: [skO("S140"), "L1.F4"],
     u: [skU("S140"), "L.S140"],
     an: (s) => s.s140,
     zustand: (s) => s.s140 ? "gedrückt" : "los",
@@ -6487,7 +6691,7 @@ const DEVS = [
     w: 40,
     h: 62,
     col: "#1b1b1b",
-    o: ["L.K1000"],
+    o: ["L1.F4"],
     u: ["L.S141"],
     an: (s) => s.s141,
     zustand: (s) => s.s141 ? "gedrückt" : "los",
@@ -6506,15 +6710,15 @@ const DEVS = [
     y: 338,
     w: 78,
     h: 96,
-    o: ["L1.F1", "L2.F1", "L3.F1"],
-    u: ["L1.Q1", "L2.Q1", "L3.Q1"],
+    o: ["L1.F1", "L2.F1", "L3.F1", "L.F1002", "L.F1001", "N.USV2"],
+    u: ["L1.Q1", "L2.Q1", "L3.Q1", "L.Lo", "L.Q1N", "N.Q1N"],
     an: (s) => s.q1,
     zustand: (s) => s.q1 ? "EIN (I)" : "AUS (0)",
     click: (s) => {
       s.q1 = !s.q1;
       return `Hauptschalter ${s.q1 ? "EIN" : "AUS"}`;
     },
-    zweck: "Schaltet Antrieb und Steuerung. Schachtlicht, Fahrkorblicht, Steckdosen und USV-Eingang bleiben unter Spannung (orange Adern)!"
+    zweck: "Schaltet Antrieb, USV-Eingang und die Steuerspannung aus der USV. Schachtlicht, Fahrkorblicht, Steckdosen und die USV-Ausgänge bleiben unter Spannung (orange Adern)!"
   },
   {
     id: "K72",
@@ -6526,7 +6730,7 @@ const DEVS = [
     w: 22,
     h: 80,
     col: "#c9ccd0",
-    o: ["L.F9"],
+    o: ["L.F9", "N.F9", "L.S72"],
     u: ["L.K72"],
     an: (s) => s.k72,
     zustand: (s) => s.k72 ? "Schachtlicht EIN" : "Schachtlicht AUS",
@@ -6536,7 +6740,7 @@ const DEVS = [
     },
     zweck: "Schaltet das Schachtlicht, jeder Tastendruck (S72 Grube/Inspektion) wechselt."
   },
-  sicherung("F4", 1070, 340, 2, "C6", ["L1.Z1", "N.Z1"], ["L1.F4", "N.F4"], "F4 Steuerung (FI/LS)", "Sichert Netzteil G1, Steuerung und Sicherheitskreis."),
+  sicherung("F4", 1070, 340, 2, "C6", ["L.F4V", "N.F4V"], ["L.F4H", "N.F4H"], "F4 Steuerung (FI/LS)", "Sichert Netzteil G1, Steuerung und Sicherheitskreis."),
   {
     ...sicherung("F4.1", 1110, 340, 1, "B2", ["L1.F4"], [SK_NETZ(1)], "F4.1 Sicherheitskreis", ""),
     an: (s) => s.glied("F4.1").closed,
@@ -6547,7 +6751,7 @@ const DEVS = [
     },
     zweck: KETTE[0].zweck
   },
-  sicherung("F5", 1132, 340, 1, "C6", ["L1.Q1"], ["L.F5"], "F5 Türantriebe", "Speist die Türantriebe auf dem Fahrkorb über das Hängekabel (X31)."),
+  sicherung("F5", 1132, 340, 1, "C6", ["L.Lo"], ["L.F5"], "F5 Türantriebe", "Hängt an der Steuerspannung aus der USV, die Türen gehen also auch bei Netzausfall. Speist die Türantriebe auf dem Fahrkorb über das Hängekabel (X31)."),
   sicherung("F9", 1154, 340, 2, "B10", ["LICHT.L", "LICHT.N"], ["L.F9", "N.F9"], "F9 Schachtlicht und Steckdosen", "Eigene Zuleitung über -X5 (vor Q1): bleibt bei Hauptschalter AUS an."),
   {
     ...sicherung("F21", 1194, 340, 2, "B6", ["LICHT.L", "LICHT.N"], ["L.F21", "N.F21"], "F21 Fahrkorblicht", "Eigene Zuleitung über -X5 (vor Q1): Fahrkorblicht bleibt bei Q1 AUS an. Vor Arbeiten an der Leuchte F21 AUS!"),
@@ -6558,7 +6762,7 @@ const DEVS = [
       return `F21 ${s.f21 ? "EIN" : "AUS"}`;
     }
   },
-  sicherung("F1000.1", 1234, 340, 1, "C16", ["L1.F1"], ["L.F1000"], "F1000.1 USV-Eingang", "Vor Q1. AUS = Netzausfall für die USV (USV-Test): sie läuft dann auf Akku."),
+  sicherung("F1000.1", 1234, 340, 1, "C16", ["L1.Q1"], ["L.F1000"], "F1000.1 USV-Eingang", "Hinter Q1. AUS = Netzausfall für die USV (USV-Test): sie läuft dann auf Akku."),
   {
     id: "S21",
     name: "S21 Rückholsteuerung",
@@ -6568,15 +6772,15 @@ const DEVS = [
     y: 342,
     w: 48,
     h: 64,
-    o: [skO("S21")],
-    u: [skU("S21")],
+    o: [skO("S21"), skU("S77.5")],
+    u: [skU("S21"), skU("S3.1")],
     an: (s) => s.s21,
     zustand: (s) => s.s21 ? "Rückholung EIN" : "Normal",
     click: (s) => {
       s.s21 = !s.s21;
       return `Rückholung ${s.s21 ? "EIN" : "AUS"}`;
     },
-    zweck: "Rückholbetrieb: AUF/AB gedrückt halten, Fang- und Endschalter werden überbrückt."
+    zweck: "Rückholbetrieb: AUF/AB gedrückt halten, sonst ist der Sicherheitskreis offen. Fangschalter, Notendschalter und Begrenzerschalter werden überbrückt (nicht bei Inspektion)."
   },
   {
     id: "RAUF",
@@ -6621,7 +6825,7 @@ const DEVS = [
     w: 236,
     h: 136,
     o: ["L1.F4", "N.F4", "DC.G1", "GND.G1", SK_ENDE],
-    u: ["SIG.BUS", "DC.X24"],
+    u: ["SIG.BUS", "DC.X24", "L.K1F", "N.K"],
     zustand: (s) => !s.on() ? "aus" : s.blockiert ? `Störabschaltung: ${s.blockiert}` : "in Betrieb",
     zweck: "Steuert die Anlage, liest alle Sicherheitskreis-Punkte. Bedienung rechts im Feld „Steuerung FST“."
   },
@@ -6648,10 +6852,10 @@ const DEVS = [
     y: 490,
     w: 74,
     h: 112,
-    o: ["DC.G1", "GND.G1"],
-    u: ["DC.G2"],
+    o: ["L.F21", "N.F21"],
+    u: ["DC.G2", "GND.G2"],
     an: () => true,
-    zweck: "Gepufferte 24 V für Notruf und Notlicht, auch bei Stromausfall."
+    zweck: "Wandler, aus F21 geladen. Gepufferte 24 V für Notruf und Notlicht, auch bei Stromausfall."
   },
   { id: "TUER", name: "Erdungsband Schranktür", zone: "cab", kind: "pe-punkt", x: 1446, y: 560, w: 10, h: 10, o: ["PE.Tuer"], u: [], zweck: "Schutzleiter zur Schranktür (Tür ist Metall)." },
   { id: "MP", name: "PE Montageplatte", zone: "cab", kind: "pe-punkt", x: 903, y: 560, w: 10, h: 10, o: ["PE.Platte"], u: [], zweck: "Schutzleiter zur verzinkten Montageplatte." },
@@ -6661,24 +6865,24 @@ const DEVS = [
   klemme(
     "X31",
     1014,
-    ["NETZ.N", "PE.X31", "L.F5", "L.F21", "N.F21"],
-    ["N.X31", "PE.X31", "L.F5", "L.F21", "N.F21"],
+    ["N.USV", "PE.X31", "L.F5", "L.F21", "N.F21", "L.S72", "L.F9"],
+    ["N.X31", "PE.X31", "L.F5", "L.F21", "N.F21", "L.S72", "L.F9"],
     "-X31 Hängekabel 230 V",
-    "1 N, 2–4 Türantriebe, 5/6 Fahrkorblicht, 9 PE."
+    "1 N, 2 Türantriebe, 5/6 Fahrkorblicht, 7/8 Schachtlicht-Taster, 9 PE."
   ),
   klemme(
     "X35",
-    1076,
-    ["DC.A7.1", "DC.A7.2", "L.S101", "PE.E123"],
-    ["DC.A7.1", "DC.A7.2", "L.S101", "PE.E123"],
+    1094,
+    ["DC.Y1.1", "GND.Y1.1", "DC.Y1.2", "GND.Y1.2", "L.S101"],
+    ["DC.Y1.1", "GND.Y1.1", "DC.Y1.2", "GND.Y1.2", "L.S101"],
     "-X35 Bremse und Begrenzer",
-    "21–26 Bremsmagnete, 38–40 Fernauslösung Begrenzer, 140–145 USV, Potentialausgleich."
+    "21–26 Bremsmagnete, 38–40 Fernauslösung Begrenzer, 140–145 USV."
   ),
-  klemme("X0", 1150, ["L.K72", "N.F9", "PE.X0", "PE.E72"], ["L.K72", "N.F9", "PE.X0", "PE.E72"], "-X0 Schachtklemmen", "Schachtlicht und Schutzleiter der Schachttüren."),
-  klemme("X3", 1204, ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], "-X3 Umrichter-Einspeisung", "Leitung zum Umrichter im Schachtkopf."),
-  klemme("X1000", 1258, ["L.F1000", "USV.L", "NETZ.N", "PE.USV"], ["L.F1000", "USV.L", "N.USV", "PE.USV"], "-X1000 USV-Klemmen", "Ein- und Ausgang der USV neben dem Schrank."),
+  klemme("X0", 1156, ["L.K72", "N.F9", "PE.X0", "PE.E72"], ["L.K72", "N.F9", "PE.X0", "PE.E72"], "-X0 Schachtklemmen", "Schachtlicht und Schutzleiter der Schachttüren."),
+  klemme("X3", 1207, ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], "-X3 Umrichter-Einspeisung", "Leitung zum Umrichter im Schachtkopf."),
+  klemme("X1000", 1258, ["L.F1000", "USV.L", "N.USV", "PE.USV"], ["L.F1000", "USV.L", "N.USV", "PE.USV"], "-X35.140–145 USV-Klemmen", "Ein- und Ausgang der Evakuierungs-USV neben dem Schrank."),
   // Relaisreihe
-  schuetz("K1000", 950, 734, 84, ["L.F1001", "L.S1000"], ["L.K1000"], "K1000 Hilfsschütz Notbetrieb", "Zieht mit S1000 an (aus der USV) und gibt die Bremslüftung frei."),
+  schuetz("K1000", 950, 734, 84, ["L.Lo", "N.USV", "L.Q1N", "N.Q1N", "L1.F4", "L.S1000"], ["L.F4V", "N.F4V", "L.K1000"], "K1000 Hilfsschütz Notbetrieb", "Zieht bei Q1 AUS mit S1000 an: schaltet die Steuerung auf die Notbetrieb-USV um und gibt die Bremslüftung frei."),
   {
     id: "K61",
     name: "K61 Koppelrelais Störung",
@@ -6693,7 +6897,7 @@ const DEVS = [
     an: sch("K61"),
     zweck: "Meldet Störung oder offenen Sicherheitskreis an die Gebäudeleittechnik."
   },
-  { id: "K90.1", name: "K90.1 Koppelrelais", zone: "cab", kind: "relais", x: 1032, y: 740, w: 18, h: 72, o: ["DC.G1"], u: ["GND.G1"], an: sch("K90.1"), zweck: "Reserve-Koppelrelais (Brandfallsteuerung)." },
+  { ...glied("K90.1", "cab", "relais", 1032, 740, 18, 72), o: [skO("K90.1"), "DC.G1"], u: [skU("K90.1"), "GND.G1"], an: sch("K90.1") },
   { id: "K200", name: "K200 Koppelrelais Fahrt", zone: "cab", kind: "relais", x: 1056, y: 740, w: 18, h: 72, o: ["DC.G1"], u: ["GND.G1"], an: sch("K200"), zweck: "Meldet „Kabine fährt“." },
   { id: "P1", name: "P1 Fahrtenzähler", zone: "cab", kind: "zaehler", x: 1088, y: 744, w: 46, h: 34, o: [], u: [], zweck: "Zählt die Fahrten (FZ)." },
   { id: "P2", name: "P2 Betriebsstundenzähler", zone: "cab", kind: "zaehler", x: 1140, y: 744, w: 46, h: 34, o: [], u: [], zweck: "Zählt die Betriebsstunden (BS)." },
@@ -6706,8 +6910,8 @@ const DEVS = [
     y: 740,
     w: 52,
     h: 72,
-    o: ["L.A7.1", "L.K7", "N.F4"],
-    u: ["DC.A7.1"],
+    o: ["L.K7", "N.F4"],
+    u: ["DC.A7.1", "GND.Y1.1"],
     an: (s) => live(s, "DC.A7.1"),
     zweck: "Wandler: macht aus 230 V AC Gleichspannung für Bremsmagnet Y1.1 (Übererregung zum Lüften)."
   },
@@ -6720,8 +6924,8 @@ const DEVS = [
     y: 740,
     w: 52,
     h: 72,
-    o: ["L.A7.2", "L.K7", "N.F4"],
-    u: ["DC.A7.2"],
+    o: ["L.K7", "N.F4"],
+    u: ["DC.A7.2", "GND.Y1.2"],
     an: (s) => live(s, "DC.A7.2"),
     zweck: "Wandler: Gleichspannung für Bremsmagnet Y1.2."
   },
@@ -6735,9 +6939,9 @@ const DEVS = [
     y: 852,
     w: 72,
     h: 76,
-    o: ["L1.Q1", "NETZ.N", "PE.Z1"],
-    u: ["L1.Z1", "N.Z1"],
-    an: (s) => live(s, "L1.Z1"),
+    o: ["L.F4H", "N.F4H", "PE.Z1"],
+    u: ["L1.F4", "N.F4"],
+    an: (s) => live(s, "L1.F4"),
     zweck: "Hält Störungen des Umrichters von der Steuerung fern."
   },
   {
@@ -6769,30 +6973,37 @@ const DEVS = [
     w: 32,
     h: 46,
     col: "#f4f4f0",
-    o: [],
-    u: [],
-    zweck: "Prüftaster für die Bremslüftung ohne Netz (nur mit Schlüssel, nicht in diesem Modus)."
+    o: ["L1.F4"],
+    u: ["L.K7"],
+    an: (s) => s.s143,
+    zustand: (s) => s.s143 ? "gedrückt" : "los",
+    hold: (s, d) => {
+      s.s143 = d;
+    },
+    zweck: "Bremsprüfung: legt 230 V an beide Gleichrichter. Zusammen mit S140 oder S141 lüftet nur eine Bremse, die andere muss die Kabine allein halten."
   },
   {
     id: "F121",
-    name: "F121 Überspannungsableiter",
+    name: "F121 Überspannungs-Feinschutz",
     zone: "cab",
     kind: "uesp",
     x: 1116,
     y: 852,
     w: 58,
     h: 76,
-    o: ["L1.F1", "L2.F1", "L3.F1", "NETZ.N"],
+    o: ["L.F4H", "N.F4H"],
     u: ["PE.F120"],
     an: () => true,
-    zweck: "Leitet Überspannung (Blitz) nach PE ab. Rotes Fenster = ausgelöst, Modul tauschen."
+    zweck: "Feinschutz der Steuerspannung hinter F4: leitet Überspannung nach PE ab."
   },
-  schuetz("K7.1", 1190, 852, 76, ["L1.F4", "N.F4"], ["L.K7.1"], "K7.1 Bremsschütz 1", "Zieht zur Fahrt an. Zwei Schütze in Reihe: einer allein kann die Bremse nicht offen halten."),
-  schuetz("K7", 1244, 852, 76, ["L.K7.1"], ["L.K7"], "K7 Bremsschütz 2", "Zweites Bremsschütz in Reihe zu K7.1."),
+  schuetz("K7.1", 1190, 852, 76, ["DC.A7.1", "DC.A7.2", "L.K1F"], ["DC.Y1.1", "DC.Y1.2", "N.K"], "K7.1 Bremshauptschütz", "Schaltet die Gleichspannung hinter den Gleichrichtern zu den Bremsmagneten. Zieht mit K1 und K2 an."),
+  schuetz("K7", 1244, 852, 76, ["L1.F4", "L.XO3"], ["L.K7", "N.K"], "K7 Bremsschütz", "Schaltet 230 V auf beide Bremsgleichrichter, sobald der Umrichter die Bremse freigibt. K7 und K7.1 müssen beide ziehen, sonst bleibt die Bremse zu."),
+  { id: "K1", name: "K1 Hilfsschütz Fahrt (STO A)", zone: "cab", kind: "relais", x: 1300, y: 852, w: 18, h: 72, o: ["L.K1F", "DC.STO"], u: ["N.K", "DC.STOA"], an: sch("K1"), zweck: "Zieht mit der Freigabe der FST an und gibt im Umrichter Kanal A der sicheren Abschaltung frei." },
+  { id: "K2", name: "K2 Hilfsschütz Fahrt (STO B)", zone: "cab", kind: "relais", x: 1326, y: 852, w: 18, h: 72, o: ["L.K1F", "DC.STO"], u: ["N.K", "DC.STOB"], an: sch("K2"), zweck: "Wie K1, für Kanal B. Fällt eines ab, dreht der Motor nicht." },
   // Feld unten
   klemme("X100", 950, SKN, SKN, "-X100 Messklemmen Sicherheitskreis", "Jeder Punkt des Sicherheitskreises liegt hier auf einer Klemme (messen gegen N).", 962, 58),
   { ...glied("TKC", "cab", "bruecke", 1140, 968, 20, 44), click: void 0 },
-  { ...glied("F120", "cab", "f120", 1168, 962, 34, 80), click: umschalten("F120") },
+  { ...glied("F120", "cab", "f120", 1168, 962, 34, 80), o: [skO("F120"), "L1.F1", "L2.F1", "L3.F1", "NETZ.N"], u: [skU("F120"), "PE.F120", "PE.E123"], click: umschalten("F120") },
   {
     id: "F1",
     name: "F1 Hauptsicherung (Neozed 25 A)",
@@ -6843,15 +7054,30 @@ const DEVS = [
     y: 834,
     w: 90,
     h: 240,
-    o: ["L.F1000", "N.USV", "PE.USV"],
-    u: ["USV.L"],
+    o: ["L.F1000", "NETZ.N", "PE.USV"],
+    u: ["USV.L", "N.USV"],
     an: (s) => s.usvOut(),
     zustand: (s) => !s.usvAn ? "aus" : s.usvIn() ? `Netzbetrieb, Akku ${Math.round(s.akku * 100)} %` : s.usvOut() ? `AKKUBETRIEB ${Math.round(s.akku * 100)} %` : "Akku leer",
     click: (s) => {
       s.usvAn = !s.usvAn;
       return `USV ${s.usvAn ? "EIN" : "AUS"}`;
     },
-    zweck: "Hält bei Netzausfall Steuerung und Umrichter für die Evakuierungsfahrt am Leben. Klick: EIN/AUS-Taster."
+    zweck: "Hängt hinter Q1 und F1000.1. Versorgt dauernd die Steuerung und bei Netzausfall auch den Umrichter für die Evakuierungsfahrt. Klick: EIN/AUS-Taster (beide USV)."
+  },
+  {
+    id: "USV2",
+    name: "Notbetrieb-USV (-X70)",
+    zone: "usv",
+    kind: "usv2",
+    x: 1480,
+    y: 600,
+    w: 90,
+    h: 150,
+    o: ["L.Lo", "N.USV"],
+    u: ["USV2.L", "N.USV2"],
+    an: (s) => s.usv2Out(),
+    zustand: (s) => !s.usvAn ? "aus" : s.lo() ? `wird geladen, Akku ${Math.round(s.akku2 * 100)} %` : s.usv2Out() ? `AKKUBETRIEB ${Math.round(s.akku2 * 100)} %` : "Akku leer",
+    zweck: "Zweite USV für die Befreiung von Hand: speist bei Q1 AUS über F1001, S1000 und K1000 Steuerung und Bremslüftung."
   },
   // Schachtkopf
   { ...glied("S3.1", "kopf", "endsch", GBX + 14, 96, 16, 14), zweck: "Begrenzerkontakt: öffnet bei Übergeschwindigkeit oder wenn Y101 den Begrenzer blockiert. Zurück: FST Testmenü „Fang Reset“." },
@@ -6878,9 +7104,9 @@ const DEVS = [
     y: 80,
     w: 52,
     h: 82,
-    o: ["L1.FU", "L2.FU", "L3.FU", "PE.FU", "SIG.ENC"],
-    u: ["MOT.UVW", "PE.M1"],
-    an: (s) => live(s, "L1.FU") && live(s, "L2.FU") || s.k1000_1(),
+    o: ["L1.FU", "L2.FU", "L3.FU", "PE.FU", "SIG.ENC", "L.K1F", "DC.STOA", "DC.STOB"],
+    u: ["MOT.UVW", "PE.M1", "L.XO3", "DC.STO"],
+    an: (s) => s.umrichter(),
     zustand: (s) => !live(s, "L1.FU") ? "aus" : s.faehrt() ? "Fahrt, Regelung aktiv" : "bereit",
     zweck: "Wandler: regelt Motor und Bremse. Im Notbetrieb über K1000.1 einphasig aus der USV."
   },
@@ -6907,10 +7133,10 @@ const DEVS = [
     y: 64,
     w: 14,
     h: 16,
-    o: ["DC.A7.1"],
+    o: ["DC.Y1.1", "GND.Y1.1"],
     u: [],
-    an: (s) => live(s, "DC.A7.1"),
-    zustand: (s) => live(s, "DC.A7.1") ? "gelüftet (offen)" : "eingefallen (hält)",
+    an: (s) => live(s, "DC.Y1.1"),
+    zustand: (s) => live(s, "DC.Y1.1") ? "gelüftet (offen)" : "eingefallen (hält)",
     zweck: "Bremskreis A. Jeder Bremskreis allein hält die Kabine."
   },
   {
@@ -6922,10 +7148,10 @@ const DEVS = [
     y: 84,
     w: 14,
     h: 16,
-    o: ["DC.A7.2"],
+    o: ["DC.Y1.2", "GND.Y1.2"],
     u: [],
-    an: (s) => live(s, "DC.A7.2"),
-    zustand: (s) => live(s, "DC.A7.2") ? "gelüftet (offen)" : "eingefallen (hält)",
+    an: (s) => live(s, "DC.Y1.2"),
+    zustand: (s) => live(s, "DC.Y1.2") ? "gelüftet (offen)" : "eingefallen (hält)",
     zweck: "Bremskreis B."
   },
   { id: "E123", name: "Potentialausgleich Schienen", zone: "kopf", kind: "pe-punkt", x: 176, y: 140, w: 10, h: 10, o: ["PE.E123"], u: [], zweck: "Führungsschienen und Maschinenrahmen an PE." },
@@ -7068,8 +7294,8 @@ const DEVS = [
     w: 34,
     h: 36,
     col: "#1f9a3e",
-    o: [],
-    u: [],
+    o: ["L.F9"],
+    u: ["L.S72"],
     click: (s) => {
       s.k72 = !s.k72;
       return `Schachtlicht ${s.k72 ? "EIN" : "AUS"}`;
@@ -7086,7 +7312,7 @@ const DEVS = [
     w: 34,
     h: 36,
     col: "#f2c200",
-    o: ["DC.G2"],
+    o: ["DC.G2", "GND.G2"],
     u: [],
     an: () => true,
     zweck: "Notruftaster, gepuffert über G2."
@@ -7150,8 +7376,15 @@ const QDEV = {
   "NETZ.N": "HV",
   "PE.ein": "HV",
   "USV.L": "USV",
+  "N.USV": "USV",
+  "USV2.L": "USV2",
+  "N.USV2": "USV2",
   "DC.A7.1": "A7.1",
   "DC.A7.2": "A7.2",
+  "GND.Y1.1": "A7.1",
+  "GND.Y1.2": "A7.2",
+  "GND.G2": "G2",
+  "DC.STO": "N1",
   "DC.G1": "G1",
   "GND.G1": "G1",
   "DC.G2": "G2",
@@ -7159,7 +7392,7 @@ const QDEV = {
   "MOT.UVW": "N1",
   "SIG.ENC": "M1"
 };
-const devOf = (bmk) => DEV.get(bmk === "PE-Schiene" ? "PE" : bmk === "Umrichter PE" ? "N1" : bmk.replace(/^-/, ""));
+const devOf = (bmk) => DEV.get(bmk === "PE-Schiene" ? "PE" : bmk.startsWith("Umrichter ") ? "N1" : bmk.replace(/^-/, ""));
 function punkt$1(e) {
   const d = e.d;
   if (d.tp) return d.tp[e.side === "o" ? e.i : d.o.length + e.i];
@@ -7181,7 +7414,7 @@ const dy = (k2, net2) => DUCT[k2] + lane(net2) * 1.25;
 let S;
 function haengekabel$2(l) {
   const cy = S.carY, lb = Math.max(0.35, (HKF + cy - HKL) / 2), r = (HKC - HKX) / 2, cx = HKX + r, yl = Y$1(lb), out = [];
-  out.push([RX$3 + l, Y$1(HKF)], [HKX - l, Y$1(HKF)]);
+  out.push([RX$2 + l, Y$1(HKF)], [HKX - l, Y$1(HKF)]);
   for (let i = 0; i <= 8; i++) {
     const a = Math.PI * i / 8;
     out.push([cx - (r + l) * Math.cos(a), yl + (r + l) * Math.sin(a)]);
@@ -7196,9 +7429,9 @@ function feld(zone2, t2, net2) {
     case "kopf":
       return [[g, [g[0], yb], [t2[0], yb], t2]];
     case "schacht":
-      return [[g, [g[0], yb], [RX$3 + l, yb], [RX$3 + l, t2[1]], t2]];
+      return [[g, [g[0], yb], [RX$2 + l, yb], [RX$2 + l, t2[1]], t2]];
     case "car":
-      return [[g, [g[0], yb], [RX$3 + l, yb], ...haengekabel$2(l * 0.8)], [[PBX + l, CAB.y0 + 20], [PBX + l, t2[1]], t2]];
+      return [[g, [g[0], yb], [RX$2 + l, yb], ...haengekabel$2(l * 0.8)], [[PBX + l, CAB.y0 + 20], [PBX + l, t2[1]], t2]];
     default: {
       const x = 1468 + l, y0 = dy(7, net2);
       return [[[CAB.x1, y0], [x, y0], [x, 818 + l], [t2[0], 818 + l], t2]];
@@ -7232,7 +7465,7 @@ function weg(a, b, net2) {
       const y = Math.min(pa2[1], pb[1]) - 8 - l;
       return [[pa2, [pa2[0], y], [pb[0], y], pb]];
     }
-    const x = za === "car" ? PBX + l : RX$3 + l;
+    const x = za === "car" ? PBX + l : RX$2 + l;
     return [[pa2, [x, pa2[1]], [x, pb[1]], pb]];
   }
   return rev(feld(za, pa2, net2)).concat(feld(zb, pb, net2));
@@ -7320,7 +7553,7 @@ const KIND = {
     for (let i = 0; i < 7; i++) s += rr(8 + i * 8, 16, 3, 40, "nt-r", 1);
     return s + t(d.w / 2, 74, "24 V DC", "ntt") + t(d.w / 2, 88, d.id, "ntt") + `<circle cx="${d.w - 10}" cy="${d.h - 12}" r="3" class="led"/>`;
   },
-  hsg: (d) => rr(0, 0, d.w, d.h, "nt-b", 3) + rr(16, 22, d.w - 32, 30, "akku", 2) + rr(d.w / 2 - 4, 18, 8, 4, "akku", 1) + t(d.w / 2, 74, "HSG 24 V", "ntt") + t(d.w / 2, 88, d.id, "ntt") + `<circle cx="${d.w - 10}" cy="${d.h - 12}" r="3" class="led"/>`,
+  hsg: (d) => rr(0, 0, d.w, d.h, "nt-b", 3) + rr(16, 22, d.w - 32, 30, "akku", 2) + rr(d.w / 2 - 4, 18, 8, 4, "akku", 1) + t(d.w / 2, 74, "G2 24 V", "ntt") + t(d.w / 2, 88, d.id, "ntt") + `<circle cx="${d.w - 10}" cy="${d.h - 12}" r="3" class="led"/>`,
   filter: (d) => rr(0, 0, d.w, d.h, "fi-b", 3) + rr(8, 20, d.w - 16, 22, "fi-l", 1) + t(d.w / 2, 35, "NETZFILTER", "fit") + t(d.w / 2, d.h - 10, d.id, "ntt"),
   uesp: (d) => {
     let s = "";
@@ -7345,6 +7578,7 @@ const KIND = {
   lampe: (d) => rr(0, 0, d.w, d.h, "lamp-g", 3) + rr(4, 5, d.w - 8, d.h - 10, "tube", 3),
   hv: (d) => rr(d.w / 2 - 9, 0, 18, d.h + 10, "kabel", 3) + t(d.w / 2 + 16, d.h + 2, "Zuleitung 5×6 mm² von der Hausverteilung", "hvt") + rr(d.w / 2 - 6, 3, 12, 7, "ind", 1),
   bruecke: (d) => rr(0, 0, 9, d.h, "kl0", 1) + rr(11, 0, 9, d.h, "kl0", 1) + `<path d="M4.5 8 C4.5 -6 15.5 -6 15.5 8" class="bruecke"/>` + t(10, d.h + 9, "TKC", "lbl"),
+  usv2: (d) => rr(0, 0, d.w, d.h, "usv-b", 6) + t(d.w / 2, d.h / 2 - 4, "USV NOT-", "usvt") + t(d.w / 2, d.h / 2 + 8, "BETRIEB", "usvt"),
   usv: (d) => {
     let s = rr(0, 0, d.w, d.h, "usv-b", 6) + rr(10, 16, d.w - 20, 46, "usv-l", 2) + `<text x="16" y="34" class="ut u0"></text><text x="16" y="52" class="ut u1"></text>`;
     s += `<circle cx="${d.w / 2 - 14}" cy="82" r="7" class="usv-k"/><circle cx="${d.w / 2 + 14}" cy="82" r="7" class="usv-k"/><circle cx="${d.w / 2}" cy="104" r="3.5" class="led"/>`;
@@ -7414,7 +7648,7 @@ function schacht() {
   s += `<circle cx="${SL}" cy="${yT + 12}" r="6" class="ohrring" data-det="sa" data-tip="„Ohrring“: Stahldrahtring durch die Ösen aller Keilschlösser – hält die Seile, falls sich ein Schloss löst"/>`;
   s += `<rect x="380" y="${yT}" width="18" height="8" class="haenger" data-tip="Seilaufhängung Gegengewichtsseite mit Federn"/>`;
   s += `<rect x="${TSX - 26}" y="${yT}" width="96" height="8" class="traeger" data-tip="Treibwerksträger auf den Schienen"/>`;
-  s += `<g id="ts" data-tip="Treibscheibe (6 Rillen), dreht doppelt so schnell wie die Kabine fährt (2:1)"><circle cx="${TSX}" cy="${GBY}" r="14" class="scheibe"/><path d="M${TSX - 14} ${GBY}L${TSX + 14} ${GBY}M${TSX} ${GBY - 14}L${TSX} ${GBY + 14}" class="speiche"/></g>`;
+  s += `<g id="ts" data-tip="Treibscheibe (7 Rillen), dreht doppelt so schnell wie die Kabine fährt (2:1)"><circle cx="${TSX}" cy="${GBY}" r="14" class="scheibe"/><path d="M${TSX - 14} ${GBY}L${TSX + 14} ${GBY}M${TSX} ${GBY - 14}L${TSX} ${GBY + 14}" class="speiche"/></g>`;
   s += `<rect x="${GBX - 20}" y="${GBY - 18}" width="44" height="34" rx="2" class="gb-pl" data-tip="Lagerplatte Geschwindigkeitsbegrenzer"/>`;
   s += `<g id="gbs" data-det="gb" data-tip="Geschwindigkeitsbegrenzer: gelbe Seilscheibe Ø 200 mm mit Fliehgewichten. Dreht mit der Kabinengeschwindigkeit."><circle cx="${GBX}" cy="${GBY}" r="11" class="gb-s"/><path d="M${GBX - 11} ${GBY}L${GBX + 11} ${GBY}M${GBX} ${GBY - 11}L${GBX} ${GBY + 11}" class="speiche"/><circle cx="${GBX - 6}" cy="${GBY}" r="2.5" class="flieh"/><circle cx="${GBX + 6}" cy="${GBY}" r="2.5" class="flieh"/></g>`;
   s += `<path d="M${GBX - 14} ${GBY - 16} L${GBX + 16} ${GBY - 16} L${GBX + 16} ${GBY - 10}" class="gb-deckel" data-tip="Verzinkter Abdeckwinkel mit 3 Muttern"/>`;
@@ -7489,21 +7723,21 @@ function deckel() {
   });
   s += `<rect x="${XV(914)}" y="${DUCT[0] - 11}" width="22" height="${DUCT[8] - DUCT[0] + 22}" class="deckel" data-deckel="vl" data-tip="Verdrahtungskanal links"/>`;
   s += `<rect x="${XV(1424)}" y="${DUCT[0] - 11}" width="22" height="${DUCT[8] - DUCT[0] + 22}" class="deckel" data-deckel="vr" data-tip="Verdrahtungskanal rechts"/>`;
-  s += `<rect x="${RX$3 - 8}" y="${BAND - 9}" width="${XV(VL) - RX$3 + 18}" height="18" class="deckel kk" data-deckel="band" data-tip="Kabelweg vom Schrank in den Schachtkopf"/>`;
-  s += `<rect x="${RX$3 - 8}" y="${BAND - 9}" width="16" height="${Y$1(0.2) - BAND}" class="deckel kk" data-deckel="riser" data-tip="Schachtleitung an der Wand"/>`;
+  s += `<rect x="${RX$2 - 8}" y="${BAND - 9}" width="${XV(VL) - RX$2 + 18}" height="18" class="deckel kk" data-deckel="band" data-tip="Kabelweg vom Schrank in den Schachtkopf"/>`;
+  s += `<rect x="${RX$2 - 8}" y="${BAND - 9}" width="16" height="${Y$1(0.2) - BAND}" class="deckel kk" data-deckel="riser" data-tip="Schachtleitung an der Wand"/>`;
   s += `<rect x="${XV(PBX) - 8}" y="${CAB.y0 + 14}" width="16" height="1040" class="deckel kk" data-deckel="bus" data-tip="Adern aus dem Hängekabel im Inspektionskasten"/>`;
   s += `<path id="hkj" class="hkj" data-tip="Hängekabel (flach, schwarz) vom Schacht zum Fahrkorb"/>`;
   return s;
 }
 function aderFarbe(n) {
-  return n.art === "PE" ? "grün-gelb" : n.art === "N" ? "hellblau" : n.fremd && n.art === "L" ? "orange (fremdgespeist, vor Q1)" : n.art === "L" ? "braun/schwarz" : n.art === "SK" ? "rot (Sicherheitskreis 230 V)" : n.art === "DC" ? "dunkelblau" : n.art === "GND" ? "weiß" : n.art === "MOT" ? "schwarz" : "violett";
+  return n.art === "PE" ? "grün-gelb" : n.art === "N" ? "hellblau" : n.fremd && n.art === "L" ? "orange (fremdgespeist, vor Q1)" : n.art === "L" ? "braun/schwarz" : n.art === "SK" ? "braun (Sicherheitskreis 230 V)" : n.art === "DC" ? "rot (24 V)" : n.art === "GND" ? "violett (GND)" : n.art === "MOT" ? "schwarz" : "rosa (Signal)";
 }
 function spannung(s, n, an) {
   if (n.art === "PE") return "Schutzleiter, 0 V";
   if (!an) return '<span class="no">0 V – spannungslos</span>';
   if (n.art === "N") return "Neutralleiter (führt Strom zurück)";
   if (n.art === "GND") return "0 V Bezugspotential";
-  if (n.id.startsWith("DC.A7")) return '<span class="ok">≈ 205 V DC Bremsspannung</span>';
+  if (/^DC\.(A7|Y1)/.test(n.id)) return '<span class="ok">≈ 205 V DC Bremsspannung</span>';
   if (n.art === "DC") return '<span class="ok">24 V DC</span>';
   if (n.art === "MOT") return s.faehrt() ? '<span class="ok">0–400 V, variable Frequenz</span>' : "Ausgang gesperrt (Motor steht)";
   if (n.art === "SIG") return '<span class="ok">Datensignal</span>';
@@ -8029,7 +8263,7 @@ function startLab(exit) {
     const zone2 = s.inZone(), richt = s.last < 0.5 ? "↑ aufwärts (leer)" : "↓ abwärts (voll)";
     const mon = !L.has("L.F1001") ? ["", "", "", ""] : [
       `NETZ: ${s.netzOk() && s.q1 ? "OK" : "AUSFALL"}`,
-      `USV: ${s.usvIn() ? "Netz" : "AKKU"} ${Math.round(s.akku * 100)}%`,
+      `USV: ${s.lo() ? "Netz" : "AKKU"} ${Math.round(s.akku2 * 100)}%`,
       zone2 ? "KABINE IN ZONE" : "KABINE AUSSERH. ZONE",
       `leicht: ${richt}`
     ];
@@ -8062,13 +8296,14 @@ function startLab(exit) {
 }
 const V$1 = (x, y, z) => new THREE.Vector3(x, y, z);
 const UP = V$1(0, 1, 0), EX$1 = V$1(1, 0, 0);
+const G = (p) => V$1(-0.4 - p.x, p.y, -p.z);
 const X0$1 = -0.48, X1 = 0.08, Z0 = -0.39, Z1 = 0.11, Y0 = 2.541, Y1 = 2.741, T = 25e-4;
 const IX = X0$1 + T, IW = X1 - X0$1 - 2 * T, YF = Y0 + T;
 const BX = IX + 0.11 * IW, BZ = Z0 + T + 0.32 * (Z1 - Z0 - 2 * T), BW = 0.3, BD = 0.168, BY = YF + 96e-4;
 const B = (bu, bv, h = 0) => V$1(BX + bu * BW, BY + h, BZ + bv * BD);
 const ROOF = 2.406, EIN = 2.701, ZD = -0.358, SX0$1 = -0.476, SX1$1 = 0.074;
-const yR = (r) => ROOF + r + 5e-4, yF = (r) => YF + r + 3e-4, zW = (r) => Z0 - r - 8e-4;
-const RX$2 = -85e-4, RY = YF + 75e-4, KP = 95e-4;
+const yR = (r) => ROOF + 6e-3 + r + 5e-4, yF = (r) => YF + r + 3e-4, zW = (r) => Z0 - r - 8e-4;
+const RX$1 = -85e-4, RY = YF + 75e-4, KP = 7e-3;
 const LZ = Z0 - 3e-3, LY = Y1 + 2e-3, AUF = 1.8;
 const ST = [
   ...[["X10", 9, 0.255], ["X11", 5, 0.38], ["X13", 4, 0.47], ["X14", 5, 0.56], ["X15", 4, 0.65], ["X16", 4, 0.73], ["X17", 4, 0.81]].map(([id, n, bu]) => ({ id, n, bu, bv: 0.035, dir: "z-", asc: false, art: "gruen" })),
@@ -8107,10 +8342,10 @@ const RELAIS = [
 const JUMPER = [
   ["J81", 0.34, true],
   ["J71", 0.367, true],
-  ["JK1", 0.444, true],
-  ["JK2", 0.471, true],
-  ["JK3", 0.498, true],
-  ["JT", 0.527, true],
+  ["JK1", 0.444, null],
+  ["JK2", 0.471, null],
+  ["JK3", 0.498, null],
+  ["JT", 0.527, false],
   ["J5", 0.58, false],
   ["J31", 0.622, true],
   ["J21", 0.652, true]
@@ -8124,51 +8359,75 @@ const LED_POS = [
   ["insp", "INSP", 0.72, 0.12, 16761370],
   ["k10", "K10", 0.79, 0.678, 16726570]
 ];
-const R4 = ["Reserve Eingang 1", "Reserve Eingang 2", "+24 V", "0 V"];
+const TUER = (s) => ["+24 V", `Tür ${s} Endkontakt AUF`, "+24 V", `Tür ${s} Endkontakt ZU`, "+24 V", `Tür ${s} Reversierkontakt`, "+24 V zum Lichtgitter", `Lichtgitter ${s} frei`, "0 V"];
+const TUER_AUS = (s, auf2, zu, dr) => [`gemeinsam ${zu}/${auf2}`, `${auf2} Tür ${s} öffnen`, `${zu} Tür ${s} schließen`, `${dr} Zwangsschließen, Schließer`, `${dr} Öffner`, `${dr} gemeinsam`];
 const PINS = {
-  X1: ["S192 Eingang", "PE", "S192 Ausgang", "S77.5 Eingang", "PE", "S77.5 Ausgang", "Schalter 3 (gebrückt)", "PE", "Schalter 3 (gebrückt)"],
-  X2: ["S7.1 Fangschalter Eingang", "PE", "S7.1 Ausgang", "S6.1 Notendschalter Eingang", "PE", "S6.1 Ausgang"],
+  X1: ["S77.5 Ausgang", "PE", "S77.5 Eingang", "S192.2 Ausgang", "PE", "S192.2 Eingang", "S192.1 Ausgang", "PE", "S192.1 Eingang"],
+  X2: ["S6.1 Notendschalter Ausgang", "PE", "S6.1 Eingang", "S7.1 Fangschalter Ausgang", "PE", "S7.1 Eingang"],
   X3: ["S120.1 Tür A Ausgang", "PE", "S120.1 Tür A Eingang", "S120.2 Tür B Ausgang", "PE", "S120.2 Tür B Eingang"],
   X4: ["Gong +24 V", "Gong Ton 1", "Gong Ton 2", "0 V"],
-  X5: ["+24 V", "Überlast", "Volllast", "Leer", "0 V"],
-  X6: ["Tür A ganz offen", "Tür A ganz zu", "Tür A reversieren", "Tür A Störung", "Tür A Taster AUF", "Tür A Taster ZU", "frei", "Lichtgitter A", "0 V"],
-  X7: ["Tür A öffnen", "Tür A schließen", "Tür A langsam", "Tür A nachdrücken", "+24 V", "0 V"],
-  X8: ["Riegelmagnet A +", "Riegelmagnet A −", "Riegelmagnet B +", "Riegelmagnet B −", "frei", "frei"],
-  X9: ["Tür B öffnen", "Tür B schließen", "Tür B langsam", "Tür B nachdrücken", "+24 V", "0 V"],
-  X10: ["Tür B ganz offen", "Tür B ganz zu", "Tür B reversieren", "Tür B Störung", "Tür B Taster AUF", "Tür B Taster ZU", "frei", "Lichtgitter B", "0 V"],
-  X11: ["+24 V", "Lichtsensor", "frei", "frei", "0 V"],
+  X5: ["+24 V", "Leerlast", "Volllast", "Überlast", "0 V"],
+  X6: TUER("A"),
+  X7: TUER_AUS("A", "K3", "K2", "K1"),
+  X8: ["K5 Riegel A Öffner", "K5 Riegel A gemeinsam", "K5 Riegel A Schließer", "K4 Riegel B Öffner", "K4 Riegel B gemeinsam", "K4 Riegel B Schließer"],
+  X9: TUER_AUS("B", "K8", "K7", "K6"),
+  X10: TUER("B"),
+  X11: ["+24 V", "externer Lichtsensor", "+24 V gepuffert (G2)", "+8 V", "0 V"],
   X12: ["Bus A zum Tableau", "Bus B zum Tableau"],
   X13: ["Notlicht +", "Notlicht −", "Notruftaster Öffner", "Notruftaster gemeinsam"],
-  X14: ["+24 V", "Türzone 1", "Türzone 2", "frei", "0 V"],
-  X15: R4,
-  X16: R4,
-  X17: R4,
+  X14: ["+24 V für Zone A", "Zonenschalter A", "0 V", "+24 V für Zone B", "Zonenschalter B"],
+  X15: ["Reserve Geber Takt +", "Reserve Geber Takt −", "Reserve Geber Daten +", "Reserve Geber Daten −"],
+  X16: ["Sprechader D", "Sprechader C", "Sprechader B", "Sprechader A"],
+  X17: ["Bündigschalter −", "Bündigschalter +", "Telefonleitung b", "Telefonleitung a"],
   X18: ["PE", "L3", "L2", "L1 Türantriebe", "N"],
   X19: ["L Licht hinter K10", "PE", "N Licht", "L Lüfter hinter K11", "PE", "N Lüfter", "L Licht Einspeisung", "PE", "N"],
-  X20: ["K9 Notruf gemeinsam", "K9 Notruf Schließer", "Sprechstelle +", "Sprechstelle −", "frei"],
-  X21: ["AUF", "AB", "SK zur Birne (Inspektion)", "Rückholung", "SK mit Überbrückung", "SK zurück von der Birne", "N", "PE", "L Steckdose"],
+  X20: ["Notruftaster unter dem Fahrkorb", "Notruftaster unter dem Fahrkorb", "K9 Notruf gemeinsam", "K9 Notruf Öffner", "K9 Notruf Schließer"],
+  X21: ["Inspektion AUF", "Inspektion AB", "SK zur Birne (S15, Normalfahrt)", "Rückholung: Überbrückung X2", "SK zur Überbrückung (S15)", "SK zurück von der Birne", "N Steckdose", "PE", "L Steckdose"],
   X22: ["+24 V", "Inspektion EIN", "AUF", "AB", "SCHNELL"],
   X23: ["+5 V", "Senden", "Empfangen", "0 V"],
-  X24: ["E/A 72 Lichtgitter frei", "E/A 73 Lichtgitter Test", "E/A 74", "E/A 75", "E/A 76", "E/A 77", "E/A 78", "+24 V", "0 V"],
+  X24: ["0 V", "E/A 72", "E/A 73 Spule K5", "E/A 74 Tür A AUF (über K5)", "E/A 75 Tür A ZU", "E/A 76 Tür B AUF (über K5)", "E/A 77 Tür B ZU", "E/A 78", "+24 V"],
   X25: ["Positionsgeber (Sub-D, 9 Stifte)"],
   X26: ["Notruftaster", "Notruftaster", "L Schachtlicht-Taster", "L Schachtlicht"],
-  X27: ["+24 V", "Endschalter AUF", "Endschalter AB", "frei", "frei", "frei", "0 V"],
-  X30: ["+24 V", "Bus A", ...Array(8).fill("Reserve"), "0 V", "0 V", "Notruf", "Bus B", ...Array(7).fill("Reserve"), "+24 V"],
+  X27: ["Endschalter AUF", "Endschalter AUF", "Endschalter AB", "Endschalter AB", "Klappgeländer", "Klappgeländer", "N Sicherheitskreis"],
+  X30: [
+    "+24 V",
+    "Bus A",
+    "Geber Daten +",
+    "Geber Takt −",
+    "Sprechader A",
+    "Sprechader C",
+    "Zonengeber A",
+    "Telefon a",
+    "Bündig A",
+    "G2 + (24 V gepuffert)",
+    "0 V",
+    "0 V",
+    "Notruf",
+    "Bus B",
+    "Geber Daten −",
+    "Geber Takt +",
+    "Sprechader B",
+    "Sprechader D",
+    "Zonengeber B",
+    "Telefon b",
+    "Bündig B",
+    "+24 V"
+  ],
   X31: ["N", "L1 Türantriebe", "L2", "L3", "N Fahrkorblicht", "L Fahrkorblicht", "L Schachtlicht-Taster", "L Schachtlicht", "PE (liegt auf Klemme PE)"],
   X32: [
     "Tür A, zurück zur FST",
     "Tür B, Abgriff",
-    "Türkreis Einspeisung",
+    "Türkreis Einspeisung (Tür C)",
     "NOT-HALT Fahrkorb, zurück",
-    "Überbrückung AUF",
-    "Überbrückung AB",
-    "Überbrückung EIN",
-    "Überbrückung gemeinsam (SK)",
+    "Inspektion AUF (→ X27.1)",
+    "Inspektion AB (→ X27.3)",
+    "Normalfahrt (→ X27.5)",
+    "Rückholung: Überbrückung X2",
     "N Sicherheitskreis"
   ]
 };
 const TITEL = {
-  X1: "Sicherheitskreis Schalter 1–3",
+  X1: "Sicherheitskreis Arretierung und S77.5",
   X2: "Fang- und Notendschalter",
   X3: "Fahrkorbtürkontakte",
   X4: "Gong",
@@ -8182,9 +8441,9 @@ const TITEL = {
   X12: "Bus zum Tableau",
   X13: "Notlicht und Notruftaster",
   X14: "Türzone",
-  X15: "Reserve",
-  X16: "Reserve",
-  X17: "Reserve",
+  X15: "Reserveadern Positionsgeber",
+  X16: "Reserveadern Sprechanlage",
+  X17: "Bündigschalter und Telefon",
   X18: "Netz vom Hängekabel",
   X19: "Licht und Lüfter",
   X20: "Notruf K9",
@@ -8194,33 +8453,36 @@ const TITEL = {
   X24: "Ein-/Ausgänge 72–78",
   X25: "Positionsgeber",
   X26: "Taster am Kasten",
-  X27: "Inspektionsendschalter",
+  X27: "Inspektionsendschalter 230 V",
   X30: "Hängekabel 24 V und Bus",
   X31: "Hängekabel 230 V",
   X32: "Hängekabel Sicherheitskreis"
 };
 const ZWECK = {
-  X32: "Hier kommt der Sicherheitskreis über das Hängekabel an. Er läuft über die Birne (X21), die Schalter an X1 und X2 und die Türkontakte an X3 und wieder zurück zur FST.",
-  X21: "Leitung zur Inspektionssteuerbirne: der Sicherheitskreis geht über den Inspektionsschalter S15 und den NOT-HALT S9 und kommt an Pin 6 zurück.",
-  X1: "Schalter im Sicherheitskreis: S192 an 1–3, S77.5 an 4–6. Platz 3 ist frei und mit einer roten Brücke geschlossen.",
-  X2: "Fangschalter S7.1 an 1–3, Notendschalter S6.1 an 4–6. Beide sind Öffner im Sicherheitskreis.",
+  X32: "Hier kommt der Sicherheitskreis über das Hängekabel an. Er läuft über X27, die Birne (X21), die Schalter an X1 und X2 und die Türkontakte an X3 und wieder zurück zur FST.",
+  X21: "Leitung zur Inspektionssteuerbirne: der Sicherheitskreis geht über den Inspektionsschalter S15 und den NOT-HALT S9 und kommt an Pin 6 zurück. Pin 4 und 5 führen über S15 zur Überbrückung für die Rückholung, Pin 7 und 9 speisen die Steckdose der Birne.",
+  X1: "Schalter im Sicherheitskreis laut Plan: Arretierung S192.1 an 9/7, S192.2 an 6/4, NOT-STOP S77.5 an 3/1. S192.2 ist mit einer roten Brücke geschlossen.",
+  X2: "Fangschalter S7.1 an 6/4, dann Notendschalter S6.1 an 3/1. Beide sind Öffner. Die Rückholung überbrückt sie zusammen (X32.8 → X32.4).",
   X3: "Türkontakte der Kabinentüren. Erst Tür B (4–6), dann Tür A (1–3); dazwischen geht ein Abgriff zur FST (X32.2).",
   X30: "24 V und Datenbus von der FST über das Hängekabel. Ohne 24 V ist das Modul aus.",
   X31: "230 V vom Schaltschrank: Türantriebe (F5) und Fahrkorblicht (F21). Der Schutzleiter der Ader 9 liegt auf der PE-Klemme der Hutschiene.",
-  X18: "Reicht die Netzspannung der Türantriebe an die Hutschiene weiter (L an 36/37, N an 38/39).",
-  X19: "Fahrkorblicht: K10 schaltet L zur Lichtdecke. Pin 7 und 9 versorgen über die Klemmen 11/12 das Netzteil."
+  X18: "Reicht die Netzspannung der Türantriebe an die Hutschiene weiter: L an 34/36 und 41/43, N an 35/37 und 42/44.",
+  X19: "Fahrkorblicht: K10 schaltet L zur Lichtdecke. Pin 7 und 9 versorgen das Netzteil.",
+  X27: "Endschalter für die Inspektionsfahrt und Klappgeländer, alles 230 V. Hier nicht eingebaut, deshalb Drahtbrücken 1–2–4 und 5–6.",
+  X24: "Freie Ein- und Ausgänge. Port 73 schaltet K5 (Tür ganz offen), über K5 und die Klemmen 181–184 bekommen die Lichtgitter die Türstellung."
 };
 const NETZ_AN = {
-  "X1.1": "SK.5",
-  "X1.3": "SK.6",
+  "X1.9": "SK.5",
+  "X1.7": "SK.6",
+  "X1.6": "SK.6",
   "X1.4": "SK.6",
-  "X1.6": "SK.7",
-  "X1.7": "SK.7",
-  "X1.9": "SK.7",
-  "X2.1": "SK.7",
-  "X2.3": "SK.8",
+  "X1.3": "SK.6",
+  "X1.1": "SK.7",
+  "X2.6": "SK.7",
   "X2.4": "SK.8",
-  "X2.6": "SK.9",
+  "X2.3": "SK.8",
+  "X2.1": "SK.9",
+  // S192 steht im Spiel für beide Arretierungen
   "X3.1": "SK.16",
   "X3.3": "SK.15",
   "X3.4": "SK.15",
@@ -8229,15 +8491,38 @@ const NETZ_AN = {
   "X32.2": "SK.15",
   "X32.3": "SK.14",
   "X32.4": "SK.9",
-  "X32.8": "SK.3",
+  "X32.7": "SK.3",
+  "X32.8": "SK.7",
+  "X32.5": "SK.2",
+  "X27.1": "SK.2",
+  "X27.2": "SK.2",
+  "X27.4": "SK.2",
+  "X21.1": "SK.2",
+  "X21.2": "SK.2",
+  "X32.9": "N.F4",
+  "X27.7": "N.F4",
+  // Inspektionsweg ab FST X15.4 (Blatt 16)
+  "X27.5": "SK.3",
+  "X27.6": "SK.3",
   "X21.3": "SK.3",
+  "X21.4": "SK.7",
+  "X21.5": "SK.7",
   "X21.6": "SK.5",
+  "X21.7": "N.F21",
   "X21.8": "PE.X31",
-  "X22.1": "DC.X30",
-  "X24.8": "DC.X30",
-  "X24.9": "GND.X30",
+  "X21.9": "L.F21",
   "X12.1": "SIG.BUS",
   "X12.2": "SIG.BUS",
+  "X11.3": "DC.G2",
+  "X30.10": "DC.G2",
+  "X31.8": "L.F9",
+  "X26.4": "L.F9",
+  "TS.14": "L.F9",
+  "X31.7": "L.S72",
+  "X26.3": "L.S72",
+  "TS.13": "L.S72",
+  ...Object.fromEntries(["X4.1", "X5.1", "X6.1", "X6.3", "X6.5", "X6.7", "X10.1", "X10.3", "X10.5", "X10.7", "X11.1", "X22.1", "X24.9", "K5.A1", "K.39", "K.46"].map((p) => [p, "DC.X30"])),
+  ...Object.fromEntries(["X4.4", "X5.5", "X6.9", "X10.9", "X11.5", "X14.3", "X24.1"].map((p) => [p, "GND.X30"])),
   "X30.1": "DC.X30",
   "X30.22": "DC.X30",
   "X30.2": "SIG.BUS",
@@ -8266,15 +8551,9 @@ const NETZ_AN = {
   "X2.5": "PE.X31",
   "X3.2": "PE.X31",
   "X3.5": "PE.X31",
-  "K.36": "L.F5",
-  "K.37": "L.F5",
-  "K.38": "N.X31",
-  "K.39": "N.X31",
-  "K.PE1": "PE.X31",
-  "K.PE2": "PE.X31",
-  "K.PE3": "PE.X31",
-  "K.11": "L.F21",
-  "K.12": "N.F21",
+  ...Object.fromEntries(["34", "36", "41", "43"].map((k2) => [`K.${k2}`, "L.F5"])),
+  ...Object.fromEntries(["35", "37", "42", "44"].map((k2) => [`K.${k2}`, "N.X31"])),
+  ...Object.fromEntries(["38", "45", "PE1", "PE2", "PE3"].map((k2) => [`K.${k2}`, "PE.X31"])),
   "K10.11": "L.F21",
   "K10.14": "L.K10",
   "NT.L": "L.F21",
@@ -8284,42 +8563,44 @@ const NETZ_AN = {
 };
 const netzAn = (pin) => NETZ_AN[pin.replace(/^(K\.[^LR]+)[LR]$/, "$1")];
 const REIHE = [
-  ["184", "kl"],
-  ["183", "kl"],
-  ["182", "kl"],
-  ["181", "kl"],
-  ...["47", "46", "45", "44", "43", "42", "41", "40"].map((n) => [n, "kl"]),
-  ["39", "blau"],
-  ["38", "blau"],
-  ["37", "kl"],
-  ["36", "kl"],
+  ...["184", "183", "182", "181", "47", "46", "45", "44", "43", "42", "41", "40", "39", "38", "37", "36", "35", "34"].map((n) => [n, ["35", "37", "42", "44"].includes(n) ? "blau" : ["38", "45"].includes(n) ? "pe" : "kl"]),
   ["X200", "end"],
   ["PE1", "pe"],
   ["PE2", "pe"],
   ["PE3", "pe"],
-  ["", "leer"],
-  ["", "leer"],
+  ...Array.from({ length: 10 }, () => ["", "leer"]),
   ["12", "kl"],
   ["11", "kl"],
   ["2", "kl"],
   ["1", "kl"],
   ["X24", "end"]
 ];
+const KAMM = [["34", "36"], ["35", "37"], ["41", "43"], ["42", "44"], ["11", "12"], ["1", "2"]];
 const KL_TEXT = {
-  "184": "Lichtgitter +24 V",
-  "183": "Lichtgitter 0 V",
-  "182": "Lichtgitter Signal frei",
-  "181": "Lichtgitter Test",
-  "39": "N Türantrieb B",
-  "38": "N Türantrieb A",
-  "37": "L Türantrieb B",
-  "36": "L Türantrieb A",
+  "184": "Lichtgitter A: Tür AUF (über K5)",
+  "183": "Lichtgitter A: Tür ZU",
+  "182": "Lichtgitter B: Tür AUF (über K5)",
+  "181": "Lichtgitter B: Tür ZU",
+  "47": "Lichtgitter B Signal frei",
+  "46": "Lichtgitter B +24 V",
+  "45": "Lichtgitter B PE",
+  "44": "Lichtgitter B N",
+  "43": "Lichtgitter B L",
+  "42": "Türantrieb B N",
+  "41": "Türantrieb B L",
+  "40": "Lichtgitter A Signal frei",
+  "39": "Lichtgitter A +24 V",
+  "38": "Lichtgitter A PE",
+  "37": "Lichtgitter A N",
+  "36": "Lichtgitter A L",
+  "35": "Türantrieb A N",
+  "34": "Türantrieb A L",
   PE1: "PE vom Hängekabel, Erdung Deckel",
   PE2: "PE Türantrieb A und Platine",
   PE3: "PE Türantrieb B und Netzteil",
-  "12": "N zum Netzteil",
-  "11": "L zum Netzteil",
-  "2": "0 V vom Netzteil",
+  "12": "0 V vom Netzteil",
+  "11": "0 V",
+  "2": "+24 V",
   "1": "+24 V vom Netzteil"
 };
 const KARTE_ZEILE = (s) => s;
@@ -8406,6 +8687,7 @@ function heben(liste) {
   for (const k2 of liste) {
     const n = k2.pts.length, lift = new Float32Array(n);
     for (let it = 0; it < 3; it++) for (let i = 0; i < n; i++) {
+      if (Math.abs(k2.pts[i].z - Z0) < 0.02) continue;
       const p = k2.pts[i], ix = Math.floor(p.x / C), iz = Math.floor(p.z / C), y = p.y + lift[i];
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const q of grid.get(`${ix + a},${iz + b}`) ?? []) {
         const md = k2.r + q.r + 4e-4, dx = p.x - q.p.x, dz = p.z - q.p.z, h2 = dx * dx + dz * dz, dy2 = q.p.y - y;
@@ -8445,31 +8727,31 @@ function leinwand$1(w, h, draw) {
 }
 const ad = (an, f2, zu) => ({ an, f: f2, zu });
 const joch = (x, r) => {
-  const zf = 0.08 + r + 1e-3, yj = 2.54 + r + 5e-4;
-  return [V$1(x, yR(r), zf + 0.02), V$1(x, yR(r), zf), V$1(x, yj, zf), V$1(x, yj, -zf), V$1(x, yR(r), -zf), V$1(x, yR(r), -zf - 0.02)];
+  const m = Math.max(6e-3, r * 1.15), zf = 0.15 + r + m, yj = 2.541 + r + m;
+  return [V$1(x, yR(r), -zf - 0.02), V$1(x, yR(r), -zf), V$1(x, yj, -zf), V$1(x, yj, zf), V$1(x, yR(r), zf), V$1(x, yR(r), zf + 0.02)];
 };
-const S15 = V$1(0.25, 2.8, 0.3), S9 = V$1(0.2, 2.75, 0.28), S775 = V$1(0.13, 2.8, 0.3), TASTER = V$1(0.2, 2.65, 0.29);
+const S15 = V$1(0.25, 2.8, 0.3), S9 = V$1(0.2, 2.75, 0.28), S775 = V$1(0.13, 2.8, 0.3), TASTER = V$1(0.2, 2.65, 0.29), DOSE = V$1(0.2, 2.7, 0.42);
 const inBirne = (k2, gl) => [k2, V$1(gl.x, 2.66, 0.27), gl.clone().setY(2.6)];
 const GL15 = V$1(0.27, 2.594, 0.25), GL775 = V$1(0.292, 2.594, 0.25);
-const E10 = [V$1(-0.05, 2.21, 0), V$1(-0.108, 2.26, -0.3)], TABLEAU = [V$1(-0.33, 2.24, -0.36)];
+const E10 = [V$1(-0.05, 2.21, 0), V$1(-0.19, 2.26, 0.38)], TABLEAU = [V$1(-0.55, 2.24, 0.42), V$1(-0.16, 2.26, 0.41)];
 function kabelListe() {
-  const sig = ["ws", "bn", "gn", "ge", "gr", "rs", "bu", "rt", "sw", "vi", "gr", "rt"];
   const hk = [
     ...Array.from({ length: 22 }, (_, i) => ad(`X30.${i + 1}`, "bn")),
-    ...Array.from({ length: 8 }, (_, i) => ad(`X31.${i + 1}`, i === 0 || i === 4 ? "bu" : "bn")),
+    ...Array.from({ length: 8 }, (_, i) => ad(`X31.${i + 1}`, "sw")),
     ad("K.PE1L", "gnye"),
-    // N blau
+    // schwarz nummeriert (Foto)
     ...Array.from({ length: 9 }, (_, i) => ad(`X32.${i + 1}`, "bn"))
   ];
-  return [
+  const liste = [
     {
       id: "W1",
       name: "Hängekabel vom Schaltschrank (40 Adern, Schirm)",
       mantel: "hk",
       r: 0.011,
       xe: -0.1834,
-      zl: -0.4655,
-      kopf: [V$1(0.25, -0.5, -0.6), V$1(0.25, -0.42, -0.6), V$1(0.25, -0.363, -0.6), V$1(0.592, -0.363, -0.6), V$1(0.592, yR(0.011), -0.6), V$1(0.4, yR(0.011), -0.6), V$1(0.4, yR(0.011), -0.4655)],
+      xf: -0.1834,
+      zl: -0.541,
+      kopf: [V$1(0.25, -0.5, -0.6), V$1(0.25, -0.42, -0.6), V$1(0.25, -0.363, -0.6), V$1(0.592, -0.363, -0.6), V$1(0.592, yR(0.011), -0.6), V$1(0.37, yR(0.011), -0.6), ...joch(0.37, 0.011), V$1(0.37, yR(0.011), 0.541)],
       innen: [V$1(-0.1834, YF + 0.115, -0.356)],
       kern: [V$1(-0.181, YF + 0.1, -0.33), V$1(-0.177, YF + 0.088, -0.265), V$1(-0.175, YF + 0.085, -0.225)],
       adern: hk,
@@ -8481,10 +8763,10 @@ function kabelListe() {
       mantel: "sw",
       r: 4e-3,
       xe: 0.05,
-      zl: -0.405,
-      kopf: [V$1(0.33, 2.53, -0.642), V$1(0.33, 2.53, -0.625), V$1(0.33, yR(4e-3), -0.605), V$1(0.33, yR(4e-3), -0.405)],
-      innen: [V$1(0.05, yF(4e-3), ZD), V$1(0.05, yF(4e-3), -0.16)],
-      adern: [ad("K.37R", "bn"), ad("K.39R", "bu"), ad("K.PE3R", "gnye")]
+      zl: -0.593,
+      kopf: [V$1(0.3435, 2.445, -0.741), V$1(0.3435, 2.44, -0.732), V$1(0.3435, 2.42, -0.722), V$1(0.3435, yR(4e-3), -0.7), ...joch(0.3435, 4e-3), V$1(0.3435, yR(4e-3), 0.593)],
+      innen: [V$1(0.05, yF(4e-3), ZD), V$1(0.05, yF(4e-3), -0.21)],
+      adern: [ad("K.41R", "bn"), ad("K.42R", "bu"), ad("K.PE3R", "gnye")]
     },
     {
       id: "TA1",
@@ -8492,22 +8774,22 @@ function kabelListe() {
       mantel: "sw",
       r: 4e-3,
       xe: 0.038,
-      zl: -0.4145,
-      kopf: [V$1(0.33, 2.53, 0.642), V$1(0.33, 2.53, 0.625), V$1(0.33, yR(4e-3), 0.605), ...joch(0.33, 4e-3), V$1(0.33, yR(4e-3), -0.4145)],
+      zl: -0.69,
+      kopf: [V$1(-0.438, 2.445, 0.741), V$1(-0.438, 2.44, 0.732), V$1(-0.438, 2.42, 0.722), V$1(-0.438, yR(4e-3), 0.7)],
       innen: [V$1(0.038, yF(4e-3), ZD), V$1(0.038, yF(4e-3), -0.17)],
-      adern: [ad("K.36R", "bn"), ad("K.38R", "bu"), ad("K.PE2R", "gnye")]
+      adern: [ad("K.34R", "bn"), ad("K.35R", "bu"), ad("K.PE2R", "gnye")]
     },
     {
       id: "W6.1",
       name: "Leitung Notendschalter S6.1",
       mantel: "gr",
       r: 3e-3,
-      xe: -0.067,
-      zl: -0.4225,
-      kopf: [V$1(0.625, 2.286, 0.78), V$1(0.625, 2.413, 0.78), V$1(0.57, yR(3e-3), 0.78), V$1(0.48, yR(3e-3), 0.78), ...joch(0.48, 3e-3), V$1(0.48, yR(3e-3), -0.4225)],
-      innen: [V$1(-0.067, yF(3e-3), ZD), V$1(-0.067, yF(3e-3), -0.032), V$1(-0.195, yF(3e-3), -0.032)],
-      adern: [ad("X2.4", "bn"), ad("X2.6", "sw"), ad("X2.5", "gnye")],
-      zu: [V$1(0.625, 2.25, 0.78)]
+      xe: -0.459,
+      zl: -0.685,
+      kopf: [V$1(-0.725, 2.286, 0.78), V$1(-0.725, 2.42, 0.75), V$1(-0.69, yR(3e-3), 0.685)],
+      innen: [V$1(-0.459, yF(3e-3), ZD), V$1(-0.459, yF(3e-3), -0.05), V$1(-0.255, yF(3e-3), -0.05)],
+      adern: [ad("X2.3", "sw"), ad("X2.1", "sw"), ad("X2.2", "gnye")],
+      zu: [V$1(-0.725, 2.25, 0.78)]
     },
     {
       id: "W15",
@@ -8515,19 +8797,20 @@ function kabelListe() {
       mantel: "gr",
       r: 55e-4,
       xe: -0.0785,
-      zl: -0.4325,
-      kopf: [GL15, V$1(0.27, yR(55e-4), 0.25), ...joch(0.27, 55e-4), V$1(0.27, yR(55e-4), -0.4325)],
+      xf: -0.1335,
+      zl: -0.5755,
+      kopf: [GL15, V$1(0.27, yR(55e-4), 0.25), V$1(0.325, yR(55e-4), 0.265), V$1(0.325, yR(55e-4), 0.5755)],
       innen: [V$1(-0.0785, yF(55e-4), ZD), V$1(-0.0785, yF(55e-4), -0.135)],
       adern: [
-        ad("X21.1", "sw"),
-        ad("X21.2", "sw"),
+        ad("X21.1", "sw", inBirne(TASTER, GL15)),
+        ad("X21.2", "sw", inBirne(TASTER, GL15)),
         ad("X21.3", "sw", inBirne(S15, GL15)),
-        ad("X21.4", "sw"),
-        ad("X21.5", "sw"),
+        ad("X21.4", "sw", inBirne(S15, GL15)),
+        ad("X21.5", "sw", inBirne(S15, GL15)),
         ad("X21.6", "sw", inBirne(S9, GL15)),
-        ad("X21.7", "sw"),
+        ad("X21.7", "sw", inBirne(DOSE, GL15)),
         ad("X21.8", "gnye", inBirne(V$1(0.2, 2.7, 0.25), GL15)),
-        ad("X21.9", "sw"),
+        ad("X21.9", "sw", inBirne(DOSE, GL15)),
         ad("X22.1", "sw", inBirne(TASTER, GL15)),
         ad("X22.2", "sw"),
         ad("X22.3", "sw"),
@@ -8541,10 +8824,11 @@ function kabelListe() {
       mantel: "gr",
       r: 4e-3,
       xe: -0.089,
-      zl: -0.4425,
-      kopf: [GL775, V$1(0.292, yR(4e-3), 0.25), ...joch(0.292, 4e-3), V$1(0.292, yR(4e-3), -0.4425)],
-      innen: [V$1(-0.089, yF(4e-3), ZD), V$1(-0.089, yF(4e-3), -0.041), V$1(-0.145, yF(4e-3), -0.041)],
-      adern: [ad("X1.4", "bn"), ad("X1.6", "sw"), ad("X1.5", "gnye")],
+      xf: -0.144,
+      zl: -0.565,
+      kopf: [GL775, V$1(0.292, yR(4e-3), 0.25), V$1(0.335, yR(4e-3), 0.25), V$1(0.335, yR(4e-3), 0.565)],
+      innen: [V$1(-0.089, yF(4e-3), ZD), V$1(-0.089, yF(4e-3), -0.041), V$1(-0.17, yF(4e-3), -0.041)],
+      adern: [ad("X1.3", "sw"), ad("X1.1", "sw"), ad("X1.2", "gnye")],
       zu: inBirne(S775, GL775)
     },
     {
@@ -8553,55 +8837,56 @@ function kabelListe() {
       mantel: "gr",
       r: 3e-3,
       xe: -0.098,
-      zl: -0.451,
-      kopf: [V$1(0.44, 2.556, -0.0185), V$1(0.44, 2.5435, -0.04), V$1(0.44, 2.5435, -0.084), V$1(0.44, yR(3e-3), -0.084), V$1(0.44, yR(3e-3), -0.451)],
-      innen: [V$1(-0.098, yF(3e-3), ZD), V$1(-0.098, yF(3e-3), -0.05), V$1(-0.155, yF(3e-3), -0.05)],
-      adern: [ad("X1.1", "bn"), ad("X1.3", "sw"), ad("X1.2", "gnye")],
+      xf: -0.153,
+      zl: -0.5565,
+      kopf: [V$1(0.44, 2.556, 0.0185), V$1(0.44, 2.5445, 0.04), V$1(0.44, 2.5445, 0.06), V$1(0.4, 2.5445, 0.06), V$1(0.4, 2.5445, 0.162), V$1(0.4, yR(3e-3), 0.162), V$1(0.4, yR(3e-3), 0.5565)],
+      innen: [V$1(-0.098, yF(3e-3), ZD), V$1(-0.098, yF(3e-3), -0.05), V$1(-0.135, yF(3e-3), -0.05)],
+      adern: [ad("X1.9", "sw"), ad("X1.7", "sw"), ad("X1.8", "gnye")],
       zu: [V$1(0.44, 2.565, 0)]
     },
     {
       id: "WLG",
-      name: "Leitung Lichtgitter-Steuergerät",
-      mantel: "sw",
-      r: 3e-3,
-      xe: -0.4,
-      zl: -0.415,
-      kopf: [V$1(-0.42, 2.44, -0.5505), V$1(-0.42, 2.44, -0.54), V$1(-0.42, yR(3e-3), -0.525), V$1(-0.42, yR(3e-3), -0.415)],
-      innen: [V$1(-0.4, yF(3e-3), ZD), V$1(-0.4, yF(3e-3), -0.33), V$1(-0.135, yF(3e-3), -0.33)],
-      adern: [ad("K.184L", "bn"), ad("K.183L", "bu"), ad("K.182L", "sw"), ad("K.181L", "gr")]
+      name: "Leitungen Lichtgitter B",
+      mantel: "gr",
+      r: 35e-4,
+      xe: 0.069,
+      zl: -0.524,
+      kopf: [V$1(-0.44, 2.5, -0.7695), V$1(-0.44, 2.5, -0.755), V$1(-0.44, yR(35e-4), -0.72), V$1(-0.487, yR(35e-4), -0.68), ...joch(-0.487, 35e-4), V$1(-0.487, yR(35e-4), 0.524)],
+      innen: [V$1(0.069, yF(35e-4), ZD), V$1(0.069, yF(35e-4), -0.262)],
+      adern: [ad("K.43R", "sw"), ad("K.44R", "sw"), ad("K.45R", "gnye"), ad("K.46R", "sw"), ad("K.47R", "sw"), ad("K.181R", "sw"), ad("K.182R", "sw")]
+    },
+    {
+      id: "WLA",
+      name: "Leitungen Lichtgitter A",
+      mantel: "gr",
+      r: 35e-4,
+      xe: 0.0605,
+      zl: -0.6015,
+      kopf: [V$1(0.16, 2.5, 0.7695), V$1(0.16, 2.5, 0.755), V$1(0.16, yR(35e-4), 0.72), V$1(0.16, yR(35e-4), 0.6015)],
+      innen: [V$1(0.0605, yF(35e-4), ZD), V$1(0.0605, yF(35e-4), -0.2)],
+      adern: [ad("K.36R", "sw"), ad("K.37R", "sw"), ad("K.38R", "gnye"), ad("K.39R", "sw"), ad("K.40R", "sw"), ad("K.183R", "sw"), ad("K.184R", "sw")]
     },
     {
       id: "TA2",
-      name: "Signalleitung Türantrieb A (12 Adern)",
+      name: "Signalleitung Türantrieb A (9 Adern)",
       mantel: "gr",
       r: 45e-4,
       xe: -0.441,
-      zl: -0.4985,
-      kopf: [V$1(0.348, 2.53, 0.642), V$1(0.348, 2.53, 0.625), V$1(0.348, yR(45e-4), 0.605), ...joch(0.348, 45e-4), V$1(0.348, yR(45e-4), -0.4985)],
+      zl: -0.6325,
+      kopf: [V$1(-0.2, 2.445, 0.741), V$1(-0.2, 2.44, 0.732), V$1(-0.2, 2.42, 0.722), V$1(-0.2, yR(45e-4), 0.7), V$1(-0.2, yR(45e-4), 0.6325)],
       innen: [V$1(-0.441, yF(45e-4), ZD), V$1(-0.441, yF(45e-4), -0.125)],
-      adern: ["X6.1", "X6.2", "X6.3", "X6.4", "X6.5", "X6.9", "X7.1", "X7.2", "X7.3", "X7.4", "X7.5", "X7.6"].map((p, i) => ad(p, sig[i]))
-    },
-    {
-      id: "W8",
-      name: "Leitung Riegelmagnete",
-      mantel: "gr",
-      r: 35e-4,
-      xe: -0.4315,
-      zl: -0.4895,
-      kopf: [V$1(0.364, 2.53, 0.642), V$1(0.364, 2.53, 0.625), V$1(0.364, yR(35e-4), 0.605), ...joch(0.364, 35e-4), V$1(0.364, yR(35e-4), -0.4895)],
-      innen: [V$1(-0.4315, yF(35e-4), ZD), V$1(-0.4315, yF(35e-4), -0.19)],
-      adern: [ad("X8.1", "bn"), ad("X8.2", "bu"), ad("X8.3", "sw"), ad("X8.4", "gr")]
+      adern: ["X6.1", "X6.2", "X6.3", "X6.4", "X6.5", "X6.6", "X7.1", "X7.2", "X7.3"].map((p) => ad(p, "sw"))
     },
     {
       id: "TB2",
-      name: "Signalleitung Türantrieb B (12 Adern)",
+      name: "Signalleitung Türantrieb B (9 Adern)",
       mantel: "gr",
       r: 45e-4,
       xe: -0.451,
-      zl: -0.5085,
-      kopf: [V$1(0.348, 2.53, -0.642), V$1(0.348, 2.53, -0.625), V$1(0.348, yR(45e-4), -0.605), V$1(0.348, yR(45e-4), -0.5085)],
+      zl: -0.524,
+      kopf: [V$1(0.3525, 2.445, -0.741), V$1(0.3525, 2.44, -0.732), V$1(0.3525, 2.42, -0.722), V$1(0.3525, yR(45e-4), -0.7), ...joch(0.3525, 45e-4), V$1(0.3525, yR(45e-4), 0.524)],
       innen: [V$1(-0.451, yF(45e-4), ZD), V$1(-0.451, yF(45e-4), -0.255)],
-      adern: ["X10.1", "X10.2", "X10.3", "X10.4", "X10.5", "X10.9", "X9.1", "X9.2", "X9.3", "X9.4", "X9.5", "X9.6"].map((p, i) => ad(p, sig[i]))
+      adern: ["X10.1", "X10.2", "X10.3", "X10.4", "X10.5", "X10.6", "X9.1", "X9.2", "X9.3"].map((p) => ad(p, "sw"))
     },
     {
       id: "W25",
@@ -8609,9 +8894,10 @@ function kabelListe() {
       mantel: "sw",
       r: 3e-3,
       xe: -0.415,
-      zl: -0.43,
+      xf: -0.425,
+      zl: -0.6175,
       ohneFall: true,
-      kopf: [V$1(-0.712, 2.311, 0.1), V$1(-0.712, 2.405, 0.1), V$1(-0.66, yR(3e-3), 0.1), V$1(-0.59, yR(3e-3), 0.1), ...joch(-0.59, 3e-3), V$1(-0.59, yR(3e-3), -0.43)],
+      kopf: [V$1(-0.712, 2.311, 0.1), V$1(-0.724, 2.34, 0.105), V$1(-0.724, 2.425, 0.13), V$1(-0.66, yR(3e-3), 0.13), V$1(-0.51, yR(3e-3), 0.13), V$1(-0.51, yR(3e-3), 0.6175)],
       innen: [V$1(-0.4, YF + 0.16, -0.3), V$1(-0.27, YF + 0.15, -0.225), V$1(-0.2124, YF + 0.1, -0.185), V$1(-0.2124, YF + 0.0385, -0.1726)],
       adern: []
     },
@@ -8620,12 +8906,13 @@ function kabelListe() {
       name: "Leitung Fangschalter S7.1",
       mantel: "gr",
       r: 3e-3,
-      xe: -0.459,
-      zl: -0.42,
-      kopf: [V$1(-0.69, 2.445, 0.14), V$1(-0.67, 2.432, 0.14), V$1(-0.645, yR(3e-3), 0.14), V$1(-0.57, yR(3e-3), 0.14), ...joch(-0.57, 3e-3), V$1(-0.57, yR(3e-3), -0.42)],
-      innen: [V$1(-0.459, yF(3e-3), ZD), V$1(-0.459, yF(3e-3), -0.05), V$1(-0.255, yF(3e-3), -0.05)],
-      adern: [ad("X2.1", "bn"), ad("X2.3", "sw"), ad("X2.2", "gnye")],
-      zu: [V$1(-0.705, 2.45, 0.14)]
+      xe: -0.067,
+      xf: -0.122,
+      zl: -0.585,
+      kopf: [V$1(0.6, -0.375, 0.14), V$1(0.585, -0.34, 0.178), V$1(0.585, 2.435, 0.178), V$1(0.578, 2.43, 0.13), V$1(0.54, yR(3e-3), 0.13), V$1(0.4085, yR(3e-3), 0.13), V$1(0.4085, yR(3e-3), 0.585)],
+      innen: [V$1(-0.067, yF(3e-3), ZD), V$1(-0.067, yF(3e-3), -0.032), V$1(-0.195, yF(3e-3), -0.032)],
+      adern: [ad("X2.6", "sw"), ad("X2.4", "sw"), ad("X2.5", "gnye")],
+      zu: [V$1(0.605, -0.375, 0.14)]
     },
     {
       id: "W120.1",
@@ -8633,8 +8920,8 @@ function kabelListe() {
       mantel: "sw",
       r: 3e-3,
       xe: -0.4655,
-      zl: -0.405,
-      kopf: [V$1(-0.665, 2.716, 0.855), V$1(-0.64, 2.716, 0.855), V$1(-0.64, 2.7, 0.812), V$1(-0.64, yR(3e-3), 0.8), V$1(-0.55, yR(3e-3), 0.8), ...joch(-0.55, 3e-3), V$1(-0.55, yR(3e-3), -0.405)],
+      zl: -0.6405,
+      kopf: [V$1(-0.54, 2.4, 0.84), V$1(-0.515, 2.41, 0.84), V$1(-0.5025, 2.425, 0.832), V$1(-0.5025, yR(3e-3), 0.8), V$1(-0.5025, yR(3e-3), 0.6405)],
       innen: [V$1(-0.4655, yF(3e-3), ZD), V$1(-0.4655, yF(3e-3), -0.042), V$1(-0.3, yF(3e-3), -0.042)],
       adern: [ad("X3.1", "bn"), ad("X3.3", "sw"), ad("X3.2", "gnye")],
       zu: [V$1(-0.7, 2.72, 0.855)]
@@ -8645,8 +8932,8 @@ function kabelListe() {
       mantel: "sw",
       r: 3e-3,
       xe: -0.472,
-      zl: -0.437,
-      kopf: [V$1(-0.665, 2.716, -0.855), V$1(-0.64, 2.716, -0.855), V$1(-0.64, 2.7, -0.812), V$1(-0.64, yR(3e-3), -0.8), V$1(-0.61, yR(3e-3), -0.8), V$1(-0.61, yR(3e-3), -0.437)],
+      zl: -0.6245,
+      kopf: [V$1(-0.54, 2.4, -0.84), V$1(-0.515, 2.41, -0.84), V$1(-0.5025, 2.425, -0.832), V$1(-0.5025, yR(3e-3), -0.8), ...joch(-0.5025, 3e-3), V$1(-0.5025, yR(3e-3), 0.6245)],
       innen: [V$1(-0.472, yF(3e-3), ZD), V$1(-0.472, yF(3e-3), -0.034), V$1(-0.29, yF(3e-3), -0.034)],
       adern: [ad("X3.4", "bn"), ad("X3.6", "sw"), ad("X3.5", "gnye")],
       zu: [V$1(-0.7, 2.72, -0.855)]
@@ -8657,10 +8944,11 @@ function kabelListe() {
       mantel: "gr",
       r: 35e-4,
       xe: -0.29,
-      zl: -0.425,
-      kopf: [V$1(-0.18, 2.432, -0.49), V$1(-0.18, 2.416, -0.48), V$1(-0.2, yR(35e-4), -0.46), V$1(-0.25, yR(35e-4), -0.425)],
+      xf: -0.265,
+      zl: -0.61,
+      kopf: [V$1(-0.18, 2.432, -0.49), V$1(-0.18, 2.422, -0.48), V$1(-0.2, yR(35e-4), -0.46), V$1(-0.2, yR(35e-4), -0.36), V$1(-0.495, yR(35e-4), -0.36), ...joch(-0.495, 35e-4), V$1(-0.495, yR(35e-4), 0.61)],
       innen: [V$1(-0.29, YF + 0.045, ZD), V$1(-0.29, YF + 0.045, -0.3)],
-      adern: [ad("X13.1", "rt"), ad("X13.2", "bu"), ad("X13.3", "gn"), ad("X13.4", "ge"), ad("X20.3", "ws"), ad("X20.4", "bn")]
+      adern: [ad("X13.1", "gn"), ad("X13.2", "ge"), ad("X13.3", "bn"), ad("X13.4", "ws"), ad("X17.4", "sw"), ad("X17.3", "sw")]
     },
     // 24 V gepuffert, Notruftaster, Leitung a/b vom Gateway
     {
@@ -8668,11 +8956,12 @@ function kabelListe() {
       name: "Busleitung zum Fahrkorbtableau",
       mantel: "vi",
       r: 3e-3,
-      xe: -0.33,
+      xe: -0.25,
+      xf: -0.24,
       zl: null,
       gland: false,
-      kopf: [V$1(-0.33, 2.3, -0.408), V$1(-0.33, 2.43, -0.408)],
-      innen: [V$1(-0.33, YF + 0.045, ZD), V$1(-0.33, YF + 0.045, -0.3)],
+      kopf: [V$1(-0.16, 2.3, 0.408), V$1(-0.16, 2.43, 0.408)],
+      innen: [V$1(-0.25, YF + 0.045, ZD), V$1(-0.3, YF + 0.045, -0.3)],
       adern: [ad("X12.1", "rt"), ad("X12.2", "sw")],
       zu: TABLEAU
     },
@@ -8681,15 +8970,23 @@ function kabelListe() {
       name: "Leitung Lichtdecke und Lüfter",
       mantel: "hell",
       r: 35e-4,
-      xe: -0.108,
+      xe: -0.21,
+      xf: -0.21,
       zl: null,
       gland: false,
-      kopf: [V$1(-0.108, 2.3, -0.409), V$1(-0.108, 2.43, -0.409)],
-      innen: [V$1(-0.108, yF(35e-4), ZD), V$1(-0.108, yF(35e-4), -0.19)],
+      kopf: [V$1(-0.19, 2.3, 0.408), V$1(-0.19, 2.43, 0.408)],
+      innen: [V$1(-0.21, yF(35e-4), ZD), V$1(-0.21, yF(35e-4), -0.3), V$1(-0.108, yF(35e-4), -0.3), V$1(-0.108, yF(35e-4), -0.19)],
       adern: [ad("X19.1", "bn"), ad("X19.3", "bu"), ad("X19.2", "gnye"), ad("X19.4", "sw"), ad("X19.6", "bu")],
       zu: E10
     }
   ];
+  return liste.map((k2) => {
+    var _a3;
+    return { ...k2, kopf: k2.kopf.map(G), zu: (_a3 = k2.zu) == null ? void 0 : _a3.map(G), adern: k2.adern.map((a) => {
+      var _a4;
+      return { ...a, zu: (_a4 = a.zu) == null ? void 0 : _a4.map(G) };
+    }) };
+  });
 }
 function buildInspektion(w, c) {
   const std2 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
@@ -8746,14 +9043,18 @@ function buildInspektion(w, c) {
   };
   const UNSICHT = new THREE.MeshBasicMaterial({ visible: false });
   const kasten = new THREE.Group(), innen = new THREE.Group(), deckel2 = new THREE.Group();
-  c.add(kasten, innen, deckel2);
-  const tK = new Teile(), tI = new Teile(), tD = new Teile();
+  const dreh = new THREE.Group();
+  dreh.position.x = -0.4;
+  dreh.rotation.y = Math.PI;
+  dreh.add(kasten, innen, deckel2);
+  c.add(dreh);
+  const tW = new Teile(), tK = new Teile(), tI = new Teile(), tD = new Teile();
   const adern = /* @__PURE__ */ new Map();
   const ader2 = (n, pts) => {
     if (!n) return;
     let a = adern.get(n);
     if (!a) adern.set(n, a = []);
-    a.push(duenn(pts));
+    a.push(duenn(pts).map(G));
   };
   const pins = /* @__PURE__ */ new Map();
   const pin = (id) => {
@@ -8778,6 +9079,7 @@ function buildInspektion(w, c) {
     return l;
   };
   const sim2 = w.sim, L = () => liveNetze(sim2);
+  const k5an = () => L().has("DC.X30") && (sim2.carDoor.A >= 1 || sim2.carDoor.B >= 1);
   const v = (n) => spannung(sim2, NETZE.get(n), L().has(n));
   const yS0 = EIN - 0.0225, yS1 = EIN + 0.0225, xm = (X0$1 + X1) / 2, zm = (Z0 + Z1) / 2;
   tK.box(M2.blau, xm, Y0 + T / 2, zm, X1 - X0$1, T, Z1 - Z0);
@@ -8802,17 +9104,16 @@ function buildInspektion(w, c) {
     for (const dx of [-0.015, 0.015]) tK.cyl(M2.zinn, x + dx, ROOF + 4e-3, Z0 + 0.045, 35e-4, 2e-3, "y", 6);
   }
   for (const x of [X0$1 + 0.07, X1 - 0.07]) {
-    tK.box(M2.galv, x, 2.523, 0.0815, 0.035, 0.036, 3e-3);
-    tK.cyl(M2.zinn, x, 2.518, 0.084, 4e-3, 3e-3, "z", 6);
+    tK.box(M2.galv, x, 2.5425, 0.125, 0.035, 3e-3, 0.03);
+    tK.cyl(M2.zinn, x, 2.5455, 0.13, 4e-3, 3e-3, "y", 6);
   }
-  const TX = [-0.1695, -0.1195], TY = Y0 + 0.09;
+  const TX = [-0.1195, -0.1695], TY = Y0 + 0.09;
   tK.box(M2.gelb, -0.1445, Y0 + 0.098, Z1 + 1e-3, 0.11, 0.075, 2e-3);
   TX.forEach((x, i) => {
     tK.cyl(M2.schwarz, x, TY, Z1 + 5e-3, 0.0175, 6e-3, "z", 20);
     tK.cyl(i ? M2.gruenKnopf : M2.gelbKnopf, x, TY, Z1 + 0.011, 0.0135, 8e-3, "z", 20);
   });
-  schild(kasten, ["Notruf"], TX[0], Y0 + 0.122, Z1 + 22e-4, 0.045, 0.011, "#f2c200", "#111", 26, false);
-  schild(kasten, ["Schachtlicht"], TX[1], Y0 + 0.122, Z1 + 22e-4, 0.045, 0.011, "#f2c200", "#111", 26, false);
+  for (const [i, s] of ["Notruf", "Schachtlicht"].entries()) schild(kasten, [s], TX[i], Y0 + 0.122, Z1 + 22e-4, 0.045, 0.011, "#f2c200", "#111", 26, false).rotation.z = Math.PI;
   deckel2.position.set(0, LY, LZ);
   const LW = X1 - X0$1 + 6e-3, LD = Z1 - LZ + 4e-3;
   tD.box(M2.blau, xm, 1e-3, LD / 2, LW, 2e-3, LD);
@@ -8923,8 +9224,8 @@ function buildInspektion(w, c) {
   for (const [, bv, steckt] of JUMPER) {
     const p = B(0.25, bv);
     tI.box(M2.schwarz, p.x, BY + 125e-5, p.z, 5e-3, 25e-4, 25e-4);
-    if (steckt) tI.box(M2.gelb, p.x, BY + 4e-3, p.z, 46e-4, 3e-3, 28e-4);
-    else for (const dx of [-127e-5, 127e-5]) tI.box(M2.gold, p.x + dx, BY + 45e-4, p.z, 6e-4, 4e-3, 6e-4);
+    if (steckt !== false) tI.box(M2.gelb, p.x - (steckt ? 0 : 25e-4), BY + 4e-3, p.z, 46e-4, 3e-3, 28e-4);
+    if (!steckt) for (const dx of [-127e-5, 127e-5]) tI.box(M2.gold, p.x + dx, BY + 45e-4, p.z, 6e-4, 4e-3, 6e-4);
   }
   const leds = /* @__PURE__ */ new Map();
   const led2 = (id, farbe2, p, gr = [3e-3, 16e-4, 15e-4]) => {
@@ -8934,20 +9235,20 @@ function buildInspektion(w, c) {
   };
   for (const [id, , bu, bv, f2] of LED_POS) led2(id, f2, B(bu, bv));
   const zR0 = -0.292, zR1 = -4e-3, zRm = (zR0 + zR1) / 2, lR = zR1 - zR0;
-  tI.box(M2.galv, RX$2, YF + 5e-4, zRm, 0.025, 1e-3, lR);
+  tI.box(M2.galv, RX$1, YF + 5e-4, zRm, 0.025, 1e-3, lR);
   for (const s of [-1, 1]) {
-    tI.box(M2.galv, RX$2 + s * 0.0125, YF + 375e-5, zRm, 1e-3, 75e-4, lR);
-    tI.box(M2.galv, RX$2 + s * 0.015, RY - 5e-4, zRm, 5e-3, 1e-3, lR);
+    tI.box(M2.galv, RX$1 + s * 0.0125, YF + 375e-5, zRm, 1e-3, 75e-4, lR);
+    tI.box(M2.galv, RX$1 + s * 0.015, RY - 5e-4, zRm, 5e-3, 1e-3, lR);
   }
-  for (const z of [zR0 + 5e-3, zR1 - 4e-3]) tI.cyl(M2.zinn, RX$2, YF + 12e-4, z, 26e-4, 14e-4);
+  for (const z of [zR0 + 5e-3, zR1 - 4e-3]) tI.cyl(M2.zinn, RX$1, YF + 12e-4, z, 26e-4, 14e-4);
   const z5 = -0.2771;
-  tI.box(M2.grauKl, RX$2, RY + 0.011, z5, 0.06, 0.022, 0.0158);
-  tI.box(M2.relaisBlau, RX$2, RY + 0.038, z5, 0.028, 0.032, 0.0128);
-  tI.box(M2.galv, RX$2, RY + 0.055, z5, 3e-3, 3e-3, 0.0135);
-  led2("k5", 3133519, V$1(RX$2 + 8e-3, RY + 0.054, z5));
-  for (const s of [-1, 1]) for (const [dz, nm] of [[4e-3, s < 0 ? "K5.11" : "K5.A1"], [-4e-3, s < 0 ? "K5.14" : "K5.A2"]]) {
-    tI.cyl(M2.zinn, RX$2 + s * 0.024, RY + 0.0222, z5 + dz, 18e-4, 1e-3, "y", 8);
-    pins.set(nm, { p: V$1(RX$2 + s * 0.03, RY + 8e-3, z5 + dz), o: V$1(s, 0, 0) });
+  tI.box(M2.relaisBlau, RX$1, RY + 0.011, z5, 0.06, 0.022, 0.0158);
+  tI.box(M2.relaisBlau, RX$1, RY + 0.038, z5, 0.028, 0.032, 0.0128);
+  tI.box(M2.galv, RX$1, RY + 0.055, z5, 3e-3, 3e-3, 0.0135);
+  led2("k5", 3133519, V$1(RX$1 + 8e-3, RY + 0.054, z5));
+  for (const [nm, s, h, dz] of [["A1", -1, 8e-3, 4e-3], ["A2", -1, 8e-3, -4e-3], ["11", 1, 5e-3, 4e-3], ["21", 1, 5e-3, -4e-3], ["14", 1, 0.016, 4e-3], ["24", 1, 0.016, -4e-3]]) {
+    tI.cyl(M2.zinn, RX$1 + s * (h > 0.01 ? 0.019 : 0.025), RY + 0.0222, z5 + dz, 18e-4, 1e-3, "y", 8);
+    pins.set(`K5.${nm}`, { p: V$1(RX$1 + s * 0.03, RY + h, z5 + dz), o: V$1(s, 0, 0) });
   }
   const klZ = /* @__PURE__ */ new Map();
   let zk = -0.2692;
@@ -8956,26 +9257,26 @@ function buildInspektion(w, c) {
     zk += KP;
     klZ.set(id || `leer${zc}`, zc);
     if (art === "end") {
-      tI.box(M2.schwarz, RX$2, RY + 0.025, zc, 0.05, 0.05, KP - 1e-3);
+      tI.box(M2.grauKl, RX$1, RY + 0.025, zc, 0.05, 0.05, KP - 1e-3);
       continue;
     }
     const mat = art === "blau" ? M2.blauKl : art === "pe" ? M2.gruenKl : M2.grauKl;
-    tI.box(mat, RX$2, RY + 0.023, zc, 0.024, 0.046, wz);
+    tI.box(mat, RX$1, RY + 0.023, zc, 0.024, 0.046, wz);
     for (const s of [-1, 1]) {
-      tI.box(mat, RX$2 + s * 0.021, RY + 0.017, zc, 0.018, 0.034, wz);
+      tI.box(mat, RX$1 + s * 0.021, RY + 0.017, zc, 0.018, 0.034, wz);
       if (art === "leer") continue;
-      tI.box(M2.loch, RX$2 + s * 0.021, RY + 0.0341, zc, 55e-4, 3e-4, 55e-4);
-      tI.cyl(M2.zinn, RX$2 + s * 0.021, RY + 0.0325, zc, 21e-4, 12e-4, "y", 10);
-      tI.box(M2.loch, RX$2 + s * 0.0301, RY + 0.012, zc, 3e-4, 45e-4, 45e-4);
-      pins.set(`K.${id}${s < 0 ? "L" : "R"}`, { p: V$1(RX$2 + s * 0.03, RY + 0.012, zc), o: V$1(s, 0, 0) });
+      tI.box(M2.loch, RX$1 + s * 0.021, RY + 0.0341, zc, 55e-4, 3e-4, 55e-4);
+      tI.cyl(M2.zinn, RX$1 + s * 0.021, RY + 0.0325, zc, 21e-4, 12e-4, "y", 10);
+      tI.box(M2.loch, RX$1 + s * 0.0301, RY + 0.012, zc, 3e-4, 45e-4, 45e-4);
+      pins.set(`K.${id}${s < 0 ? "L" : "R"}`, { p: V$1(RX$1 + s * 0.03, RY + 0.012, zc), o: V$1(s, 0, 0) });
     }
-    if (art === "pe") tI.box(M2.gelb, RX$2, RY + 0.023, zc, 0.0605, 6e-3, wz + 4e-4);
+    if (art === "pe") tI.box(M2.gelb, RX$1, RY + 0.023, zc, 0.0605, 6e-3, wz + 4e-4);
   }
-  for (const [a, b] of [["36", "37"], ["38", "39"]]) tI.box(M2.rot, RX$2 - 75e-4, RY + 0.0475, (klZ.get(a) + klZ.get(b)) / 2, 4e-3, 3e-3, 2 * KP - 2e-3);
+  KAMM.forEach(([a, b], i) => tI.box(M2.rot, RX$1 - (i % 2 && i < 4 ? 0.0105 : 55e-4), RY + 0.0475, (klZ.get(a) + klZ.get(b)) / 2, 4e-3, 3e-3, Math.abs(klZ.get(a) - klZ.get(b)) + KP - 2e-3));
   const zK0 = -0.2692, zK1 = zk;
   const markMat = new THREE.MeshStandardMaterial({ color: 16053488, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1 });
   const mark = new THREE.Mesh(new THREE.PlaneGeometry(0.012, zK1 - zK0).rotateX(-Math.PI / 2), markMat);
-  mark.position.set(RX$2 + 4e-3, RY + 0.0462, (zK0 + zK1) / 2);
+  mark.position.set(RX$1 + 4e-3, RY + 0.0462, (zK0 + zK1) / 2);
   mark.userData.noHit = true;
   mark.raycast = () => {
   };
@@ -9017,6 +9318,11 @@ function buildInspektion(w, c) {
     const q = pin(id);
     tI.stab(M2.rot, q.p.clone().addScaledVector(q.o, 5e-4), q.p.clone().addScaledVector(q.o, 55e-4), q.o.y > 0.5 ? 15e-4 : 18e-4, 8);
   };
+  const einNetz = (a, b) => {
+    const n = netzAn(a), m = netzAn(b);
+    if (n && m && n !== m) throw new Error(`Inspektionskasten: ${a} (${n}) und ${b} (${m}) verbunden`);
+    return n ?? m;
+  };
   const draht = (a, b, f2, hMid = 0.035, via = []) => {
     const A = anfahrt(a), Bq = anfahrt(b), pts = [A.end, A.a1, A.a2, ...via, Bq.a2, Bq.a1, Bq.end];
     if (!via.length) {
@@ -9027,20 +9333,20 @@ function buildInspektion(w, c) {
     tI.rohr(ADER[f2], pts, 13e-4, 5);
     huelse(a);
     huelse(b);
-    const n = netzAn(a);
-    if (n && n === netzAn(b)) ader2(n, pts);
+    ader2(einNetz(a, b), pts);
   };
-  const bruecke = (a, b) => {
+  const bruecke = (a, b, f2 = "rt") => {
     const A = pin(a), Bq = pin(b), h = UP.clone().multiplyScalar(4e-3);
     const pts = [A.p.clone().addScaledVector(A.o, 3e-3), A.p.clone().addScaledVector(A.o, 0.011).add(h), Bq.p.clone().addScaledVector(Bq.o, 0.011).add(h), Bq.p.clone().addScaledVector(Bq.o, 3e-3)];
-    tI.rohr(ADER.rt, pts, 11e-4, 5);
+    tI.rohr(ADER[f2], pts, 11e-4, 5);
     huelse(a);
     huelse(b);
-    ader2(netzAn(a), pts);
+    ader2(einNetz(a, b), pts);
   };
   const kab = kabelListe(), pfade = [];
   for (const k2 of kab) {
-    const ende = k2.zl === null ? [V$1(k2.xe, EIN, zW(k2.r))] : [V$1(k2.xe, yR(k2.r), k2.zl), V$1(k2.xe, yR(k2.r), zW(k2.r)), V$1(k2.xe, EIN, zW(k2.r))];
+    const xf = k2.xf ?? k2.xe, fall = [...k2.xf === void 0 ? [] : [V$1(xf, 2.52, zW(k2.r)), V$1(k2.xe, EIN - 0.04, zW(k2.r))], V$1(k2.xe, EIN, zW(k2.r))];
+    const ende = k2.zl === null ? fall : [V$1(xf, yR(k2.r), k2.zl), V$1(xf, yR(k2.r), zW(k2.r)), ...fall];
     const roh = [...k2.kopf, ...ende, V$1(k2.xe, EIN, -0.374), ...k2.ohneFall ? [] : [V$1(k2.xe, EIN - 0.028, ZD)], ...k2.innen];
     pfade.push({ id: k2.id, pts: dicht(rund(roh, Math.max(0.02, k2.r * 4))), r: k2.r });
   }
@@ -9090,42 +9396,59 @@ function buildInspektion(w, c) {
       if (nz) ader2(nz, [...a.zu ?? k2.zu ?? [], ...pts, ...core]);
     });
   });
-  draht("X18.4", "K.36L", "sw");
-  draht("X18.5", "K.38L", "bu");
+  draht("X18.4", "K.34L", "bn");
+  draht("X18.4", "K.41L", "bn", 0.04);
+  draht("X18.5", "K.35L", "bu");
+  draht("X18.5", "K.42L", "bu", 0.04);
   draht("X18.1", "K.PE2L", "gnye");
-  draht("X19.7", "K.11L", "sw", 0.03);
-  draht("X19.9", "K.12L", "bu", 0.03);
-  const umsEnde = [V$1(0.038, YF + 0.04, -0.03), V$1(0.02, YF + 0.06, 0.012), V$1(-0.06, YF + 0.05, 0.03)];
-  draht("K.11R", "NT.L", "sw", 0, umsEnde);
-  draht("K.12R", "NT.N", "bu", 0, umsEnde.map((p) => p.clone().add(V$1(3e-3, 4e-3, 4e-3))));
+  draht("X6.7", "K.39L", "rt", 0.05);
+  draht("X6.8", "K.40L", "rs", 0.053);
+  draht("X10.7", "K.46L", "rt", 0.05);
+  draht("X10.8", "K.47L", "rs", 0.053);
+  draht("X24.7", "K.181L", "rs", 0.05);
+  draht("X24.5", "K.183L", "rs", 0.053);
+  draht("X24.9", "K5.A1", "rt", 0.05);
+  draht("X24.3", "K5.A2", "rs", 0.053);
+  const ums = (d) => [V$1(0.034, YF + 0.03 + d, -0.297 - d), V$1(-0.05, YF + 0.05 + d, -0.3 - d)];
+  draht("K5.14", "X24.6", "rs", 0, [...ums(0), V$1(-0.24, YF + 0.045, -0.25)]);
+  draht("K5.24", "X24.4", "rs", 0, [...ums(3e-3), V$1(-0.24, YF + 0.048, -0.253)]);
+  draht("K5.11", "K.182L", "rs", 0, ums(6e-3));
+  draht("K5.21", "K.184L", "rs", 0, ums(9e-3));
+  const zumNt = (d) => [V$1(-0.105 + d, YF + 0.034, -0.08), V$1(-0.125 + d, YF + 0.034, 5e-3)];
+  draht("X19.7", "NT.L", "sw", 0, zumNt(0));
+  draht("X19.9", "NT.N", "bu", 0, zumNt(4e-3));
   draht("K.PE3L", "NT.PE", "gnye", 0.025);
-  draht("NT.P", "K.1L", "dbu", 0.025);
-  draht("NT.M", "K.2L", "dbu", 0.025);
-  draht("K.1R", "K.184R", "dbu", 0, [V$1(0.035, YF + 0.026, -0.12), V$1(0.034, YF + 0.03, -0.24)]);
-  draht("K.2R", "K.183R", "dbu", 0, [V$1(0.032, YF + 0.03, -0.12), V$1(0.031, YF + 0.034, -0.235)]);
-  draht("K.182R", "K5.A1", "dbu", 0.06);
-  draht("K.183R", "K5.A2", "dbu", 0.064);
-  draht("X24.8", "K5.11", "dbu", 0, [V$1(-0.24, YF + 0.04, -0.245), V$1(-0.13, YF + 0.052, -0.29)]);
-  draht("K5.14", "X24.1", "dbu", 0, [V$1(-0.13, YF + 0.056, -0.296), V$1(-0.27, YF + 0.042, -0.25)]);
+  draht("NT.P", "K.1L", "sw", 0.025);
+  draht("NT.M", "K.12L", "sw", 0.025);
   draht("X26.1", "TN.13", "dbu", 0.055);
   draht("X26.2", "TN.14", "dbu", 0.058);
   draht("X26.3", "TS.13", "rt", 0.061);
   draht("X26.4", "TS.14", "rt", 0.064);
   draht("K.PE1R", "PE.B", "gnye", 0, [V$1(0.05, YF + 0.04, -0.15), V$1(0.06, YF + 0.12, -0.28)]);
-  bruecke("X1.7", "X1.9");
+  bruecke("X1.4", "X1.6");
   bruecke("X20.1", "X20.2");
+  bruecke("X27.1", "X27.2", "bn");
+  bruecke("X27.2", "X27.4", "bn");
+  bruecke("X27.5", "X27.6", "bn");
   const fuss = (id) => {
     const q = pin(id);
     return (q.o.y > 0.5 ? q.p.clone() : q.p.clone().addScaledVector(q.o, -5e-3)).setY(BY + 4e-4);
   };
   const BAHN = [
-    ["X32.8", "X21.3"],
-    ["X21.6", "X1.1"],
-    ["X1.3", "X1.4"],
-    ["X1.6", "X1.7"],
-    ["X1.9", "X2.1"],
-    ["X2.3", "X2.4"],
-    ["X2.6", "X32.4"],
+    ["X32.7", "X27.5"],
+    ["X27.6", "X21.3"],
+    ["X32.5", "X27.1"],
+    ["X27.2", "X21.1"],
+    ["X27.4", "X21.2"],
+    ["X32.9", "X27.7"],
+    ["X32.8", "X21.4"],
+    ["X21.5", "X1.1"],
+    ["X21.6", "X1.9"],
+    ["X1.7", "X1.6"],
+    ["X1.4", "X1.3"],
+    ["X1.1", "X2.6"],
+    ["X2.4", "X2.3"],
+    ["X2.1", "X32.4"],
     ["X32.3", "X3.6"],
     ["X3.4", "X3.3"],
     ["X3.3", "X32.2"],
@@ -9140,42 +9463,50 @@ function buildInspektion(w, c) {
     ["X19.6", "X19.9"],
     ["X30.1", "X30.22"],
     ["X30.1", "X22.1"],
-    ["X30.1", "X24.8"],
+    ["X30.1", "X24.9"],
+    ["X24.9", "X6.7"],
+    ["X24.9", "X10.7"],
+    ["X30.10", "X11.3"],
+    ["X31.8", "X26.4"],
+    ["X31.7", "X26.3"],
+    ["X31.6", "X21.9"],
+    ["X31.5", "X21.7"],
     ["X30.11", "X30.12"],
-    ["X30.12", "X24.9"],
+    ["X30.12", "X24.1"],
     ["X30.2", "X12.1"],
     ["X30.14", "X12.2"],
     ["X18.1", "X19.2"],
+    ["X18.1", "X21.8"],
     ["X19.2", "X19.5"],
     ["X19.5", "X19.8"]
   ];
   for (const [a, b] of BAHN) {
     const pa2 = fuss(a), pb = fuss(b);
-    ader2(netzAn(a), [pa2, V$1(pb.x, pa2.y, pa2.z), pb]);
+    ader2(einNetz(a, b), [pa2, V$1(pb.x, pa2.y, pa2.z), pb]);
   }
   for (const [id] of REIHE) {
     const n = netzAn(`K.${id}`);
     if (n && pins.has(`K.${id}L`)) ader2(n, [pin(`K.${id}L`).p, pin(`K.${id}R`).p]);
   }
-  for (const [a, b] of [["36", "37"], ["38", "39"], ["PE1", "PE2"], ["PE2", "PE3"]]) ader2(netzAn(`K.${a}`), [V$1(RX$2, RY + 0.012, klZ.get(a)), V$1(RX$2, RY + 0.012, klZ.get(b))]);
-  ader2("SK.4", [S15, V$1(0.25, 2.75, 0.29), S9]);
-  tK.box(M2.galv, 0.25, -0.395, -0.618, 0.045, 0.09, 4e-3);
-  tK.box(M2.galv, 0.25, -0.352, -0.6, 0.045, 4e-3, 0.04);
-  tK.add(M2.schwarz, new THREE.TorusGeometry(0.0125, 3e-3, 6, 20).rotateX(Math.PI / 2).translate(0.25, -0.43, -0.6));
-  tK.box(M2.galv, 0.25, -0.43, -0.612, 8e-3, 8e-3, 0.012);
-  tK.add(M2.schwarz, new THREE.TorusGeometry(0.0125, 3e-3, 6, 20).rotateY(Math.PI / 2).translate(0.47, -0.363, -0.6));
-  tK.box(M2.galv, 0.47, -0.3555, -0.6, 0.01, 0.011, 0.03);
-  for (const x of [-0.33, -0.108]) {
+  for (const [a, b] of [...KAMM, ["45", "38"], ["38", "PE1"], ["PE1", "PE2"], ["PE2", "PE3"]]) ader2(einNetz(`K.${a}`, `K.${b}`), [V$1(RX$1, RY + 0.012, klZ.get(a)), V$1(RX$1, RY + 0.012, klZ.get(b))]);
+  ader2("SK.4", [S15, V$1(0.25, 2.75, 0.29), S9].map(G));
+  tW.box(M2.galv, 0.25, -0.395, -0.618, 0.045, 0.09, 4e-3);
+  tW.box(M2.galv, 0.25, -0.352, -0.6, 0.045, 4e-3, 0.04);
+  tW.add(M2.schwarz, new THREE.TorusGeometry(0.0125, 3e-3, 6, 20).rotateX(Math.PI / 2).translate(0.25, -0.43, -0.6));
+  tW.box(M2.galv, 0.25, -0.43, -0.612, 8e-3, 8e-3, 0.012);
+  tW.add(M2.schwarz, new THREE.TorusGeometry(0.0125, 3e-3, 6, 20).rotateY(Math.PI / 2).translate(0.47, -0.363, -0.6));
+  tW.box(M2.galv, 0.47, -0.3555, -0.6, 0.01, 0.011, 0.03);
+  for (const x of [-0.24, -0.21]) {
     tK.add(M2.gummi, new THREE.TorusGeometry(75e-4, 3e-3, 6, 16).rotateX(Math.PI / 2).translate(x, ROOF + 15e-4, -0.4085));
     tK.cyl(M2.loch, x, ROOF + 2e-4, -0.4085, 65e-4, 4e-4, "y", 14);
   }
   const s192 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.042, 0.035), std2(9343382, 0.5));
   s192.position.set(0.44, 2.541 + 0.021, 0);
   c.add(s192);
-  tK.box(M2.galv, 0.44, 2.5415, 0, 0.07, 3e-3, 0.045);
-  tK.box(M2.gelb, 0.44, 2.5835, 0, 0.03, 2e-3, 0.02);
-  tK.box(M2.schwarz, 0.468, 2.59, 0, 4e-3, 0.035, 4e-3);
-  tK.cyl(M2.schwarz, 0.468, 2.607, 0, 7e-3, 6e-3, "z", 14);
+  tW.box(M2.galv, 0.44, 2.5415, 0, 0.07, 3e-3, 0.045);
+  tW.box(M2.gelb, 0.44, 2.5835, 0, 0.03, 2e-3, 0.02);
+  tW.box(M2.schwarz, 0.468, 2.59, 0, 4e-3, 0.035, 4e-3);
+  tW.cyl(M2.schwarz, 0.468, 2.607, 0, 7e-3, 6e-3, "z", 14);
   w.ankern("S192", s192, "korb");
   w.gliedObj.S192 = s192;
   w.hit(s192, { label: "S192 Arretierung Fahrkorb (Schutzraumstütze)", use: () => {
@@ -9183,21 +9514,15 @@ function buildInspektion(w, c) {
     g.closed = !g.closed;
     w.act.toast(g.closed ? "Stütze eingeklappt: S192 geschlossen" : "Stütze ausgeklappt: S192 offen");
   }, info: () => w.gliedInfo("S192") });
-  tK.box(M2.schwarz, -0.712, 2.26, 0.1, 0.025, 0.1, 0.035);
-  tK.box(M2.galv, -0.6875, 2.26, 0.1, 0.025, 0.04, 3e-3);
-  ziel(kasten, -0.712, 2.26, 0.1, 0.03, 0.105, 0.04, { label: "Positionsgeber (Magnetband)", info: () => ({
+  tW.box(M2.schwarz, -0.712, 2.26, 0.1, 0.025, 0.1, 0.035);
+  tW.box(M2.galv, -0.6875, 2.26, 0.1, 0.025, 0.04, 3e-3);
+  ziel(c, -0.712, 2.26, 0.1, 0.03, 0.105, 0.04, { label: "Positionsgeber (Magnetband)", info: () => ({
     titel: "Positionsgeber am Magnetband",
     zustand: sim2.on() ? `liest die Position: ${sim2.carY.toFixed(3)} m` : "ohne Spannung",
     zweck: "Liest das Magnetband an der linken Schiene und meldet der Steuerung, wo die Kabine steht. Die Leitung geht an X25 im Inspektionskasten."
   }) });
-  ziel(kasten, -0.45, 2.46, -0.58, 0.154, 0.124, 0.064, { label: "Lichtgitter-Steuergerät", info: () => ({
-    titel: "Lichtgitter-Steuergerät",
-    zustand: L().has("L.F21") ? "in Betrieb, meldet frei / unterbrochen an K5" : "ohne Spannung",
-    spannung: "24 V DC vom Netzteil im Kasten (Klemmen 184/183)",
-    zweck: "Wertet die Lichtgitter beider Türen aus. Das Signal „frei“ (182) schaltet das Koppelrelais K5, K5 meldet es an X24.1."
-  }) });
   ziel(
-    kasten,
+    c,
     0.25,
     -0.41,
     -0.6,
@@ -9230,7 +9555,7 @@ function buildInspektion(w, c) {
   ziel(kasten, xm, (Y0 + Y1) / 2, Z0 + 4e-3, X1 - X0$1, Y1 - Y0, 8e-3, kastenHit);
   for (const x of [X0$1 + 4e-3, X1 - 4e-3]) ziel(kasten, x, (Y0 + Y1) / 2, zm, 8e-3, Y1 - Y0, Z1 - Z0, kastenHit);
   ziel(deckel2, xm, -0.011, LD / 2, LW + 4e-3, 0.028, LD + 4e-3, kastenHit);
-  ziel(kasten, TX[1], TY, Z1 + 0.01, 0.036, 0.036, 0.02, {
+  const s72 = ziel(kasten, TX[1], TY, Z1 + 0.01, 0.036, 0.036, 0.02, {
     label: "Taster Schachtlicht",
     use: () => {
       sim2.k72 = !sim2.k72;
@@ -9239,9 +9564,12 @@ function buildInspektion(w, c) {
     info: () => ({
       titel: "Taster Schachtlicht (am Inspektionskasten)",
       zustand: sim2.k72 ? "Schachtlicht EIN" : "Schachtlicht AUS",
-      zweck: "Schaltet über X26 und das Hängekabel (X31.7/8) das Stromstoßrelais K72 im Schaltschrank: Schachtbeleuchtung ein oder aus."
+      zweck: "Schaltet über X26 und das Hängekabel (X31.7/8) das Stromstoßrelais K72 im Schaltschrank: Schachtbeleuchtung ein oder aus.",
+      blatt: "Blatt 25"
     })
-  });
+  }, ["L.F9", "L.S72"]);
+  s72.userData.klein = true;
+  w.ankern("S72", s72, "korb");
   ziel(kasten, TX[0], TY, Z1 + 0.01, 0.036, 0.036, 0.02, {
     label: "Taster Notruf (3 s halten)",
     hold: w.notrufHalt("dach"),
@@ -9280,7 +9608,7 @@ function buildInspektion(w, c) {
         titel: `Relais ${id} auf dem FSM-2`,
         zustand: id === "K10" ? sim2.carLight() ? "angezogen: Fahrkorblicht EIN" : "abgefallen: Licht aus" : "schaltet je nach Befehl der FST",
         spannung: id === "K10" ? `Kontakt: ${v("L.F21")} → ${v("L.K10")}` : "24 V DC Spule",
-        zweck: id === "K10" ? "Schaltet das Fahrkorblicht (L hinter F21) an X19.1 zur Lichtdecke." : id === "K11" ? "Schaltet den Kabinenlüfter (X19.4)." : id === "K9" ? "Notrufkontakt an X20." : "Ausgangsrelais für Türen und Meldungen."
+        zweck: id === "K10" ? "Schaltet das Fahrkorblicht (L hinter F21) an X19.1 zur Lichtdecke." : id === "K11" ? "Schaltet den Kabinenlüfter (X19.4)." : id === "K9" ? "Notrufkontakt an X20.3–5." : "Ausgangsrelais für Türen und Meldungen."
       }) },
       id === "K10" ? ["L.F21", "L.K10"] : void 0
     );
@@ -9297,7 +9625,7 @@ function buildInspektion(w, c) {
       titel: "Fahrkorbsteuermodul FSM-2 (Platine)",
       zustand: L().has("DC.X30") ? "in Betrieb, LED BETR leuchtet" : "ohne 24 V",
       spannung: `24 V: ${v("DC.X30")}`,
-      zweck: "Sammelt Türen, Lichtgitter, Birne, Notruf und Tableau und spricht über den Bus im Hängekabel mit der FST. Über die Platine läuft auch der Sicherheitskreis des Fahrkorbs (X32 → X21 → X1 → X2 → X3 → X32).",
+      zweck: "Sammelt Türen, Lichtgitter, Birne, Notruf und Tableau und spricht über den Bus im Hängekabel mit der FST. Über die Platine läuft auch der Sicherheitskreis des Fahrkorbs (X32 → X27 → X21 → X1 → X2 → X3 → X32).",
       blatt: "Blatt 17"
     }) },
     ["SK.3", "SK.5", "SK.9", "SK.14", "SK.16", "DC.X30", "GND.X30", "SIG.BUS"]
@@ -9305,31 +9633,32 @@ function buildInspektion(w, c) {
   for (const [id, art] of REIHE) {
     const z = klZ.get(id);
     if (art === "leer" || z === void 0) continue;
-    const n = netzAn(`K.${id}`), titel = art === "end" ? `Endhalter ${id}` : `Klemme ${id.startsWith("PE") ? id : "X200:" + id}`;
-    ziel(innen, RX$2, RY + 0.024, z, 0.062, 0.05, KP - 2e-4, { label: titel, info: () => ({
+    const n = netzAn(`K.${id}`), titel = art === "end" ? `Endhalter ${id}` : `Klemme ${id.startsWith("PE") ? id : (id.length > 1 && +id > 12 ? "X200:" : "X24:") + id}`;
+    ziel(innen, RX$1, RY + 0.024, z, 0.062, 0.05, KP - 2e-4, { label: titel, info: () => ({
       titel,
       zustand: art === "end" ? "hält die Klemmen auf der Schiene" : `${KL_TEXT[id] ?? "Reserve"}${n ? " – " + v(n) : ""}`,
       zweck: art === "end" ? "Endhalter mit Beschriftung der Klemmleiste." : "Reihenklemme auf der Hutschiene. Links die Adern von der Platine, rechts die Leitungen von draußen."
     }) }, n ? [n] : void 0);
   }
-  ziel(innen, RX$2, RY + 0.03, z5, 0.062, 0.06, 0.017, { label: "K5 Koppelrelais Lichtgitter", info: () => ({
-    titel: "K5 Koppelrelais (Lichtgitter)",
-    zustand: L().has("L.F21") ? "angezogen: Lichtgitter frei" : "abgefallen",
-    spannung: "24 V DC Spule (A1/A2), Kontakt 11/14 an X24",
-    zweck: "Trennt das Signal des Lichtgitter-Steuergeräts von der Platine: Spule an Klemme 182/183, Kontakt meldet „frei“ an X24.1."
+  ziel(innen, RX$1, RY + 0.03, z5, 0.062, 0.06, 0.017, { label: "K5 Koppelrelais Tür ganz offen", info: () => ({
+    titel: "K5 Koppelrelais (Tür ganz offen)",
+    zustand: k5an() ? "angezogen: Tür ganz offen" : "abgefallen",
+    spannung: "24 V DC Spule: A1 an X24.9, A2 an X24.3 (Port 73)",
+    blatt: "Blatt 30",
+    zweck: "Zieht an, wenn eine Kabinentür ganz offen ist. Zwei Wechsler geben die Türstellung an die Lichtgitter: 11/14 an Klemme 182 (Tür B), 21/24 an Klemme 184 (Tür A)."
   }) });
   ziel(innen, (NX0 + NX1) / 2 + 5e-3, YF + NH / 2, (NZ0 + NZ1) / 2, NX1 - NX0 + 0.024, NH + 4e-3, NZ1 - NZ0 + 4e-3, { label: "Netzteil 24 V", info: () => ({
     titel: "Netzteil 24 V DC / 50 W",
     zustand: L().has("L.F21") ? "Ausgang 24 V, LED leuchtet" : "aus (F21 aus)",
-    spannung: `Eingang über Klemme 11/12: ${v("L.F21")}`,
-    zweck: "Hängt am Lichtstromkreis (F21) und versorgt Lichtgitter und Notlicht auch dann, wenn der Hauptschalter aus ist."
+    spannung: `Eingang über X19.7/9: ${v("L.F21")}`,
+    zweck: "Hängt am Lichtstromkreis (F21) und bleibt an, wenn der Hauptschalter aus ist. Der Ausgang liegt auf den Klemmen X24:1/2 (+24 V) und 11/12 (0 V)."
   }) }, ["L.F21", "N.F21"]);
   TX.forEach((x, i) => ziel(innen, x, TY, Z1 - T - 0.015, 0.022, 0.036, 0.032, { label: `Kontaktblock ${i ? "Schachtlicht" : "Notruf"}`, info: () => ({
     titel: `Kontaktblock Taster ${i ? "Schachtlicht" : "Notruf"}`,
-    zustand: "Schließer 13/14, offen",
+    zustand: i ? "Schließer, offen" : "Öffner, geschlossen",
     zweck: `Hinter dem Taster in der Frontwand. Die Adern gehen an X26.${i ? "3/4" : "1/2"}.`
   }) }));
-  const iA = kab.findIndex((k2) => k2.id === "W1"), sA = pfade[iA].pts.find((p) => p.z > ZD + 1e-3);
+  const iA = kab.findIndex((k2) => k2.id === "W1"), sA = pfade[iA].pts.find((p) => p.z > ZD + 1e-3 && p.z < Z1 && p.x > X0$1 && p.y > Y0);
   ziel(innen, sA.x, sA.y - 0.01, sA.z, 0.03, 0.04, 0.03, { label: "Hängekabel W1, abgemantelt", info: hkInfo }, kab[iA].adern.map((a) => netzAn(a.an)).filter((n) => !!n));
   const a20 = w.punkt(innen, B(0.73, 0.194).x, BY + 0.02, B(0.73, 0.194).z);
   a20.userData.klein = true;
@@ -9337,6 +9666,7 @@ function buildInspektion(w, c) {
   const k10 = w.punkt(innen, B(0.861, 0.678).x, BY + 0.016, B(0.861, 0.678).z);
   k10.userData.klein = true;
   w.ankern("K10", k10, "korb");
+  tW.fertig(c);
   tK.fertig(kasten);
   tI.fertig(innen);
   tD.fertig(deckel2);
@@ -9345,7 +9675,7 @@ function buildInspektion(w, c) {
   band.userData.noHit = true;
   band.raycast = () => {
   };
-  c.add(band);
+  dreh.add(band);
   const bandNeu = () => {
     const a = peB.clone().add(V$1(-4e-3, 0, 0)), b = lidStud.clone().applyAxisAngle(EX$1, -ang).add(deckel2.position), d = a.distanceTo(b);
     const m = a.clone().lerp(b, 0.5);
@@ -9379,7 +9709,7 @@ function buildInspektion(w, c) {
           g.fillRect(0, y - KP * s / 2, 128, KP * s);
           g.fillStyle = "#111";
         }
-        g.fillText(art === "pe" ? "PE" : id, 64, y);
+        g.fillText(id.startsWith("PE") ? "PE" : id, 64, y);
         g.fillRect(0, y + KP * s / 2 - 1, 128, 2);
       }
     });
@@ -9419,7 +9749,7 @@ function buildInspektion(w, c) {
       an("nh", Ln.has("SK.9"));
       an("insp", sim2.insp);
       an("k10", sim2.carLight());
-      an("k5", Ln.has("L.F21"));
+      an("k5", k5an());
       an("nt", Ln.has("L.F21"));
     }
   };
@@ -9530,9 +9860,9 @@ function schildTex() {
     g.font = "22px Arial";
     [
       "Sicherheitskreis im Fahrkorb:",
-      "X32.8 → X21.3 → Birne (S15, S9) → X21.6 → X1.1 → S192 → X1.3",
-      "→ X1.4 → S77.5 → X1.6 → Brücke X1.7/9 → X2.1 → S7.1",
-      "→ X2.3/4 → S6.1 → X2.6 → X32.4 zurück zur FST.",
+      "X32.7 → X27.5/6 → X21.3 → Birne (S15, S9) → X21.6 → X1.9 → S192.1",
+      "→ X1.7/6 → S192.2 → X1.4/3 → S77.5 → X1.1 → X2.6 → S7.1",
+      "→ X2.4/3 → S6.1 → X2.1 → X32.4 zurück zur FST.",
       "Türkreis: X32.3 → X3.6 → S120.2 → X3.4 → X3.3 → S120.1 → X3.1 → X32.1",
       "",
       "Hängekabel: X30 = 24 V und Bus, X31 = 230 V, X32 = Sicherheitskreis,",
@@ -10024,10 +10354,11 @@ function schwert(w, hg, sgn) {
   }
   for (const v of [0.045, 0.215]) fest.f.schraube(UC, v, 0.875, 45e-4);
   {
-    const du = 0.12 - UC, dv = 0.338 - VW3[1], arm = fest.f.box(M$1.galv, UC + du / 2, VW3[1] + dv / 2, 0.868, Math.hypot(du, dv), 0.018, 4e-3);
+    const UR = sgn > 0 ? 0.3 : 0.12;
+    const du = UR - UC, dv = 0.338 - VW3[1], arm = fest.f.box(M$1.galv, UC + du / 2, VW3[1] + dv / 2, 0.868, Math.hypot(du, dv), 0.018, 4e-3);
     arm.rotation.z = Math.atan2(dv, -du);
-    fest.f.box(M$1.galv, 0.12, 0.338, 0.86, 0.042, 0.022, 0.012);
-    for (const u of [0.108, 0.132]) fest.f.schraube(u, 0.338, 0.854, 3e-3);
+    fest.f.box(M$1.galv, UR, 0.338, 0.86, 0.042, 0.022, 0.012);
+    for (const u of [UR - 0.012, UR + 0.012]) fest.f.schraube(u, 0.338, 0.854, 3e-3);
   }
   verschmelzen(fest.g);
   const wippen = VW3.map((v) => {
@@ -10072,17 +10403,19 @@ function schwert(w, hg, sgn) {
 const SX0 = -1.05, SX1 = 0.97, SZ = 0.95, WALL = 0.2, TOP = floorY(N - 1) + 3.4;
 const CX = -0.05;
 const DOOR_W = 1, DOOR_H = 2.1;
-const GB_X = -0.92;
+const GB_X = 0.64, GB_Z = 0.27, GB_Y = TOP - 0.25;
+const FEDERN = [[-0.042, -0.025], [-0.042, 0.025], [0, -0.05], [0, 0], [0, 0.05], [0.042, -0.025], [0.042, 0.025]];
 const HK_Y = (floorY(0) + floorY(N - 1)) / 2 + 1;
 const LTG = { yt: floorY(N - 1) + 2.55, xr: CX - 0.72, xw: SX1 - 8e-3, xd: 0.86, xs: 1.75, zk: SZ + WALL + 0.04, zh: -0.6 };
 const FLACH = new THREE.Shape([new THREE.Vector2(-4e-3, -0.025), new THREE.Vector2(4e-3, -0.025), new THREE.Vector2(4e-3, 0.025), new THREE.Vector2(-4e-3, 0.025)]);
 function haengekabel$1(carY) {
-  const yl = Math.min(HK_Y, carY - 0.5) - 0.45, V2 = (x, y) => new THREE.Vector3(x, y, -0.6);
-  return [V2(0.7, HK_Y), V2(0.61, yl + 0.14), V2(0.47, yl), V2(0.33, yl + 0.14), V2(CX + 0.3, carY - 0.5)];
+  const yl = (HK_Y + carY - 0.5 - 9.7) / 2, V2 = (x, y) => new THREE.Vector3(x, y, -0.6);
+  return [V2(0.7, HK_Y), V2(0.61, yl + 0.4), V2(0.61, yl + 0.14), V2(0.47, yl), V2(0.33, yl + 0.14), V2(0.32, yl + 0.4), V2(CX + 0.3, carY - 0.5)];
 }
 const ROPE_L = CX - 0.66, ROPE_R = 0.59, CAR_PR = 0.1, CAR_RZ = -0.22;
-const SHEAVE_R = 0.12, SH_Y = TOP - 0.3, SH_Z = -0.37, CW_PR = 0.12, CW_PY = 3.13, CW_PZ = SH_Z + SHEAVE_R + CW_PR, FIX1_X = 0.775;
-const RX$1 = (k2) => 0.73 + 0.014 * k2, RZ$1 = (k2) => CAR_RZ + 0.06 - 0.024 * k2;
+const SHEAVE_R = 0.12, SH_Y = TOP - 0.3, SH_X = ROPE_R + SHEAVE_R, CW_X = 0.78, CW_PR = 0.12, CW_PY = 2.93, CW_PZ = 0;
+const FIX_Y = TOP - 0.69, FIX_Z = 0.105;
+const RZ$1 = (k2) => CAR_RZ + 0.03 - 0.01 * k2, XC = (k2) => CW_X - 0.03 + 0.01 * k2;
 class Bogen extends THREE.Curve {
   constructor(c, u, v, r, a0, a1) {
     super();
@@ -10343,6 +10676,7 @@ const M$1 = {
     g.fillRect(1, 0, 13, 4);
   }) }),
   motorAlu: new THREE.MeshStandardMaterial({ color: 13159116, roughness: 0.35, metalness: 0.85 }),
+  brass: new THREE.MeshStandardMaterial({ color: 13214283, metalness: 0.8, roughness: 0.35 }),
   hdrKopf: new THREE.MeshStandardMaterial({ color: 13026749, roughness: 0.55 }),
   feder: new THREE.MeshStandardMaterial({ map: canvas$1(8, 64, (g) => {
     g.fillStyle = "#9a9c9e";
@@ -10446,6 +10780,8 @@ class World {
     __publicField(this, "platzMat", new THREE.MeshBasicMaterial({ color: 16765466, transparent: true, opacity: 0.45, depthWrite: false }));
     __publicField(this, "lgDirt", {});
     __publicField(this, "lgLeds", []);
+    __publicField(this, "tuerAnim", {});
+    __publicField(this, "rollen", []);
     __publicField(this, "carSpots", []);
     __publicField(this, "carLamp");
     __publicField(this, "tasten", []);
@@ -10491,7 +10827,7 @@ class World {
     this.buildCounterweight();
     this.buildMachine();
     this.buildPit();
-    this.mech = buildMechanik(this, { GB_X, TOP, ROPE_L, CW_FIX: FIX1_X, CAR_Z: CAR_RZ, CW_Z: CW_PZ + CW_PR, x0: CX - 0.625, x1: CX + 0.625, CX });
+    this.mech = buildMechanik(this, { GB_X, GB_Y, GB_Z, TOP, ROPE_L, CW_X, FIX_Y, FIX_Z, CAR_Z: CAR_RZ, x0: CX - 0.625, x1: CX + 0.625, CX });
     this.fst = new Fst(sim2);
     const cab = buildCabinet(this, 1.75, floorY(5), SZ + WALL + 0.115);
     this.fstCanvas = cab.fstCanvas;
@@ -10775,7 +11111,7 @@ class World {
       }
       kab.push([fb, inn]);
     }
-    const cwH = SH_Y - 0.34;
+    const cwH = SH_Y - 0.3;
     for (const z of [-0.42, 0.42]) {
       this.box(rg, M$1.rail, 0.78, cwH / 2, z, 0.05, cwH, 5e-3);
       this.box(rg, M$1.rail, 0.78, cwH / 2, z + (z < 0 ? 0.02 : -0.02), 5e-3, cwH, 0.04);
@@ -10986,8 +11322,8 @@ class World {
         })
       });
       for (const zn of [SZ - 0.05, SZ - 0.015]) this.box(s, M$1.black, CX, y + 25e-4, sgn * zn, DOOR_W + 0.1, 1e-3, 0.012).userData.immer = true;
-      const G = 0.0245, plaetze = [["links", Sim.STOPPER.links - 0.51 - G], ["rechts", Sim.STOPPER.rechts - 0.51 - G]];
-      if (k2 === 0) plaetze.push(["mitte", 0.01 + Sim.STOPPER.mitte + G]);
+      const G2 = 0.0245, plaetze = [["links", Sim.STOPPER.links - 0.51 - G2], ["rechts", Sim.STOPPER.rechts - 0.51 - G2]];
+      if (k2 === 0) plaetze.push(["mitte", 0.01 + Sim.STOPPER.mitte + G2]);
       const ab = { links: "geht wieder zu", rechts: "geht wieder ganz zu", mitte: "lässt sich wieder öffnen" };
       this.stopperObj[k2] = {};
       for (const [seite, dx] of plaetze) {
@@ -11103,7 +11439,15 @@ class World {
     this.box(c, M$1.granit, CX, -0.075, 0, W, 0.15, D, true, true);
     const ur = new THREE.Group();
     c.add(ur);
-    this.box(ur, M$1.galv, CX, -0.153, 0, W - 0.02, 4e-3, D - 0.12);
+    this.box(ur, M$1.blue, CX, -0.153, 0, W - 0.02, 4e-3, D - 0.12);
+    for (const sg2 of [1, -1]) for (let i = 0; i <= 5; i++) this.box(ur, M$1.blue, x0 + 0.09 + i * (W - 0.18) / 5, -0.175, sg2 * 0.56, 0.012, 0.04, 0.2);
+    for (const sg2 of [1, -1]) for (const x of [x0 + 0.16, x1 - 0.16]) {
+      this.cyl(ur, M$1.black, x, -0.339, sg2 * (D / 2 - 0.14), 0.035, 0.028, "y", 20);
+      this.cyl(ur, M$1.brass, x, -0.355, sg2 * (D / 2 - 0.14), 0.055, 4e-3, "y", 3);
+    }
+    for (const dx of [-0.065, 0.065]) this.box(ur, M$1.blue, CX + dx, -0.3, 0, 0.02, 0.11, 0.06);
+    this.box(ur, M$1.blue, CX, -0.358, 0, 0.15, 0.012, 0.15);
+    this.cyl(ur, M$1.dark, CX, -0.3645, 0, 0.018, 1e-3, "y", 16);
     for (const x of [x0 + 0.04, x1 - 0.04]) {
       this.box(ur, M$1.blue, x, -0.24, 0, 0.08, 0.17, D - 0.2);
       this.box(ur, M$1.dark, x + (x < CX ? 0.0405 : -0.0405), -0.24, 0, 1e-3, 0.11, D - 0.22);
@@ -11118,6 +11462,12 @@ class World {
       const sch2 = this.box(ur, M$1.galv, CX, -0.8, sg2 * (D / 2 - 0.02), DOOR_W + 0.1, 4e-3, 0.13);
       sch2.rotation.x = sg2 * 0.5;
       this.box(ur, M$1.yellow, CX - 0.3, -0.25, sg2 * (D / 2 + 0.0137), 0.12, 0.04, 5e-4);
+      for (const y of [-0.3, -0.58]) this.box(ur, M$1.black, CX, y, sg2 * (D / 2 + 9e-3), DOOR_W + 0.02, 0.18, 2e-3);
+      for (const x of [-0.45, 0.45]) {
+        const st = this.box(ur, M$1.galv, CX + x, -0.41, sg2 * (D / 2 - 0.11), 0.03, 6e-3, 0.5);
+        st.rotation.x = sg2 * 0.9;
+      }
+      for (const x of [-0.45, -0.15, 0.15, 0.45]) this.box(ur, M$1.dark, CX + x, -0.05, sg2 * (D / 2 + 0.0137), 0.012, 0.035, 5e-4);
     }
     verschmelzen(ur);
     this.box(c, M$1.dark, CX, 2.3, 0, W, 0.2, D, true, true);
@@ -11131,20 +11481,42 @@ class World {
       this.box(c, M$1.galv, CX, -0.018, sgn * (D / 2 + 0.015), DOOR_W + 0.1, 0.04, 0.07);
     }
     for (const [xw, si] of [[x0 + 0.081, 1], [x1 - 0.081, -1]]) {
-      for (const dz of [-0.27, 0.27]) this.box(c, M$1.dark, xw, 1.1, dz, 2e-3, 2.2, 4e-3);
-      this.box(c, M$1.dark, xw + si * 2e-3, 0.07, 0, 4e-3, 0.14, D - 0.08);
-      this.box(c, M$1.steel, xw + si * 4e-3, 0.142, 0, 6e-3, 6e-3, D - 0.08);
-      this.box(c, M$1.dark, xw + si * 3e-3, 2.16, 0, 6e-3, 0.07, D - 0.08);
+      for (const dz of [-0.47, -0.16, 0.16, 0.47]) this.box(c, M$1.dark, xw, 1.1, dz, 2e-3, 2.2, 4e-3);
+      this.box(c, M$1.steel, xw + si * 4e-3, 0.04, 0, 8e-3, 0.08, D - 0.08);
+      this.box(c, M$1.dark, xw + si * 3e-3, 0.082, 0, 6e-3, 4e-3, D - 0.08);
+      this.box(c, M$1.steel, xw + si * 4e-3, 2.16, 0, 8e-3, 0.07, D - 0.08);
+      for (let z = -0.62; z < 0.7; z += 0.31) this.cyl(c, M$1.dark, xw + si * 9e-3, 2.16, z, 5e-3, 2e-3, "x", 8);
     }
-    const spiegel = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 1), new THREE.MeshStandardMaterial({ color: 14673642, metalness: 0.85, roughness: 0.12, envMapIntensity: 4, emissive: 2106920 }));
-    spiegel.rotation.y = Math.PI / 2;
-    spiegel.position.set(x0 + 0.084, 1.52, -0.27);
+    const sw = D - 0.1;
+    const spiegel = new THREE.Mesh(new THREE.PlaneGeometry(sw, 1.17), new THREE.MeshStandardMaterial({ color: 14673642, metalness: 0.85, roughness: 0.12, envMapIntensity: 2.5, emissive: 2106920 }));
+    spiegel.rotation.y = -Math.PI / 2;
+    spiegel.position.set(x1 - 0.084, 1.535, 0);
     c.add(spiegel);
-    for (const [dy2, dz, h, d] of [[0.505, 0, 0.012, 0.512], [-0.505, 0, 0.012, 0.512], [0, 0.256, 1.02, 0.012], [0, -0.256, 1.02, 0.012]]) this.box(c, M$1.steel, x0 + 0.086, 1.52 + dy2, -0.27 + dz, 6e-3, h, d);
-    this.cyl(c, M$1.steel, x0 + 0.13, 0.9, 0, 0.02, D - 0.4, "z");
-    for (const dz of [-0.55, 0.55]) this.box(c, M$1.steel, x0 + 0.1, 0.9, dz, 0.06, 0.02, 0.02);
-    this.plakat(c, x0 + 0.085, 1.5, 0.43, Math.PI / 2, "pizza");
-    this.plakat(c, x1 - 0.085, 1.5, -0.3, -Math.PI / 2, "fitness");
+    for (const [dy2, dz, h, d] of [[0.591, 0, 0.012, sw + 0.012], [-0.591, 0, 0.012, sw + 0.012], [0, sw / 2, 1.19, 0.012], [0, -sw / 2, 1.19, 0.012]]) this.box(c, M$1.steel, x1 - 0.086, 1.535 + dy2, dz, 6e-3, h, d);
+    this.cyl(c, M$1.steel, x1 - 0.13, 0.9, 0, 0.019, D - 0.3, "z");
+    for (const dz of [-1.3499999999999999 / 2, (D - 0.3) / 2]) this.cyl(c, M$1.steel, x1 - 0.105, 0.9, dz, 0.019, 0.05, "x");
+    for (const dz of [-0.5, 0, 0.5]) this.box(c, M$1.steel, x1 - 0.1, 0.9, dz, 0.05, 0.018, 0.018);
+    this.plakat(c, x0 + 0.085, 1.5, -0.45, Math.PI / 2, "pizza");
+    this.plakat(c, x0 + 0.085, 1.5, 0.03, Math.PI / 2, "fitness");
+    const schlitze = (rows2, h) => new THREE.MeshStandardMaterial({
+      transparent: true,
+      roughness: 0.6,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+      map: canvas$1(48, Math.round(h * 1e3), (q) => {
+        q.fillStyle = "#101010";
+        for (let r = 0; r < rows2; r++) for (let k2 = 0; k2 < 3; k2++) q.fillRect(6 + k2 * 13, 6 + r * (h * 1e3 - 8) / rows2, 9, 5);
+      })
+    });
+    const oben = schlitze(40, 0.6), unten = schlitze(16, 0.22);
+    for (const sgn of [1, -1]) for (const x of [CX - DOOR_W / 2 - 0.0225, CX + DOOR_W / 2 + 0.0225]) for (const [m, y, h] of [[oben, 1.75, 0.6], [unten, 0.24, 0.22]]) {
+      const o = new THREE.Mesh(new THREE.PlaneGeometry(0.03, h), m);
+      o.position.set(x, y, sgn * (D / 2 - 0.0405));
+      o.rotation.y = sgn > 0 ? Math.PI : 0;
+      o.userData.noHit = true;
+      c.add(o);
+    }
     const lampHit = { label: "Fahrkorbleuchte (LED-Spot tauschen)", use: () => this.act.repair("lamp"), info: () => ({
       titel: "E21 Fahrkorbbeleuchtung (LED-Spots)",
       zustand: this.sim.lampBad ? "Leuchte DEFEKT, kein Licht" : this.sim.f21 ? "leuchtet" : "aus, F21 ausgeschaltet",
@@ -11168,10 +11540,14 @@ class World {
     this.carLamp = new THREE.PointLight(16774368, 3, 4, 1.5);
     this.carLamp.position.set(CX, 2, 0);
     c.add(this.carLamp);
-    const tx2 = x1 - 0.085, tz = 0.45;
-    this.box(c, M$1.steel, tx2, 1.15, tz, 0.01, 0.9, 0.25);
-    this.box(c, M$1.dark, tx2 + 3e-3, 1.15, tz, 0.012, 0.91, 0.26);
-    this.label(c, ["Seite A   Seite B"], tx2 - 75e-4, 1.5, tz, 0.22, 0.05, -Math.PI / 2, "#d0d0d0", "#222");
+    const tab = new THREE.Group();
+    tab.position.set(x0 + 0.085, 0, 0.45);
+    tab.rotation.y = Math.PI;
+    c.add(tab);
+    const tx2 = 0, tz = 0;
+    this.box(tab, M$1.steel, tx2, 1.33, tz, 0.01, 1.26, 0.25);
+    this.box(tab, M$1.dark, tx2 + 3e-3, 1.33, tz, 0.012, 1.27, 0.26);
+    this.label(tab, ["Seite A   Seite B"], tx2 - 75e-4, 1.3, tz, 0.22, 0.05, -Math.PI / 2, "#d0d0d0", "#222");
     const kc = document.createElement("canvas");
     kc.width = 128;
     kc.height = 64;
@@ -11179,16 +11555,16 @@ class World {
     ktex.colorSpace = THREE.SRGBColorSpace;
     const kind = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.055), new THREE.MeshBasicMaterial({ map: ktex }));
     kind.rotation.y = -Math.PI / 2;
-    kind.position.set(tx2 - 7e-3, 1.56, tz);
-    c.add(kind);
+    kind.position.set(tx2 - 7e-3, 1.82, tz);
+    tab.add(kind);
     this.indicators.push({ ctx: kc.getContext("2d"), tex: ktex, last: "" });
     const rows = [[5, 4], [3, 2], [1, 0]];
     rows.forEach(([nb, ab], r) => {
       for (const [k2, dz] of [[nb, -0.055], [ab, 0.055]]) {
         this.taste(
-          c,
+          tab,
           tx2 - 5e-3,
-          1.38 - r * 0.1,
+          1.22 - r * 0.08,
           tz + dz,
           -Math.PI / 2,
           0.02,
@@ -11201,7 +11577,26 @@ class World {
       }
     });
     const n = this.notruf;
-    this.taste(c, tx2 - 5e-3, 0.95, tz, -Math.PI / 2, 0.026, "Glocke", () => !!n.halt, { label: "Aufzugsnotruf (5 s gedrückt halten)", hold: this.notrufHalt("kabine") }, 15909376);
+    this.taste(tab, tx2 - 5e-3, 0.82, tz - 0.05, -Math.PI / 2, 0.024, "Glocke", () => !!n.halt, { label: "Aufzugsnotruf (5 s gedrückt halten)", hold: this.notrufHalt("kabine") }, 15909376);
+    const kragen = new THREE.Mesh(new THREE.TorusGeometry(0.033, 5e-3, 8, 32), M$1.steel);
+    kragen.rotation.y = Math.PI / 2;
+    kragen.position.set(tx2 - 8e-3, 0.82, tz - 0.05);
+    kragen.userData.noHit = true;
+    tab.add(kragen);
+    this.taste(tab, tx2 - 5e-3, 0.82, tz + 0.05, -Math.PI / 2, 0.018, "✻", () => false, { label: "Lüftertaster S474.1", use: () => this.act.toast("S474.1 Ventilator: die FST zieht das Relais K11 für den Lüfter im Kabinendach an.") });
+    for (const [auf2, dz, zeichen] of [[true, -0.04, "◀▶"], [false, 0.04, "▶◀"]])
+      this.taste(tab, tx2 - 5e-3, 0.9, tz + dz, -Math.PI / 2, 0.018, zeichen, () => false, { label: auf2 ? "Tür auf (S466)" : "Tür zu (S467)", use: () => this.sim.tuerTaster(auf2) });
+    this.label(tab, ["Vorzug"], tx2 - 75e-4, 1, tz, 0.07, 0.02, -Math.PI / 2, "#d0d0d0", "#222", 40);
+    this.cyl(tab, M$1.galv, tx2 - 9e-3, 0.965, tz, 0.012, 8e-3, "x", 20);
+    const bart = this.box(tab, M$1.dark, tx2 - 0.0135, 0.965, tz, 1e-3, 0.012, 3e-3);
+    this.hit(bart, { label: "Schlüsselschalter S470.1 „Vorzug“", info: () => ({ titel: "S470.1 Vorzugsfahrt", zustand: "aus (Schlüssel abgezogen)", zweck: "Mit dem Schlüssel bekommt die Kabine Vorrang: sie nimmt nur noch die Innenrufe an.", blatt: "Blatt 30" }) });
+    const rund2 = this.cyl(tab, M$1.black, tx2 - 8e-3, 1.72, tz, 0.016, 6e-3, "x", 24);
+    rund2.userData.noHit = true;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.019, 3e-3, 8, 32), M$1.galv);
+    ring.rotation.y = Math.PI / 2;
+    ring.position.set(tx2 - 9e-3, 1.72, tz);
+    ring.userData.noHit = true;
+    tab.add(ring);
     const symbol = (farbe2, dz, bild2) => {
       const t2 = canvas$1(64, 64, (q) => {
         q.fillStyle = "#262624";
@@ -11211,15 +11606,15 @@ class World {
         bild2(q);
       });
       const m = new THREE.MeshStandardMaterial({ color: 6710880, map: t2, emissive: 16777215, emissiveMap: t2, emissiveIntensity: 0, roughness: 0.3 });
-      this.cyl(c, M$1.steel, tx2 - 65e-4, 1.03, tz + dz, 0.0145, 3e-3, "x").userData.noHit = true;
+      this.cyl(tab, M$1.steel, tx2 - 65e-4, 1.72, tz + dz, 0.0145, 3e-3, "x").userData.noHit = true;
       const o = new THREE.Mesh(new THREE.CircleGeometry(0.0118, 32), m);
       o.rotation.y = -Math.PI / 2;
-      o.position.set(tx2 - 82e-4, 1.03, tz + dz);
+      o.position.set(tx2 - 82e-4, 1.72, tz + dz);
       o.userData.noHit = true;
-      c.add(o);
+      tab.add(o);
       return m;
     };
-    n.gelb = symbol("#ffc400", -0.035, (q) => {
+    n.gelb = symbol("#ffc400", -0.06, (q) => {
       q.lineWidth = 9;
       q.beginPath();
       q.arc(32, 46, 21, Math.PI * 1.15, Math.PI * 1.85);
@@ -11227,7 +11622,7 @@ class World {
       q.fillRect(7, 36, 15, 11);
       q.fillRect(42, 36, 15, 11);
     });
-    n.gruen = symbol("#28ff50", 0.035, (q) => {
+    n.gruen = symbol("#28ff50", 0.06, (q) => {
       q.beginPath();
       q.arc(24, 26, 10, 0, 7);
       q.fill();
@@ -11251,9 +11646,9 @@ class World {
       }
     }), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
     loch.rotation.y = -Math.PI / 2;
-    loch.position.set(tx2 - 76e-4, 0.9, tz);
+    loch.position.set(tx2 - 76e-4, 1.65, tz);
     loch.userData.noHit = true;
-    c.add(loch);
+    tab.add(loch);
     const kleber = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.15), new THREE.MeshStandardMaterial({ roughness: 0.7, map: canvas$1(330, 450, (q) => {
       q.fillStyle = "#f2c200";
       q.fillRect(0, 0, 330, 450);
@@ -11276,11 +11671,11 @@ class World {
       q.fillText("Alhamdan Aufzüge", 165, 420);
     }), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
     kleber.rotation.y = -Math.PI / 2;
-    kleber.position.set(tx2 - 75e-4, 0.8, tz);
+    kleber.position.set(tx2 - 75e-4, 1.52, tz);
     kleber.userData.noHit = true;
-    c.add(kleber);
-    this.label(c, ["675 kg  9 Pers."], tx2 - 75e-4, 1.66, tz, 0.16, 0.04, -Math.PI / 2, "#d0d0d0", "#222");
-    const lgAlu = new THREE.MeshStandardMaterial({ color: 11843772, metalness: 0.6, roughness: 0.4 });
+    tab.add(kleber);
+    this.label(tab, ["675 kg  9 Pers."], tx2 - 75e-4, 1.9, tz, 0.16, 0.04, -Math.PI / 2, "#d0d0d0", "#222");
+    const lgMatt = new THREE.MeshStandardMaterial({ color: 1513498, roughness: 0.6, metalness: 0.2 });
     const lgFenster = new THREE.MeshStandardMaterial({ color: 16777215, roughness: 0.15, map: canvas$1(16, 512, (g) => {
       g.fillStyle = "#2a0608";
       g.fillRect(0, 0, 16, 512);
@@ -11291,30 +11686,32 @@ class World {
         g.fill();
       }
     }) });
+    const lgHit = (s) => ({ label: `Lichtgitter Seite ${s} (reinigen)`, use: () => this.act.repair("lg", s), info: () => ({
+      titel: `B${s === "A" ? 12 : 13} Lichtgitter Tür ${s} (Sender/Empfänger)`,
+      zustand: this.sim.lgDirty === s ? "Strahlen dauerhaft unterbrochen, Status-LED ROT (Leiste verschmutzt)" : "frei, Status-LED grün",
+      spannung: this.sim.on() ? "24 V DC vom FSM-2" : "0 V",
+      zweck: "Überwacht die Türöffnung. Ist ein Strahl unterbrochen, reversiert die Tür.",
+      blatt: `Blatt ${s === "A" ? 12 : 13}`
+    }) });
+    const lgLeiste = (s, fenster) => {
+      const bar = new THREE.Group();
+      this.box(bar, lgMatt, 0, 0, 0, 0.016, 2, 0.016);
+      this.box(bar, lgFenster, fenster * 83e-4, 0, 0, 6e-4, 1.92, 0.01);
+      for (const y of [-1.01, 1.01]) this.box(bar, M$1.black, 0, y, 0, 0.019, 0.024, 0.019);
+      this.label(bar, [fenster > 0 ? "TX" : "RX"], -fenster * 85e-4, 0.9, 0, 0.012, 0.09, -fenster * Math.PI / 2, "#c9ccce", "#111", 40).userData.noHit = true;
+      this.hit(bar, lgHit(s));
+      return bar;
+    };
     for (const s of ["A", "B"]) {
       const sgn = s === "A" ? 1 : -1;
-      const lg = { label: `Lichtgitter Seite ${s} (reinigen)`, use: () => this.act.repair("lg", s), info: () => ({
-        titel: `B${s === "A" ? 12 : 13} Lichtgitter Tür ${s} (Sender/Empfänger)`,
-        zustand: this.sim.lgDirty === s ? "Strahlen dauerhaft unterbrochen, Status-LED ROT (Leiste verschmutzt)" : "frei, Status-LED grün",
-        spannung: this.sim.q1 ? "24 V DC vom FSM-2" : "0 V",
-        zweck: "Überwacht die Türöffnung. Ist ein Strahl unterbrochen, reversiert die Tür.",
-        blatt: `Blatt ${s === "A" ? 12 : 13}`
-      }) };
-      for (const dx of [-DOOR_W / 2 + 0.01, DOOR_W / 2 - 0.01]) {
-        const bar = new THREE.Group(), zu = -Math.sign(dx);
-        bar.position.set(CX + dx, 1.05, sgn * (D / 2 - 0.06));
-        c.add(bar);
-        this.box(bar, lgAlu, 0, 0, 0, 0.02, 1.96, 0.018);
-        this.box(bar, lgFenster, zu * 0.0102, 0, 0, 8e-4, 1.9, 0.011);
-        for (const y of [-0.99, 0.99]) this.box(bar, M$1.black, 0, y, 0, 0.022, 0.024, 0.02);
-        const led2 = this.box(bar, new THREE.MeshStandardMaterial({ color: 3407701, emissive: 2271795 }), zu * 0.0112, 0.99, 0, 2e-3, 8e-3, 8e-3);
-        this.lgLeds.push([s, led2]);
-        this.hit(bar, lg);
-      }
-      const d = this.box(c, new THREE.MeshStandardMaterial({ color: 7035450, roughness: 1 }), CX - DOOR_W / 2 + 0.021, 0.7, sgn * (D / 2 - 0.06), 4e-3, 0.25, 0.016);
-      this.hit(d, lg);
+      const fest = lgLeiste(s, 1);
+      fest.position.set(CX - DOOR_W / 2 + 0.01, 1.05, sgn * (D / 2 - 0.06));
+      c.add(fest);
+      const d = this.box(c, new THREE.MeshStandardMaterial({ color: 7035450, roughness: 1 }), CX - DOOR_W / 2 + 0.019, 0.7, sgn * (D / 2 - 0.06), 3e-3, 0.25, 0.014);
+      this.hit(d, lgHit(s));
       this.lgDirt[s] = d;
     }
+    const roofY0 = 2.4;
     const mk2 = (sgn, dz) => this.box(c, M$1.steel, 0, DOOR_H / 2, sgn * (D / 2 + 0.01 + dz), DOOR_W / 2 + 0.02, DOOR_H, 0.025, true, true);
     this.carDoors = { A: { slow: mk2(1, 0), fast: mk2(1, 0.03) }, B: { slow: mk2(-1, 0), fast: mk2(-1, 0.03) } };
     for (const s of ["A", "B"]) {
@@ -11331,40 +11728,103 @@ class World {
       this.hit(this.carDoors[s].fast, h);
       const sgn = s === "A" ? 1 : -1, Z = (a) => sgn * a, ta = new THREE.Group();
       c.add(ta);
+      const mir = (x) => sgn > 0 ? x : 2 * CX - x;
+      for (const p of [this.carDoors[s].slow, this.carDoors[s].fast])
+        this.box(p, M$1.ral7032, 0, 0, sgn * 0.0128, DOOR_W / 2 + 0.02, DOOR_H, 6e-4).userData.noHit = true;
       const xa = CX - 0.82, xb = CX + 0.6, xm = (xa + xb) / 2;
-      this.box(ta, M$1.ral7032, xm, 2.45, Z(0.826), xb - xa, 0.5, 4e-3);
+      const fx = mir(CX - 0.52), f0 = Math.max(xa, fx - 0.075), f1 = Math.min(xb, fx + 0.075);
+      this.box(ta, M$1.ral7032, (xa + f0) / 2, 2.45, Z(0.826), f0 - xa, 0.5, 4e-3);
+      if (xb - f1 > 5e-3) this.box(ta, M$1.ral7032, (f1 + xb) / 2, 2.45, Z(0.826), xb - f1, 0.5, 4e-3);
+      this.box(ta, M$1.ral7032, (f0 + f1) / 2, 2.27, Z(0.826), f1 - f0, 0.14, 4e-3);
+      this.box(ta, M$1.ral7032, (f0 + f1) / 2, 2.585, Z(0.826), f1 - f0, 0.23, 4e-3);
       this.box(ta, M$1.ral7032, xm, 2.698, Z(0.85), xb - xa, 4e-3, 0.05);
       for (let x = xa + 0.06; x < xb; x += 0.08) this.cyl(ta, M$1.dark, x, 2.66, Z(0.8282), 4e-3, 1e-3, "z", 8);
       this.box(ta, M$1.galv, xm, 2.31, Z(0.85), xb - xa, 0.012, 0.04);
       const xp = xa + 0.1, xq = xb - 0.08, yr = 2.47, rr2 = 0.032, zr = 0.858;
-      this.cyl(ta, M$1.black, xp, yr, Z(zr), rr2 + 4e-3, 0.024, "z", 28);
-      this.cyl(ta, M$1.galv, xp, yr, Z(zr + 0.0125), 0.012, 2e-3, "z", 6);
-      this.cyl(ta, M$1.black, xq, yr, Z(zr), rr2, 0.022, "z", 28);
-      this.cyl(ta, M$1.galv, xq, yr, Z(zr + 0.0115), 0.01, 2e-3, "z", 6);
-      this.box(ta, M$1.galv, xq + 0.03, yr, Z(0.832), 0.07, 0.06, 8e-3);
-      for (const dy2 of [-0.025, 0.025]) this.cyl(ta, M$1.galv, xq + 0.05, yr + dy2, Z(0.8365), 5e-3, 3e-3, "z", 6);
-      for (const dy2 of [-rr2, rr2]) this.box(ta, M$1.riemen, (xp + xq) / 2, yr + dy2, Z(zr), xq - xp, 4e-3, 0.016);
-      this.cyl(ta, M$1.galv, xp, yr, Z(0.8), 0.022, 0.05, "z", 16);
-      this.box(ta, M$1.galv, xp + 0.02, yr, Z(0.755), 0.09, 0.075, 0.04);
-      this.cyl(ta, M$1.motorAlu, xp + 0.14, yr, Z(0.755), 0.038, 0.16, "x", 24);
-      this.cyl(ta, M$1.white, xp + 0.13, yr, Z(0.755), 0.0385, 0.07, "x", 24);
-      this.cyl(ta, M$1.dark, xp + 0.225, yr, Z(0.755), 0.03, 0.012, "x", 20);
-      const kx0 = CX - 0.2, kx1 = CX + 0.3, kz = Z(0.836);
-      for (const yy of [2.39, 2.425]) this.box(ta, M$1.kette, (kx0 + kx1) / 2, yy, kz, kx1 - kx0, 0.016, 0.02);
-      const bog = new THREE.Mesh(new THREE.TorusGeometry(0.0175, 8e-3, 6, 12, Math.PI), M$1.black);
-      bog.position.set(kx1, 2.4075, kz);
-      bog.rotation.z = -Math.PI / 2;
-      ta.add(bog);
-      const ltg = (pts, r = 4e-3) => ta.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((q) => V3(q[0], q[1], Z(q[2])))), 24, r, 6), M$1.black));
-      ltg([[CX + 0.06, 2.5, 0.78], [CX - 0.2, 2.6, 0.77], [xp + 0.3, 2.56, 0.76], [xp + 0.24, yr + 0.02, 0.755]]);
-      ltg([[CX + 0.06, 2.46, 0.79], [CX + 0, 2.45, 0.81], [kx0, 2.43, 0.83], [kx0 - 0.02, 2.425, 0.836]], 3e-3);
-      this.box(ta, M$1.yellow, xm + 0.3, 2.6, Z(0.8282), 0.05, 0.05, 5e-4);
+      this.box(ta, M$1.galv, xq + 0.04, yr, Z(0.833), 0.07, 0.06, 0.01);
+      this.cyl(ta, M$1.galv, xq + 0.055, yr, Z(0.842), 8e-3, 8e-3, "z", 6);
+      const winkel = new THREE.MeshStandardMaterial({ color: 12168554, metalness: 0.7, roughness: 0.4 });
+      this.cyl(ta, M$1.galv, xp, yr, Z(0.8), 0.014, 0.05, "z", 12);
+      this.box(ta, M$1.motorAlu, xp + 5e-3, yr, Z(0.762), 0.075, 0.08, 0.06);
+      this.cyl(ta, M$1.galv, xp - 0.04, yr, Z(0.762), 0.036, 0.012, "x", 24);
+      for (let i = 0; i < 6; i++) this.cyl(ta, M$1.dark, xp - 0.047, yr + 0.022 * Math.cos(i * 1.047), Z(0.762 + 0.022 * Math.sin(i * 1.047)), 5e-3, 3e-3, "x", 8);
+      this.cyl(ta, M$1.galv, xp + 0.105, yr, Z(0.762), 0.0315, 0.125, "x", 24);
+      this.cyl(ta, M$1.white, xp + 0.105, yr, Z(0.762), 0.032, 0.06, "x", 24);
+      this.cyl(ta, M$1.black, xp + 0.185, yr, Z(0.762), 0.027, 0.034, "x", 20);
+      this.box(ta, winkel, xp + 0.07, yr - 0.043, Z(0.772), 0.2, 6e-3, 0.1);
+      const ltg = (pts, r = 4e-3, m = M$1.black) => ta.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((q) => V3(q[0], q[1], Z(q[2])))), 24, r, 6), m));
+      const gxl = CX - 0.24;
+      ltg([[gxl - 0.21, 2.6, 0.76], [gxl - 0.27, 2.62, 0.755], [xp + 0.24, 2.55, 0.76], [xp + 0.2, yr + 5e-3, 0.762]]);
+      ltg([[xp + 0.2, yr - 0.01, 0.762], [xp + 0.26, 2.41, 0.77], [gxl - 0.2, 2.45, 0.77]], 25e-4, M$1.white);
+      this.box(ta, M$1.galv, mir(CX - 0.1), 2.5, Z(0.832), 0.02, 0.03, 8e-3);
       verschmelzen(ta);
       ta.traverse((o) => {
         o.userData.noHit = true;
       });
-      ta.scale.x = -1;
-      ta.position.x = 2 * CX;
+      if (sgn < 0) {
+        ta.scale.x = -1;
+        ta.position.x = 2 * CX;
+      }
+      const scheibe = (x) => {
+        const g = new THREE.Group();
+        g.position.set(x, yr, Z(zr));
+        c.add(g);
+        this.cyl(g, M$1.black, 0, 0, 0, rr2 - 1e-3, 0.022, "z", 28);
+        this.cyl(g, M$1.black, 0, 0, sgn * -0.012, rr2 + 4e-3, 3e-3, "z", 28);
+        this.cyl(g, M$1.galv, 0, 0, sgn * -0.015, 0.011, 4e-3, "z", 6);
+        for (let i = 0; i < 4; i++) this.cyl(g, M$1.galv, 0.021 * Math.cos(i * 1.571), 0.021 * Math.sin(i * 1.571), sgn * -0.0145, 4e-3, 3e-3, "z", 8);
+        verschmelzen(g);
+        g.traverse((o) => {
+          o.userData.noHit = true;
+        });
+        return g;
+      };
+      const rollen = [scheibe(mir(xp)), scheibe(mir(xq))];
+      const zahn = () => {
+        const t2 = canvas$1(16, 16, (q) => {
+          q.fillStyle = "#1c1c1e";
+          q.fillRect(0, 0, 16, 16);
+          q.fillStyle = "#4a4a4e";
+          q.fillRect(2, 0, 7, 16);
+        });
+        t2.wrapS = THREE.RepeatWrapping;
+        t2.repeat.x = (xq - xp) / 8e-3;
+        return t2;
+      };
+      const trume = [-rr2, rr2].map((dy2) => {
+        const t2 = zahn(), b = this.box(c, new THREE.MeshStandardMaterial({ map: t2, roughness: 0.8 }), mir((xp + xq) / 2), yr + dy2, Z(zr), xq - xp, 5e-3, 0.015);
+        b.userData.noHit = true;
+        return t2;
+      });
+      const GL = 44, TEIL = 0.019, fest = CX - 0.1, KR = 0.055, yo = 2.5, yu = 2.39, kz = Z(0.836);
+      const kette2 = new THREE.InstancedMesh(new THREE.BoxGeometry(TEIL * 0.82, 0.016, 0.02), M$1.black, GL);
+      kette2.userData.noHit = true;
+      kette2.frustumCulled = false;
+      c.add(kette2);
+      const gm = new THREE.Matrix4(), gq = new THREE.Quaternion(), gp = V3(0, 0, 0), eins = V3(1, 1, 1), nichts = V3(0, 0, 0);
+      const bewegen = (o) => {
+        for (const r of rollen) r.rotation.z = o / rr2;
+        trume[0].offset.x = sgn * o / 8e-3;
+        trume[1].offset.x = -sgn * o / 8e-3;
+        const bogen = CX + 0.05 + o / 2, mit = CX - 0.45 + o, l1 = bogen - fest, l2 = l1 + Math.PI * KR, l3 = l2 + bogen - mit;
+        for (let i = 0; i < GL; i++) {
+          const d = (i + 0.5) * TEIL;
+          let a = 0;
+          if (d < l1) gp.set(fest + d, yo, kz);
+          else if (d < l2) {
+            a = -(d - l1) / KR;
+            gp.set(bogen + KR * Math.sin(-a), (yo + yu) / 2 + KR * Math.cos(a), kz);
+          } else {
+            a = Math.PI;
+            gp.set(bogen - (d - l2), yu, kz);
+          }
+          gq.setFromAxisAngle(EZ, a);
+          kette2.setMatrixAt(i, gm.compose(gp, gq, d <= l3 ? eins : nichts));
+        }
+        kette2.instanceMatrix.needsUpdate = true;
+      };
+      bewegen(0);
+      this.tuerAnim[s] = bewegen;
       for (const [p, schnell] of [[this.carDoors[s].slow, false], [this.carDoors[s].fast, true]]) {
         const hg = new THREE.Group();
         hg.position.y = DOOR_H / 2;
@@ -11375,25 +11835,107 @@ class World {
           this.cyl(hg, M$1.galv, x, 0.25, sgn * 8e-3, 8e-3, 4e-3, "z", 6);
         }
         this.box(hg, M$1.white, 0.12, 0.08, sgn * 0.0105, 0.07, 0.04, 5e-4);
+        if (!schnell) {
+          for (const x of [-0.2, 0.2]) {
+            this.cyl(hg, M$1.black, x, 0.17, -sgn * 0.022, 0.025, 0.012, "y", 20);
+            this.cyl(hg, M$1.galv, x, 0.18, -sgn * 0.022, 6e-3, 6e-3, "y", 6);
+          }
+          for (const dz of [-0.047, 3e-3]) this.box(hg, M$1.rail, 0, 0.17, sgn * dz, 0.4, 3e-3, 3e-3);
+        } else {
+          this.box(hg, M$1.galv, -0.215, 0.3, -sgn * 0.022, 0.012, 0.07, 0.02);
+          this.box(hg, M$1.black, -0.224, 0.3, -sgn * 0.025, 8e-3, 0.03, 0.022);
+          for (const dy2 of [-8e-3, 8e-3]) this.cyl(hg, M$1.brass, -0.24, 0.3 + dy2, -sgn * 0.025, 25e-4, 0.026, "x", 8);
+        }
+        verschmelzen(hg);
         hg.traverse((o) => {
           o.userData.noHit = true;
         });
-        if (schnell) this.schwerter[s] = schwert(this, hg, sgn);
+        if (schnell) {
+          this.schwerter[s] = schwert(this, hg, sgn);
+          const bar = lgLeiste(s, -1);
+          bar.position.set(-0.243, 0, -sgn * 0.031);
+          p.add(bar);
+        }
       }
-      const gx = CX - 0.27, gz = sgn * 0.781;
+      const gx = mir(CX - 0.24), gz = sgn * 0.781;
       const ctl = this.box(c, M$1.galv, gx, 2.55, gz, 0.42, 0.25, 0.08);
       const etk = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.19), tsgEtikett);
       etk.position.set(0, 0, -sgn * 0.0406);
       etk.rotation.y = sgn > 0 ? Math.PI : 0;
       ctl.add(etk);
-      for (let i = 0; i < 9; i++) for (const dy2 of [-0.122, 0.122]) this.box(ctl, M$1.galv, -0.18 + i * 0.045, dy2, 0, 0.012, 0.012, 0.07);
-      this.box(ctl, M$1.black, 0.2105, 0, 0, 1e-3, 0.2, 0.06);
-      this.box(ctl, new THREE.MeshStandardMaterial({ color: 16722458, emissive: 11145472 }), 0.211, 0.05, 0, 1e-3, 0.02, 0.03);
-      for (let i = 0; i < 4; i++) this.box(ctl, M$1.white, 0.211, 0 - i * 0.025, sgn * 0.016, 15e-4, 0.014, 0.012);
-      this.box(ctl, M$1.dark, 0.211, -0.085, 0, 3e-3, 0.03, 0.03);
-      this.box(c, M$1.galv, gx, 2.679, sgn * 0.8, 0.4, 4e-3, 0.044);
-      const tk = this.box(c, M$1.dark, CX - 0.75 + 0.1, 2.72, sgn * (D / 2 + 0.02), 0.07, 0.05, 0.05);
-      this.box(tk, M$1.yellow, 0, 0.03, 0, 0.05, 0.01, 0.03);
+      const rip = new THREE.Group();
+      ctl.add(rip);
+      for (let i = 0; i < 9; i++) this.box(rip, M$1.galv, -0.18 + i * 0.045, -0.122, 0, 0.012, 0.012, 0.07);
+      for (const x of [-0.214, 0.214]) {
+        this.box(rip, M$1.galv, x, 0, 0, 0.012, 0.2, 0.06);
+        for (const y of [-0.07, 0.07]) this.cyl(rip, M$1.dark, x, y, -sgn * 0.031, 5e-3, 2e-3, "z", 8);
+      }
+      verschmelzen(rip);
+      const folie = new THREE.Mesh(new THREE.PlaneGeometry(0.33, 0.045), new THREE.MeshStandardMaterial({ roughness: 0.4, map: canvas$1(660, 90, (q) => {
+        q.fillStyle = "#141416";
+        q.fillRect(0, 0, 660, 90);
+        q.fillStyle = "#e8e8e8";
+        q.font = "bold 20px Arial";
+        q.textAlign = "center";
+        q.fillText("ON", 30, 76);
+        q.fillText("OFF", 84, 76);
+        q.fillStyle = "#3a0c0a";
+        q.fillRect(122, 14, 92, 60);
+        q.fillStyle = "#ff3a1e";
+        q.font = "bold 50px monospace";
+        q.fillText("CL", 168, 62);
+        q.fillStyle = "#e8e8e8";
+        q.font = "bold 18px Arial";
+        ["AUTO", "MAN", "PROG"].forEach((t2, i) => {
+          q.fillText(t2, 262 + i * 66, 76);
+          q.fillStyle = i ? "#333" : "#ff2a1a";
+          q.beginPath();
+          q.arc(262 + i * 66, 34, 9, 0, 7);
+          q.fill();
+          q.fillStyle = "#e8e8e8";
+        });
+        for (let i = 0; i < 4; i++) {
+          q.fillStyle = "#55585c";
+          q.fillRect(450 + i * 40, 24, 30, 30);
+          q.fillStyle = "#e8e8e8";
+          q.fillText(String(i + 1), 465 + i * 40, 76);
+        }
+        q.fillStyle = "#fff";
+        q.fillRect(608, 20, 46, 40);
+        q.fillStyle = "#111";
+        q.font = "bold 12px Arial";
+        q.fillText("Alhamdan", 631, 44);
+      }) }));
+      folie.rotation.x = -Math.PI / 2;
+      folie.rotation.z = sgn > 0 ? Math.PI : 0;
+      folie.position.set(0, 0.1256, -sgn * 0.018);
+      folie.userData.noHit = true;
+      ctl.add(folie);
+      this.box(c, M$1.galv, gx, 2.679, sgn * 0.815, 0.4, 4e-3, 0.014);
+      const lx2 = mir(CX + 0.3), lz = sgn * 0.797;
+      const lgs = new THREE.Group();
+      c.add(lgs);
+      this.box(lgs, M$1.black, lx2, 2.53, lz, 0.21, 0.105, 0.055);
+      this.box(lgs, M$1.black, lx2, 2.605, sgn * 0.821, 0.21, 0.045, 6e-3);
+      for (const dx of [-0.09, 0.09]) for (const dy2 of [2.49, 2.605]) this.cyl(lgs, M$1.galv, lx2 + dx, dy2, sgn * (dy2 > 2.6 ? 0.817 : 0.768), 5e-3, 3e-3, "z", 8);
+      this.label(lgs, ["TX / RX INPUT"], lx2 - 0.04, 2.55, sgn * 0.7693, 0.09, 0.02, sgn > 0 ? Math.PI : 0, "#f4f4f0", "#111", 40).userData.noHit = true;
+      const linse = this.cyl(lgs, new THREE.MeshStandardMaterial({ color: 14680036, emissive: 2271795, roughness: 0.2 }), lx2 + sgn * -0.06, 2.515, sgn * 0.768, 0.012, 6e-3, "z", 20);
+      this.lgLeds.push([s, linse]);
+      linse.userData.einzeln = true;
+      verschmelzen(lgs);
+      this.hit(lgs, { label: `Lichtgitter-Steuergerät Tür ${s}`, info: () => ({
+        titel: `Lichtgitter-Steuergerät Tür ${s}`,
+        zustand: !this.sim.antrieb() ? "ohne Spannung" : this.sim.lgDirty === s ? "Linse ROT: Strahlen unterbrochen" : "Linse grün: frei",
+        spannung: this.sim.antrieb() ? "230 V AC über F5" : "0 V",
+        zweck: "Wertet Sender- und Empfängerleiste dieser Tür aus und meldet „frei“ an den Inspektionskasten.",
+        blatt: `Blatt ${s === "A" ? 12 : 13}`
+      }) });
+      const kx = CX - 0.52;
+      const tk = this.box(c, M$1.dark, kx, 2.4, sgn * 0.84, 0.06, 0.03, 0.025);
+      this.box(tk, new THREE.MeshStandardMaterial({ color: 14542570, transparent: true, opacity: 0.45 }), 0, 0, -sgn * 0.014, 0.052, 0.024, 4e-3);
+      this.box(tk, winkel, 0, 0, -sgn * 5e-4 + sgn * -0.0105, 0.085, 0.055, 2e-3);
+      for (const dx of [-0.036, 0.036]) for (const dy2 of [-0.021, 0.021]) this.cyl(tk, M$1.galv, dx, dy2, -sgn * 0.013, 4e-3, 3e-3, "z", 8);
+      this.box(tk, M$1.yellow, -0.052, 0, -sgn * 0.013, 0.016, 0.016, 1e-3);
       this.ankern(s === "A" ? "S120.1" : "S120.2", tk, "korb");
       this.ankern(s === "A" ? "TA" : "TB", ctl, "korb");
       this.hit(tk, {
@@ -11413,35 +11955,134 @@ class World {
       this.hit(ctl, { label: `Türsteuergerät ${s}`, info: () => ({
         titel: `Türantrieb ${s}, Steuergerät DC-PWM`,
         zustand: this.sim.carDoor[s] > 0.01 ? "Tür bewegt sich / offen" : "Tür geschlossen, Antrieb hält zu",
-        spannung: this.sim.q1 ? "Versorgung 230 V AC über F5" : "0 V (Hauptschalter AUS)",
+        spannung: this.sim.antrieb() ? "Versorgung 230 V AC über F5" : "0 V (keine Versorgung)",
         zweck: "Öffnet und schließt die Kabinentür, die Schachttür wird über das Schwert mitgenommen.",
         blatt: `Blatt ${s === "A" ? 12 : 13}`
       }) });
+      const haube = new THREE.Group(), hx = mir(CX - 0.36);
+      c.add(haube);
+      this.box(haube, M$1.galv, 0, 0, -sgn * 0.055, 0.9, 3e-3, 0.11);
+      this.box(haube, M$1.galv, 0, -0.135, -sgn * 0.11, 0.86, 0.27, 3e-3);
+      for (const dx of [-0.41, 0.41]) {
+        this.cyl(haube, M$1.rail, dx, 4e-3, -sgn * 0.03, 9e-3, 6e-3, "y", 6);
+        this.cyl(haube, M$1.rail, dx, -0.05, -sgn * 0.113, 9e-3, 6e-3, "z", 6);
+      }
+      this.box(haube, M$1.yellow, sgn * 0.1, 25e-4, -sgn * 0.055, 0.13, 1e-3, 0.09);
+      this.label(haube, ["⚠ Vor Arbeiten am Antrieb", "Spannung abschalten"], sgn * -0.08, -0.13, -sgn * 0.1125, 0.21, 0.09, sgn > 0 ? Math.PI : 0, "#f4f4f0", "#8c1210", 30).userData.noHit = true;
+      verschmelzen(haube);
+      let ab = false;
+      const haubeLage = () => {
+        if (ab) {
+          haube.position.set(hx, roofY0 + 0.016, sgn * 0.665);
+          haube.rotation.x = sgn * Math.PI / 2;
+        } else {
+          haube.position.set(hx, 2.702, sgn * 0.823);
+          haube.rotation.x = 0;
+        }
+      };
+      haubeLage();
+      this.hit(haube, {
+        label: `Haube Türantrieb ${s} (abnehmen / aufsetzen)`,
+        use: () => {
+          ab = !ab;
+          haubeLage();
+          this.act.toast(ab ? "Haube abgenommen, sie liegt auf dem Dach." : "Haube wieder aufgesetzt.");
+        },
+        info: () => ({ titel: "Schutzhaube Türantrieb", zustand: ab ? "abgenommen" : "montiert", zweck: "Deckt Steuergerät und Motor gegen herabfallende Teile und Berührung ab." })
+      });
     }
     const roofY = 2.4;
-    this.box(c, new THREE.MeshStandardMaterial({ color: 11843506, roughness: 0.55, metalness: 0.35 }), CX, roofY + 3e-3, 0, W - 0.02, 6e-3, D - 0.02);
-    for (const x of [x0 - 0.021, x1 + 0.021]) this.box(c, M$1.blue, x, 1.195, 0, 0.04, 2.67, 0.15);
-    this.box(c, M$1.blue, CX, roofY + 0.07, 0, W + 0.08, 0.14, 0.16);
-    for (const x of [CX - 0.45, CX + 0.45]) for (const dz of [-0.05, 0.05]) this.cyl(c, M$1.galv, x, roofY + 0.145, dz, 0.012, 0.012, "y", 6);
+    const da = new THREE.Group();
+    c.add(da);
+    this.box(da, M$1.blue, CX, roofY + 3e-3, 0, W - 0.02, 6e-3, D - 0.02);
+    for (const x of [CX - 0.42, CX + 0.42]) this.box(da, M$1.blue, x, roofY + 9e-3, 0, 0.05, 6e-3, D - 0.03);
+    for (const sg2 of [1, -1]) {
+      this.box(da, M$1.blue, CX, roofY + 9e-3, sg2 * 0.27, W - 0.03, 6e-3, 0.05);
+      for (let i = 0; i < 4; i++) this.box(da, M$1.blue, CX, roofY + 9e-3, sg2 * (0.63 + i * 0.05), W - 0.05, 6e-3, 0.016);
+      for (const x of [CX - 0.36, CX - 0.03, CX + 0.12, CX + 0.52]) {
+        this.box(da, M$1.ral7032, x, roofY + 0.055, sg2 * 0.819, 0.09, 0.1, 4e-3);
+        this.box(da, M$1.ral7032, x, roofY + 0.014, sg2 * 0.775, 0.09, 4e-3, 0.09);
+        for (let i = 0; i < 4; i++) this.cyl(da, M$1.dark, x, roofY + 0.03 + i * 0.018, sg2 * 0.8165, 5e-3, 1e-3, "z", 8);
+        for (const dx of [-0.02, 0.02]) this.cyl(da, M$1.galv, x + dx, roofY + 0.018, sg2 * 0.76, 0.0115, 4e-3, "y", 12);
+      }
+    }
+    for (const [x, z] of [[-0.3, 0.45], [0.3, 0.45], [-0.3, -0.45], [0.3, -0.45], [-0.3, 0], [0.3, 0], [0, 0.45]]) {
+      this.box(da, M$1.galv, CX + x, roofY + 0.031, z, 0.13, 0.05, 0.13);
+      for (const s of [-1, 1]) for (const dz of [-0.035, 0, 0.035]) this.box(da, M$1.dark, CX + x + s * 0.0655, roofY + 0.031, z + dz, 1e-3, 0.03, 0.01);
+      this.cyl(da, M$1.galv, CX + x, roofY + 0.064, z, 4e-3, 0.016, "y", 8);
+      this.box(da, M$1.galv, CX + x, roofY + 0.073, z, 0.022, 8e-3, 4e-3);
+    }
+    for (const x of [x0 - 0.021, x1 + 0.021]) this.box(da, M$1.blue, x, 1.195, 0, 0.04, 2.67, 0.15);
+    for (const sg2 of [1, -1]) {
+      this.box(da, M$1.blue, CX, roofY + 0.07, sg2 * 0.103, W + 0.08, 0.14, 6e-3);
+      for (const y of [3e-3, 0.137]) this.box(da, M$1.blue, CX, roofY + y + 1e-3, sg2 * 0.125, W + 0.08, 8e-3, 0.05);
+      for (const x of [x0 + 0.1, x1 - 0.1]) {
+        this.box(da, M$1.blue, x, roofY + 0.075, sg2 * 0.165, 0.09, 0.12, 8e-3);
+        this.box(da, M$1.blue, x, roofY + 0.04, sg2 * 0.21, 0.09, 8e-3, 0.09);
+        this.cyl(da, M$1.black, x, roofY + 0.022, sg2 * 0.21, 0.05, 0.028, "y", 20);
+        this.cyl(da, M$1.brass, x, roofY + 8e-3, sg2 * 0.21, 0.06, 4e-3, "y", 3);
+        this.cyl(da, M$1.galv, x, roofY + 0.05, sg2 * 0.21, 0.012, 0.012, "y", 6);
+      }
+    }
+    for (const [x, b] of [[x0 + 0.02, 0.13], [x1 - 0.02, 0.13], [0.44, 0.07]]) {
+      this.box(da, M$1.blue, x, roofY + 0.1375, 0, b, 7e-3, 0.33);
+      for (const z of [-0.13, -0.11, 0.11, 0.13]) this.cyl(da, M$1.galv, x, roofY + 0.144, z, 9e-3, 6e-3, "y", 6);
+    }
+    const guss = new THREE.MeshStandardMaterial({ color: 12172737, metalness: 0.75, roughness: 0.45 });
+    const oel = new THREE.MeshStandardMaterial({ color: 4176046, roughness: 0.2, transparent: true, opacity: 0.6 });
     for (const [xu, tip2, aus] of [[x0 - 0.041, CX - 0.703, -1], [x1 + 0.041, CX + 0.673, 1]]) {
       const xb = tip2 - aus * 2e-3, xe = tip2 + aus * 0.037;
-      this.box(c, M$1.teal, (xu + xb) / 2, roofY + 0.04, 0, Math.abs(xb - xu), 0.12, 0.1);
-      for (const z of [-0.02, 0.02]) this.box(c, M$1.teal, (xb + xe) / 2, roofY + 0.04, z, 0.039, 0.12, 0.02);
-      this.box(c, M$1.white, (xb + xe) / 2, roofY + 0.15, 0, 0.045, 0.09, 0.09);
-    }
-    const gel = (x, za, zb) => {
-      const zm = (za + zb) / 2, L = zb - za, inn = x < CX ? 1 : -1;
-      for (const z of [za, zm, zb]) this.box(c, M$1.galv, x, roofY + 0.35, z, 0.04, 0.7, 0.04);
-      for (const h of [0.7, 0.35]) {
-        this.box(c, M$1.galv, x, roofY + h, zm, 0.036, 0.04, L + 0.036);
-        this.box(c, M$1.dark, x + inn * 0.0185, roofY + h, zm, 2e-3, 0.012, L);
+      this.box(da, guss, (xu + xb) / 2, roofY + 0.04, 0, Math.abs(xb - xu), 0.12, 0.1);
+      this.box(da, guss, (xu + xb) / 2, roofY + 0.102, 0, Math.abs(xb - xu), 4e-3, 0.02);
+      for (const z of [-0.02, 0.02]) this.box(da, guss, (xb + xe) / 2, roofY + 0.04, z, 0.039, 0.12, 0.02);
+      this.box(da, guss, xu + aus * 4e-3, roofY + 0.04, 0, 8e-3, 0.13, 0.11);
+      for (const z of [-0.043, 0.043]) this.cyl(da, M$1.dark, xu + aus * 0.01, roofY + 0.09, z, 8e-3, 6e-3, "x", 6);
+      const ox = tip2 + aus * 0.018;
+      if (aus > 0) {
+        this.box(da, M$1.black, ox - 0.02, roofY + 0.125, 0, 0.09, 8e-3, 0.11);
+        this.box(da, M$1.white, ox - 0.02, roofY + 0.157, 0, 0.11, 0.055, 0.17);
+        this.box(da, M$1.galv, ox - 0.02, roofY + 0.1865, 0, 0.09, 4e-3, 0.12);
+      } else {
+        this.box(da, oel, ox, roofY + 0.17, 0, 0.1, 0.13, 0.11);
+        this.box(da, M$1.brass, ox, roofY + 0.12, 0, 0.094, 0.026, 0.104);
+        this.box(da, M$1.black, ox, roofY + 0.241, 0, 0.11, 0.012, 0.12);
       }
-      this.box(c, M$1.galv, x, roofY + 0.0575, zm, 6e-3, 0.085, L);
+    }
+    verschmelzen(da);
+    const lochMat = (hoch) => {
+      const t2 = canvas$1(64, 64, (q) => {
+        q.fillStyle = "#b7bbbe";
+        q.fillRect(0, 0, 64, 64);
+        q.fillStyle = "#17191b";
+        q.beginPath();
+        if (hoch) q.roundRect(23, 10, 18, 44, 9);
+        else q.roundRect(10, 23, 44, 18, 9);
+        q.fill();
+      });
+      t2.wrapS = t2.wrapT = THREE.RepeatWrapping;
+      return new THREE.MeshStandardMaterial({ map: t2, metalness: 0.5, roughness: 0.5 });
+    };
+    const lochH = lochMat(true), lochQ = lochMat(false), gg = new THREE.Group();
+    c.add(gg);
+    const schiene = (hoch, len, x, y, z) => {
+      const m = this.box(gg, hoch ? lochH : lochQ, x, y, z, 0.041, hoch ? len : 0.041, hoch ? 0.041 : len), uv = m.geometry.attributes.uv;
+      for (let i = 0; i < uv.count; i++) if (hoch) uv.setY(i, uv.getY(i) * len / 0.05);
+      else uv.setX(i, uv.getX(i) * len / 0.05);
+    };
+    const gel = (x, za, zb) => {
+      const L = zb - za;
+      for (let i = 0; i < 4; i++) schiene(true, 0.7, x, roofY + 0.35, za + i * L / 3);
+      for (const [h, a, b] of [[0.7, za, zb], [0.4, za, -0.17], [0.4, 0.17, zb], [0.085, za, -0.17], [0.085, 0.17, zb]]) {
+        if (b - a < 0.05) continue;
+        schiene(false, b - a + 0.041, x, roofY + h, (a + b) / 2);
+      }
+      for (let i = 0; i < 4; i++) this.cyl(gg, M$1.galv, x + (x < CX ? 0.022 : -0.022), roofY + 0.7, za + i * L / 3, 8e-3, 4e-3, "x", 12);
+      this.label(c, ["Nicht über das Geländer beugen"], x + (x < CX ? 0.0212 : -0.0212), roofY + 0.7, (za + zb) / 2, Math.min(0.35, L / 3 - 0.035), 0.03, x < CX ? Math.PI / 2 : -Math.PI / 2, "#f2c200", "#111", 26).userData.noHit = true;
     };
     gel(x0 + 0.05, -0.72, 0.72);
     gel(x1 - 0.05, -0.1, 0.72);
+    verschmelzen(gg);
     this.nrtUpdate = buildNrt(this, c, roofY);
-    this.box(c, M$1.black, CX - 0.4, roofY + 0.06, -0.58, 0.15, 0.12, 0.06);
     const px2 = CX + 0.25, py = roofY + 0.42, fz = 0.28, YP = (d) => (0.2 - d) * 2e3;
     const by = roofY + 0.3, pg = new THREE.Group(), pi = new THREE.Group();
     c.add(pg);
@@ -11482,7 +12123,6 @@ class World {
     druck2.userData.noHit = true;
     for (const [dx, dy2] of [[-0.04, 0.18], [0.04, 0.18], [-0.04, -0.18], [0.04, -0.18]]) this.cyl(pi, M$1.galv, px2 + dx, py + dy2, fz + 1e-3, 4e-3, 2e-3, "z", 8);
     this.cyl(pi, M$1.black, px2, py + 0.215, 0.25, 0.012, 0.03, "y", 12);
-    c.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(px2, by, 0.075), V3(px2, by - 5e-3, 0.02), V3(px2 + 0.06, by - 0.04, -0.06), V3(px2 + 0.1, roofY + 0.02, -0.08), V3(px2 + 0.1, roofY + 8e-3, -0.2)]), 24, 6e-3, 6), M$1.black));
     this.cyl(pi, M$1.yellow, px2, py + 0.14, fz + 8e-3, 0.03, 0.016, "z", 24);
     this.cyl(pi, M$1.dark, px2, py + 0.14, fz + 0.0165, 0.023, 2e-3, "z", 24);
     this.cyl(pi, M$1.black, px2, py + 0.14, fz + 0.022, 0.014, 0.012, "z", 18);
@@ -11508,7 +12148,6 @@ class World {
       this.act.toast(this.sim.insp ? "Inspektion EIN" : "Inspektion AUS");
     }, info: () => this.gliedInfo("S15") });
     this.ankern("S15", this.inspHandle, "korb");
-    this.ankern("S6.1", this.punkt(c, x1 + 0.03, 2.25, 0.55), "korb");
     for (const [lab, dir, dx, mat, bg, fg, pf] of [["AUF", "up", -0.023, M$1.white, "#f4f4f0", "#111", "↑"], ["AB", "down", 0.023, M$1.dark, "#2a2a2a", "#ddd", "↓"]]) {
       this.cyl(pi, M$1.black, px2 + dx, py + 0.07, fz + 4e-3, 0.019, 8e-3, "z", 20);
       const b = this.cyl(pi, mat, px2 + dx, py + 0.07, fz + 0.01, 0.014, 0.012, "z", 20);
@@ -11546,15 +12185,24 @@ class World {
       if (a < 0) this.ankern("S7.1", fv, "korb");
     }
     for (const px22 of [ROPE_L + CAR_PR, ROPE_R - CAR_PR]) {
-      this.cyl(c, M$1.yellow, px22, -0.45, CAR_RZ, CAR_PR - 3e-3, 0.13, "z", 32);
-      for (const dz of [-0.068, 0.068]) this.cyl(c, M$1.yellow, px22, -0.45, CAR_RZ + dz, CAR_PR + 6e-3, 6e-3, "z", 32);
+      const r = new THREE.Group();
+      r.position.set(px22, -0.45, CAR_RZ);
+      c.add(r);
+      this.rollen.push([r, "z", 1 / CAR_PR]);
+      this.cyl(r, M$1.yellow, 0, 0, 0, CAR_PR - 3e-3, 0.13, "z", 32);
+      for (const dz of [-0.068, 0.068]) this.cyl(r, M$1.yellow, 0, 0, dz, CAR_PR + 6e-3, 6e-3, "z", 32);
+      for (const dz of [-0.0715, 0.0715]) for (let i = 0; i < 4; i++) this.cyl(r, M$1.dark, 0.055 * Math.cos(i * Math.PI / 2), 0.055 * Math.sin(i * Math.PI / 2), dz, 0.022, 1e-3, "z", 12);
+      verschmelzen(r);
       this.cyl(c, M$1.galv, px22, -0.45, CAR_RZ, 0.02, 0.16, "z");
       this.box(c, M$1.blue, px22, -0.33, CAR_RZ, 0.06, 0.1, 0.2);
       this.box(c, M$1.galv, px22 + (px22 < CX ? 0.06 : -0.06), -0.4, CAR_RZ, 4e-3, 0.12, 0.15);
     }
+    this.box(c, M$1.galv, (ROPE_L + ROPE_R) / 2, -0.578, CAR_RZ, ROPE_R - ROPE_L + 0.06, 4e-3, 0.2);
+    for (const dz of [-0.09, 0.09]) for (const px22 of [ROPE_L, CX - 0.2, CX + 0.2, ROPE_R]) this.cyl(c, M$1.dark, px22, -0.581, CAR_RZ + dz, 8e-3, 3e-3, "y", 6);
+    for (const px22 of [ROPE_L - 0.025, ROPE_R + 0.025]) this.box(c, M$1.galv, px22, -0.515, CAR_RZ, 4e-3, 0.125, 0.2);
     this.box(c, M$1.blue, CX, -0.33, CAR_RZ, 1.1, 0.06, 0.12);
     const gs = [];
-    for (let k2 = 0; k2 < 6; k2++) {
+    for (let k2 = 0; k2 < 7; k2++) {
       const z = RZ$1(k2), a = ROPE_L + CAR_PR, b = ROPE_R - CAR_PR;
       gs.push(
         seilTube(new Bogen(V3(a, -0.45, z), EX, EY, CAR_PR, Math.PI, 1.5 * Math.PI), 10),
@@ -11583,26 +12231,32 @@ class World {
   buildCounterweight() {
     const g = this.cw;
     this.scene.add(g);
-    const x = 0.78;
-    this.box(g, M$1.blue, x, 1.5, -0.33, 0.12, 3, 0.04);
-    this.box(g, M$1.blue, x, 1.5, 0.33, 0.12, 3, 0.04);
+    const x = CW_X;
+    this.box(g, M$1.blue, x, 1.4, -0.33, 0.12, 2.8, 0.04);
+    this.box(g, M$1.blue, x, 1.4, 0.33, 0.12, 2.8, 0.04);
     this.box(g, M$1.blue, x, 0.05, 0, 0.12, 0.1, 0.7);
-    this.box(g, M$1.blue, x, 2.95, 0, 0.12, 0.1, 0.7);
-    for (let y = 0.2; y < 2.8; y += 0.06) this.box(g, M$1.red, x, y, 0, 0.1, 0.05, 0.62);
-    const rx = RX$1(2.5), rw = 0.09;
-    this.cyl(g, M$1.yellow, rx, CW_PY, CW_PZ, CW_PR - 3e-3, rw, "x", 32);
-    for (let k2 = 0; k2 < 6; k2++) this.cyl(g, M$1.dark, RX$1(k2), CW_PY, CW_PZ, CW_PR - 15e-4, 7e-3, "x", 32);
-    this.cyl(g, M$1.galv, rx, CW_PY, CW_PZ, 0.025, 0.13, "x");
-    for (const dx of [-0.054, 0.054]) this.box(g, M$1.blue, rx + dx, CW_PY - 0.06, CW_PZ, 0.012, 0.24, 0.3);
-    this.box(g, M$1.galv, rx, CW_PY + CW_PR + 0.02, CW_PZ, 0.12, 6e-3, 0.18);
+    this.box(g, M$1.blue, x, 2.75, 0, 0.12, 0.1, 0.7);
+    for (let y = 0.2; y < 2.6; y += 0.06) this.box(g, M$1.red, x, y, 0, 0.1, 0.05, 0.62);
+    const r = new THREE.Group();
+    r.position.set(x, CW_PY, CW_PZ);
+    g.add(r);
+    this.rollen.push([r, "x", -1 / CW_PR]);
+    this.cyl(r, M$1.yellow, 0, 0, 0, CW_PR - 3e-3, 0.09, "x", 32);
+    for (let k2 = 0; k2 < 7; k2++) this.cyl(r, M$1.dark, XC(k2) - x, 0, 0, CW_PR - 15e-4, 5e-3, "x", 32);
+    for (const dx of [-0.0455, 0.0455]) for (let i = 0; i < 3; i++) this.cyl(r, M$1.dark, dx, 0.07 * Math.cos(i * Math.PI * 2 / 3), 0.07 * Math.sin(i * Math.PI * 2 / 3), 0.022, 1e-3, "x", 12);
+    verschmelzen(r);
+    for (const m of r.children) m.userData.einzeln = true;
+    this.cyl(g, M$1.galv, x, CW_PY, CW_PZ, 0.025, 0.13, "x");
+    for (const dx of [-0.054, 0.054]) this.box(g, M$1.blue, x + dx, CW_PY - 0.06, CW_PZ, 0.012, 0.24, 0.3);
+    this.box(g, M$1.galv, x, CW_PY + CW_PR + 0.02, CW_PZ, 0.12, 6e-3, 0.18);
     const gs = [];
-    for (let k2 = 0; k2 < 6; k2++) gs.push(seilTube(new Bogen(V3(RX$1(k2), CW_PY, CW_PZ), EZ, EY, CW_PR, Math.PI, 2 * Math.PI), 16));
+    for (let k2 = 0; k2 < 7; k2++) gs.push(seilTube(new Bogen(V3(XC(k2), CW_PY, CW_PZ), EZ, EY, CW_PR, Math.PI, 2 * Math.PI), 16));
     const sg2 = new THREE.Mesh(mergeGeometries(gs), M$1.rope);
     sg2.userData.noHit = true;
     sg2.raycast = () => {
     };
     g.add(sg2);
-    for (const z of [-0.39, 0.39]) for (const y of [0.1, 2.9]) this.box(g, M$1.teal, x, y, z, 0.06, 0.15, 0.04);
+    for (const z of [-0.39, 0.39]) for (const y of [0.1, 2.7]) this.box(g, M$1.teal, x, y, z, 0.06, 0.15, 0.04);
     this.hit(g, { label: "Gegengewicht", info: () => ({
       titel: "Gegengewicht (Aufhängung 2:1)",
       zustand: `Unterkante ${this.cw.position.y.toFixed(2)} m über Grubenboden`,
@@ -11611,64 +12265,96 @@ class World {
   }
   // ---------- Treibwerk im Schachtkopf ----------
   buildMachine() {
-    const s = this.scene, sy2 = TOP - 0.6;
-    const my = SH_Y, mz = SH_Z, X02 = 0.32, X12 = 0.7, xm = (X02 + X12) / 2;
+    const s = this.scene;
+    const my = SH_Y, Z = CAR_RZ, bt = SH_Y - 0.14, bb = bt - 0.11;
     const tealD = new THREE.MeshStandardMaterial({ color: 2324348, roughness: 0.5 });
     const alu2 = new THREE.MeshStandardMaterial({ color: 13225168, roughness: 0.35, metalness: 0.6 });
     const edel = new THREE.MeshStandardMaterial({ color: 12104358, roughness: 0.25, metalness: 0.8 });
-    this.box(s, M$1.blue, 0.625, my - 0.27, mz, 0.69, 0.14, 0.14, true);
-    for (const dz of [-0.05, 0.05]) this.box(s, M$1.blue, 0.625, my - 0.27, mz + dz, 0.67, 0.12, 4e-3);
+    const tg = new THREE.Group();
+    s.add(tg);
+    const bz = -0.06, bl = 1.12;
+    for (const [x, aus] of [[0.7, -1], [0.86, 1]]) {
+      this.box(tg, M$1.blue, x, bt - 0.055, bz, 8e-3, 0.11, bl, true);
+      for (const y of [bt - 4e-3, bb + 4e-3]) this.box(tg, M$1.blue, x + aus * 0.022, y, bz, 0.036, 8e-3, bl);
+      for (const z of [-0.56, -0.33, 0.2, 0.44]) this.box(tg, M$1.blue, x + aus * 0.02, bt - 0.055, z, 0.032, 0.094, 6e-3);
+    }
+    for (const z of [bz - bl / 2, bz + bl / 2]) this.box(tg, M$1.blue, 0.78, bt - 0.055, z, 0.168, 0.11, 8e-3);
+    for (const z of [-0.42, 0.42]) {
+      this.box(tg, M$1.black, 0.78, bb - 0.02, z, 0.13, 0.04, 0.09);
+      this.box(tg, M$1.blue, 0.78, bb - 0.044, z, 0.15, 8e-3, 0.11);
+      this.box(tg, M$1.blue, 0.84, bb - 0.11, z, 6e-3, 0.12, 0.1);
+      for (const x of [0.73, 0.83]) this.cyl(tg, M$1.galv, x, bb + 0.012, z, 0.01, 8e-3, "y", 6);
+    }
+    verschmelzen(tg);
     const mg = new THREE.Group();
     s.add(mg);
-    const motor = this.cyl(mg, M$1.teal, xm, my, mz, 0.19, X12 - X02, "x", 32);
+    const motor = this.cyl(mg, M$1.teal, SH_X, my, -0.385, 0.126, 0.2, "z", 36);
     motor.userData.einzeln = true;
-    this.box(mg, M$1.teal, xm, my - 0.1, mz, X12 - X02 - 0.04, 0.2, 0.4);
-    for (const x of [X02 + 0.03, X12 - 0.03, xm]) this.cyl(mg, tealD, x, my, mz, 0.197, 0.022, "x", 32);
-    for (const x of [X02 + 0.06, X12 - 0.06]) {
-      this.box(mg, M$1.teal, x, my - 0.19, mz, 0.08, 0.02, 0.46);
-      for (const dz of [-0.2, 0.2]) this.cyl(mg, M$1.dark, x, my - 0.175, mz + dz, 0.012, 0.012, "y", 6);
+    for (const z of [-0.29, -0.472]) {
+      const f2 = new THREE.Mesh(new RoundedBoxGeometry(0.252, 0.252, 0.026, 3, 0.06), M$1.teal);
+      f2.position.set(SH_X, my, z);
+      mg.add(f2);
+      for (const dx of [-0.095, 0.095]) for (const dy2 of [-0.095, 0.095]) this.cyl(mg, M$1.dark, SH_X + dx, my + dy2, z + (z > -0.4 ? 0.014 : -0.014), 0.011, 4e-3, "z", 6);
     }
-    this.box(mg, M$1.teal, 0.5, my + 0.21, mz, 0.12, 0.07, 0.14);
-    this.box(mg, M$1.teal, 0.5, my + 0.215, mz + 0.09, 0.05, 0.05, 0.05);
-    this.cyl(mg, edel, 0.5, my + 0.215, mz + 0.13, 0.018, 0.05, "z");
+    for (const z of [-0.34, -0.43]) this.cyl(mg, tealD, SH_X, my, z, 0.13, 0.012, "z", 36);
+    this.box(mg, M$1.blue, SH_X, bt + 6e-3, -0.385, 0.23, 0.012, 0.23);
+    for (const dx of [-0.085, 0.085]) {
+      this.box(mg, M$1.teal, SH_X + dx, my - 0.105, -0.385, 0.045, 0.06, 0.18);
+      this.box(mg, M$1.teal, SH_X + dx, bt + 0.02, -0.385, 0.07, 0.016, 0.21);
+      for (const z of [-0.305, -0.465]) this.cyl(mg, M$1.rail, SH_X + dx, bt + 0.033, z, 0.012, 0.012, "y", 6);
+    }
+    this.box(mg, M$1.teal, SH_X, my + 0.138, -0.36, 0.07, 0.03, 0.07);
+    this.cyl(mg, edel, SH_X, my + 0.172, -0.36, 0.018, 0.04, "y", 16);
     const oese = new THREE.Mesh(new THREE.TorusGeometry(0.022, 7e-3, 6, 14), M$1.teal);
-    oese.position.set(0.62, my + 0.215, mz);
+    oese.position.set(SH_X, my + 0.148, -0.45);
     mg.add(oese);
-    this.cyl(mg, M$1.dark, X02 - 0.012, my, mz, 0.176, 0.024, "x", 32);
-    this.cyl(mg, M$1.galv, X02 - 0.049, my, mz, 0.163, 0.05, "x", 32);
+    this.cyl(mg, M$1.dark, SH_X, my, -0.498, 0.118, 0.026, "z", 36);
+    this.cyl(mg, M$1.galv, SH_X, my, -0.526, 0.11, 0.03, "z", 36);
     for (let i = 0; i < 6; i++) {
       const a = i / 6 * Math.PI * 2 + 0.3;
-      this.cyl(mg, M$1.dark, X02 - 0.076, my + 0.135 * Math.sin(a), mz + 0.135 * Math.cos(a), 0.011, 6e-3, "x", 6);
+      this.cyl(mg, M$1.dark, SH_X + 0.092 * Math.cos(a), my + 0.092 * Math.sin(a), -0.544, 0.01, 6e-3, "z", 6);
     }
     for (let i = 0; i < 8; i++) {
       const a = i / 8 * Math.PI * 2;
-      this.cyl(mg, M$1.black, X02 - 0.075, my + 0.1 * Math.sin(a), mz + 0.1 * Math.cos(a), 5e-3, 4e-3, "x", 8);
+      this.cyl(mg, M$1.black, SH_X + 0.065 * Math.cos(a), my + 0.065 * Math.sin(a), -0.542, 5e-3, 4e-3, "z", 8);
     }
-    for (const a of [0.9, 2.3]) this.box(mg, M$1.black, X02 - 0.04, my + 0.166 * Math.sin(a), mz + 0.166 * Math.cos(a), 0.02, 0.022, 0.03);
-    this.cyl(mg, alu2, X02 - 0.09, my, mz, 0.08, 0.03, "x", 6);
-    this.cyl(mg, edel, X02 - 0.12, my, mz, 0.045, 0.03, "x", 24);
-    this.cyl(mg, M$1.dark, X02 - 0.136, my, mz, 0.03, 3e-3, "x", 24);
-    for (const dz of [-0.05, 0.05]) this.cyl(mg, edel, X02 - 0.06, my + 0.2, mz + dz, 0.016, 0.07, "y", 16);
-    this.cyl(mg, M$1.galv, X12 + 0.01, my, mz, 0.06, 0.02, "x", 24);
-    const sheave = this.cyl(mg, M$1.yellow, RX$1(2.5), my, mz, SHEAVE_R - 3e-3, 0.09, "x", 32);
-    sheave.userData.einzeln = true;
-    for (let k2 = 0; k2 < 6; k2++) this.cyl(mg, M$1.dark, RX$1(k2), my, mz, SHEAVE_R - 15e-4, 7e-3, "x", 32);
-    for (const dx of [-0.042, 0.042]) this.cyl(mg, M$1.yellow, RX$1(2.5) + dx, my, mz, SHEAVE_R + 5e-3, 6e-3, "x", 32);
+    for (const a of [0.9, 2.3]) this.box(mg, M$1.white, SH_X + 0.116 * Math.cos(a), my + 0.116 * Math.sin(a), -0.52, 0.03, 0.022, 0.02);
+    this.cyl(mg, alu2, SH_X, my, -0.556, 0.055, 0.03, "z", 6);
+    this.cyl(mg, edel, SH_X, my, -0.588, 0.035, 0.034, "z", 24);
+    this.cyl(mg, M$1.red, SH_X, my + 0.016, -0.606, 4e-3, 3e-3, "z", 8);
+    for (const dx of [-0.05, 0.05]) this.cyl(mg, edel, SH_X + dx, my + 0.13, -0.52, 0.015, 0.06, "y", 16);
+    this.cyl(mg, M$1.galv, SH_X, my, -0.274, 0.05, 0.03, "z", 24);
+    const sheave = new THREE.Group();
+    sheave.position.set(SH_X, my, 0);
+    mg.add(sheave);
+    this.rollen.push([sheave, "z", -2 / SHEAVE_R]);
+    this.cyl(sheave, M$1.yellow, 0, 0, Z, SHEAVE_R - 3e-3, 0.092, "z", 40);
+    for (let k2 = 0; k2 < 7; k2++) this.cyl(sheave, M$1.dark, 0, 0, RZ$1(k2), SHEAVE_R - 15e-4, 5e-3, "z", 40);
+    for (const dz of [-0.043, 0.043]) this.cyl(sheave, M$1.yellow, 0, 0, Z + dz, SHEAVE_R + 5e-3, 6e-3, "z", 40);
+    this.cyl(sheave, M$1.yellow, 0, 0, Z + 0.052, 0.045, 0.012, "z", 24);
+    for (let i = 0; i < 3; i++) {
+      const a = Math.PI / 2 + i * Math.PI * 2 / 3;
+      this.cyl(sheave, M$1.galv, 0.025 * Math.cos(a), 0.025 * Math.sin(a), Z + 0.061, 8e-3, 8e-3, "z", 6);
+      this.cyl(sheave, M$1.dark, 0.075 * Math.cos(a), 0.075 * Math.sin(a), Z + 0.0465, 0.014, 1e-3, "z", 12);
+    }
+    verschmelzen(sheave);
+    for (const m of sheave.children) m.userData.einzeln = true;
+    this.box(mg, M$1.galv, 0.579, my - 0.05, Z, 4e-3, 0.13, 0.13);
+    this.box(mg, M$1.galv, 0.61, my - 0.11, -0.287, 0.066, 0.02, 6e-3);
     const kabel = (p, r, c) => {
       const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p.map((q) => V3(q[0], q[1], q[2]))), 48, r, 6, false), c < 0 ? gnGe() : new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
       mg.add(m);
     };
-    kabel([[X02 - 0.06, my + 0.235, mz - 0.05], [X02 - 0.05, my + 0.29, mz - 0.1], [0.3, 19.46, -0.05], [0.7, 19.46, 0.3], [0.93, 19.42, 0.62], [0.952, 19.3, 0.88], [0.952, 18.9, 0.92], [0.952, 18.66, 0.93], [0.952, 18.62, 0.955]], 45e-4, 7323450);
-    kabel([[X02 - 0.06, my + 0.235, mz + 0.05], [X02 - 0.04, my + 0.28, mz + 0.12], [0.34, 19.45, 0.02], [0.72, 19.45, 0.32], [0.94, 19.4, 0.66], [0.943, 19.28, 0.89], [0.943, 18.9, 0.917], [0.943, 18.66, 0.927], [0.943, 18.62, 0.955]], 4e-3, 10132896);
-    kabel([[0.5, my + 0.215, mz + 0.155], [0.52, 19.45, -0.08], [0.68, 19.47, 0.25], [0.92, 19.42, 0.58], [0.944, 19.3, 0.88], [0.944, 18.9, 0.93], [0.944, 18.66, 0.932], [0.944, 18.62, 0.955]], 7e-3, 14181418);
-    kabel([[0.46, my + 0.2, mz + 0.07], [0.42, my + 0.16, mz + 0.21], [0.4, my + 0.02, mz + 0.226], [0.4, my - 0.175, mz + 0.226]], 25e-4, -1);
+    kabel([[SH_X, my + 0.02, -0.61], [0.76, my + 0.2, -0.6], [0.93, 19.46, -0.3], [0.93, 19.46, 0.3], [0.93, 19.42, 0.62], [0.952, 19.3, 0.88], [0.952, 18.9, 0.92], [0.952, 18.66, 0.93], [0.952, 18.62, 0.955]], 45e-4, 7323450);
+    kabel([[SH_X - 0.05, my + 0.16, -0.52], [0.73, my + 0.24, -0.5], [0.94, 19.45, -0.25], [0.94, 19.45, 0.3], [0.943, 19.4, 0.66], [0.943, 19.28, 0.89], [0.943, 18.9, 0.917], [0.943, 18.66, 0.927], [0.943, 18.62, 0.955]], 4e-3, 10132896);
+    kabel([[SH_X, my + 0.19, -0.36], [0.78, 19.45, -0.3], [0.92, 19.44, -0.1], [0.92, 19.42, 0.58], [0.944, 19.3, 0.88], [0.944, 18.9, 0.93], [0.944, 18.66, 0.932], [0.944, 18.62, 0.955]], 7e-3, 14181418);
+    kabel([[SH_X + 0.05, my + 0.13, -0.34], [SH_X + 0.12, my + 0.1, -0.24], [0.88, my - 0.05, -0.16], [0.89, bt - 0.02, -0.15]], 35e-4, -1);
     verschmelzen(mg);
     this.hit(mg, { label: "Treibwerk", info: () => motorInfo() });
-    this.box(s, M$1.blue, ROPE_L - 0.015, TOP - 0.28, CAR_RZ + 0.06, 0.15, 0.06, 0.42);
-    this.box(s, M$1.blue, ROPE_L - 0.04, TOP - 0.5, CAR_RZ + 0.13, 0.02, 0.38, 0.3);
-    this.box(s, M$1.blue, FIX1_X - 5e-3, TOP - 0.28, CW_PZ + CW_PR, 0.26, 0.06, 0.12);
+    this.box(s, M$1.blue, ROPE_L - 0.015, TOP - 0.28, CAR_RZ + 0.03, 0.15, 0.06, 0.36);
+    this.box(s, M$1.blue, ROPE_L - 0.04, TOP - 0.5, CAR_RZ + 0.1, 0.02, 0.38, 0.3);
     this.hit(sheave, { label: "Treibscheibe", info: () => ({
-      titel: "Treibscheibe Ø 240 mit 6 Rillen",
+      titel: "Treibscheibe Ø 240 mit 7 Rillen",
       zustand: this.sim.v !== 0 ? "dreht" : "steht",
       zweck: "Die Seile liegen in den Rillen. Durch Reibung wird die Kabine bewegt (Treibfähigkeit)."
     }) });
@@ -11677,23 +12363,22 @@ class World {
       titel: "M1 Getriebeloser Synchronmotor mit Treibscheibe Ø 240",
       zustand: this.sim.v !== 0 ? `dreht, Kabine ${Math.abs(this.sim.v).toFixed(2)} m/s` : "steht, Bremse eingefallen",
       spannung: this.sim.v !== 0 ? "Motor bis 3×400 V vom Umrichter" : "Bremse 0 V (eingefallen)",
-      zweck: "Treibt über 6 Seile Kabine und Gegengewicht an (2:1). Zweikreisbremse A/B mit Lüftüberwachung.",
+      zweck: "Treibt über 7 Seile Kabine und Gegengewicht an (2:1). Zweikreisbremse A/B mit Lüftüberwachung.",
       blatt: "Blatt 9–11"
     });
-    const y = sy2 - 0.15;
-    const gb2 = this.cyl(s, M$1.yellow.clone(), GB_X, y, 0.35, 0.1, 0.03, "x");
+    const gb2 = this.cyl(s, M$1.yellow.clone(), GB_X, GB_Y, GB_Z, 0.1, 0.03, "x");
     this.hit(gb2, { label: "Geschwindigkeitsbegrenzer", info: () => this.gliedInfo("S3.1") });
     this.gliedObj["S3.1"] = gb2;
     this.ankern("S3.1", gb2);
     this.buildUmrichter();
     const gs = [];
-    for (let k2 = 0; k2 < 6; k2++) gs.push(seilTube(new Bogen(V3(RX$1(k2), SH_Y, SH_Z), EZ, EY, SHEAVE_R, Math.PI, 0), 16));
+    for (let k2 = 0; k2 < 7; k2++) gs.push(seilTube(new Bogen(V3(SH_X, SH_Y, RZ$1(k2)), EX, EY, SHEAVE_R, Math.PI, 0), 16));
     const st = new THREE.Mesh(mergeGeometries(gs), M$1.rope);
     st.userData.noHit = true;
     st.raycast = () => {
     };
     s.add(st);
-    this.seile = new THREE.InstancedMesh(new THREE.CylinderGeometry(35e-4, 35e-4, 1, 6), M$1.rope, 24);
+    this.seile = new THREE.InstancedMesh(new THREE.CylinderGeometry(35e-4, 35e-4, 1, 6), M$1.rope, 28);
     this.seile.frustumCulled = false;
     this.seile.userData.noHit = true;
     this.seile.raycast = () => {
@@ -11808,6 +12493,15 @@ class World {
       g.font = "bold 44px Arial, sans-serif";
       g.fillText("0", 24, 146);
       g.fillText("I", 128, 40);
+      g.beginPath();
+      g.arc(128, 132, 58, 0, 7);
+      g.fill();
+      g.strokeStyle = "#e8e8e8";
+      g.lineWidth = 16;
+      g.beginPath();
+      g.moveTo(128, 132);
+      g.lineTo(76, 132);
+      g.stroke();
       g.fillStyle = "#efefef";
       g.fillRect(268, 6, 238, 120);
       g.fillStyle = "#f4d000";
@@ -11825,7 +12519,7 @@ class World {
       g.stroke();
       g.fillStyle = "#1a1a1a";
       g.font = "bold 22px Arial, sans-serif";
-      g.fillText("5 min", 387, 98);
+      g.fillText("3 min", 387, 98);
       g.lineWidth = 7;
       g.beginPath();
       g.moveTo(387, 142);
@@ -11843,8 +12537,7 @@ class World {
       g.closePath();
       g.fill();
     });
-    this.cyl(sw, M$1.black, -0.0175, 0.18, D + 0.019, 0.011, 9e-3, "z", 20);
-    this.box(sw, M$1.black, -0.0175, 0.18, D + 0.026, 6e-3, 0.026, 6e-3);
+    verschmelzen(sw);
     const res = wand(0.25, yb + 0.13);
     this.box(res, alu2, 0, 0.16, 0.017, 0.09, 0.32, 0.01);
     for (let i = 0; i <= 8; i++) {
@@ -11923,15 +12616,9 @@ class World {
     this.hit(fu, { label: "Frequenzumrichter N1", info: () => ({
       titel: "Frequenzumrichter N1 (Aufzug-Umrichter mit STO)",
       zustand: fuAn() ? this.sim.v ? "Fahrt, Regelung aktiv" : "Bereit, STO aktiv" : "Aus",
-      spannung: fuAn() ? this.sim.k1000_1() ? "Eingang aus der USV (Notbetrieb)" : "Eingang 3×400 V AC" : "0 V am Eingang, Zwischenkreis bis zu 5 min geladen",
-      zweck: "Regelt Motor und Bremse. Freigabe über STO nur bei geschlossenem Sicherheitskreis. Unten saugen zwei Lüfter Luft an, die Wärme geht oben durch die Schlitze hinaus.",
+      spannung: fuAn() ? this.sim.k1000_1() ? "Eingang aus der USV (Notbetrieb)" : "Eingang 3×400 V AC" : "0 V am Eingang, Zwischenkreis bis zu 3 min geladen",
+      zweck: "Regelt Motor und Bremse. Freigabe über STO nur bei geschlossenem Sicherheitskreis. Unten saugen zwei Lüfter Luft an, die Wärme geht oben durch die Schlitze hinaus. Aufkleber: nach dem Freischalten (Q1 AUS und USV aus) mindestens 3 Minuten warten, so lange bleibt der Zwischenkreis geladen.",
       blatt: "Blatt 9–10"
-    }) });
-    this.hit(sw, { label: "Trennschalter am Umrichter", info: () => ({
-      titel: "Trennschalter am Umrichter N1",
-      zustand: "Stellung I (ein)",
-      spannung: fuAn() ? "Eingang unter Spannung" : "Eingang ohne Spannung",
-      zweck: "Trennt den Umrichter vor Ort vom Netz. Danach mindestens 5 Minuten warten (Aufkleber): die Kondensatoren im Zwischenkreis halten so lange gefährliche Spannung. Für Arbeiten an der Anlage wird am Hauptschalter Q1 im Schrank abgeschaltet."
     }) });
     this.hit(res, { label: "Bremswiderstand", info: () => ({
       titel: "Bremswiderstand am Umrichter N1",
@@ -12001,21 +12688,22 @@ class World {
       this.cyl(s, M$1.green, x, 0.05, 0, 0.04, 0.1);
       this.cyl(s, M$1.yellow, x, 0.11, 0, 0.034, 0.02);
     }
-    const PY2 = 0.3, PZ2 = 0.1, XA = GB_X + 0.031;
-    this.box(s, M$1.blue, CX - 0.771, PY2, 0.045, 8e-3, 0.16, 0.19);
+    const PY2 = 0.3, PZ2 = 0.1, XA = GB_X - 0.031, PX2 = 0.691;
+    this.box(s, M$1.blue, PX2, PY2, 0.045, 8e-3, 0.16, 0.19);
     for (const dy2 of [-0.045, 0.045]) {
-      this.box(s, M$1.galv, CX - 0.756, PY2 + dy2, 0.055, 0.018, 0.04, 0.03);
-      this.cyl(s, M$1.galv, CX - 0.744, PY2 + dy2, 0.061, 9e-3, 8e-3, "x", 6);
+      this.box(s, M$1.galv, PX2 - 0.015, PY2 + dy2, 0.055, 0.018, 0.04, 0.03);
+      this.cyl(s, M$1.galv, PX2 - 0.027, PY2 + dy2, 0.061, 9e-3, 8e-3, "x", 6);
     }
-    this.box(s, M$1.blue, (CX - 0.775 + XA + 6e-3) / 2, PY2, PZ2, CX - 0.775 - XA - 6e-3, 0.07, 0.06);
-    this.cyl(s, M$1.galv, CX - 0.763, PY2, PZ2, 0.016, 8e-3, "x", 6);
+    this.box(s, M$1.blue, (PX2 + 4e-3 + XA + 6e-3) / 2, PY2, PZ2, PX2 - 2e-3 - XA, 0.07, 0.06);
+    this.cyl(s, M$1.galv, PX2 + 8e-3, PY2, PZ2, 0.016, 8e-3, "x", 6);
     const arm = new THREE.Group();
     arm.position.set(XA, PY2, PZ2);
+    arm.scale.x = -1;
     s.add(arm);
     this.spannArm = arm;
     this.box(arm, M$1.blue, 0, 0, 0.26, 0.012, 0.06, 0.52);
     this.cyl(arm, M$1.blue, 0, 0, 0, 0.035, 0.012, "x", 20);
-    const rx = GB_X - XA, rz = 0.35 - PZ2;
+    const rx = XA - GB_X, rz = GB_Z - PZ2;
     const sp = this.cyl(arm, M$1.yellow.clone(), rx, 0, rz, 0.097, 0.03, "x", 32);
     for (const dx of [-0.017, 0.017]) this.cyl(arm, M$1.yellow, rx + dx, 0, rz, 0.112, 4e-3, "x", 32);
     this.cyl(arm, M$1.yellow, rx + 0.0205, 0, rz, 0.065, 3e-3, "x", 32);
@@ -12041,9 +12729,9 @@ class World {
     const sw = this.box(s, M$1.black, XA, PY2 - 0.0595, 0.17, 0.03, 0.055, 0.032);
     this.cyl(s, M$1.black, XA, PY2 - 0.03, 0.17, 5e-3, 6e-3, "y", 8);
     this.cyl(s, M$1.white, XA, PY2 - 0.1, 0.17, 9e-3, 0.025, "y", 12);
-    this.box(s, M$1.galv, XA + 0.023, PY2 - 0.0365, 0.13, 0.034, 3e-3, 0.05);
-    this.box(s, M$1.galv, XA + 0.014, PY2 - 0.062, 0.1525, 0.052, 0.052, 3e-3);
-    s.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(XA, PY2 - 0.112, 0.17), V3(XA, 0.05, 0.165), V3(XA - 0.04, 0.012, 0.12), V3(SX0 + 0.01, 0.012, -0.05), V3(SX0 + 0.01, 0.6, -0.2)]), 24, 4e-3, 6), M$1.white));
+    this.box(s, M$1.galv, XA - 0.023, PY2 - 0.0365, 0.13, 0.034, 3e-3, 0.05);
+    this.box(s, M$1.galv, XA - 0.014, PY2 - 0.062, 0.1525, 0.052, 0.052, 3e-3);
+    s.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(XA, PY2 - 0.112, 0.17), V3(XA, 0.05, 0.165), V3(XA + 0.02, 0.012, 0.45), V3(SX1 - 0.01, 0.012, 0.6), V3(SX1 - 0.01, 0.6, 0.6)]), 24, 4e-3, 6), M$1.white));
     this.hit(sp, { label: "Spanngewicht Begrenzerseil (nachstellen / Schalter zurückstellen)", use: () => this.act.repair("gb"), info: () => {
       const i2 = this.gliedInfo("S10.1");
       return this.sim.glied("S10.1").closed ? i2 : { ...i2, zustand: "Kontakt OFFEN: Spanngewicht sitzt auf, Seil gelängt" };
@@ -12052,7 +12740,7 @@ class World {
     this.hit(sw, sp.userData.hit);
     this.gliedObj["S10.1"] = sp;
     this.ankern("S10.1", sw);
-    for (const z of [0.25, 0.45]) this.cyl(s, M$1.rope, GB_X, (TOP - 0.75 + PY2) / 2, z, 3e-3, TOP - 0.75 - PY2, "y", 5);
+    for (const z of [GB_Z - 0.1, GB_Z + 0.1]) this.cyl(s, M$1.rope, GB_X, (GB_Y + PY2) / 2, z, 3e-3, GB_Y - PY2, "y", 5);
     const lad = new THREE.Group();
     s.add(lad);
     const lx0 = CX - 0.915, lx1 = CX - 0.665, lz = -SZ + 0.1, lh = floorY(0) + 0.85;
@@ -12127,9 +12815,10 @@ class World {
     if (!(Math.abs(s.carY - this.hkY) <= 0.01)) {
       this.hkY = s.carY;
       this.hk.geometry.dispose();
-      this.hk.geometry = new THREE.ExtrudeGeometry(FLACH, { steps: 40, bevelEnabled: false, extrudePath: new THREE.CatmullRomCurve3(haengekabel$1(s.carY)) });
+      this.hk.geometry = new THREE.ExtrudeGeometry(FLACH, { steps: 96, bevelEnabled: false, extrudePath: new THREE.CatmullRomCurve3(haengekabel$1(s.carY)) });
     }
     this.cw.position.y = floorY(N - 1) - s.carY + 0.45;
+    for (const [r, achse, k2] of this.rollen) r.rotation[achse] = s.carY * k2;
     const slide = (p, o) => {
       p.slow.position.x = CX + 0.25 + o * 0.5;
       p.fast.position.x = CX - 0.25 + o * 1;
@@ -12146,14 +12835,15 @@ class World {
     });
     slide(this.carDoors.A, s.carDoor.A);
     slide(this.carDoors.B, s.carDoor.B);
+    for (const side of ["A", "B"]) this.tuerAnim[side](s.carDoor[side]);
     for (const side of ["A", "B"]) this.schwerter[side](da >= 0 && sideOf(da) === side && !s.doors[da].manual ? s.doors[da].riegel : 0);
     const fix = TOP - 0.46, py = s.carY - 0.45, cwP = this.cw.position.y + CW_PY;
-    for (let k2 = 0; k2 < 6; k2++) {
-      const x = RX$1(k2), z = RZ$1(k2);
-      this.seil(k2 * 4, ROPE_L, fix, z, ROPE_L, py, z);
-      this.seil(k2 * 4 + 1, ROPE_R, py, z, x, SH_Y, SH_Z - SHEAVE_R);
-      this.seil(k2 * 4 + 2, x, SH_Y, SH_Z + SHEAVE_R, x, cwP, CW_PZ - CW_PR);
-      this.seil(k2 * 4 + 3, x, cwP, CW_PZ + CW_PR, FIX1_X - 0.06 + 0.024 * k2, fix, CW_PZ + CW_PR);
+    for (let k2 = 0; k2 < 7; k2++) {
+      const z = RZ$1(k2), x = XC(k2), [fx, fz] = FEDERN[k2];
+      this.seil(k2 * 4, ROPE_L, fix, CAR_RZ + 0.075 - 0.025 * k2, ROPE_L, py, z);
+      this.seil(k2 * 4 + 1, ROPE_R, py, z, ROPE_R, SH_Y, z);
+      this.seil(k2 * 4 + 2, SH_X + SHEAVE_R, SH_Y, z, x, cwP, CW_PZ - CW_PR);
+      this.seil(k2 * 4 + 3, x, cwP, CW_PZ + CW_PR, CW_X + fx, FIX_Y, FIX_Z + fz);
     }
     this.seile.instanceMatrix.needsUpdate = true;
     this.dirt.forEach((d, k2) => {
@@ -12186,7 +12876,7 @@ class World {
       m.userData.noHit = !s.aufkleber[k2];
     });
     for (const side of ["A", "B"]) this.lgDirt[side].visible = s.lgDirty === side;
-    for (const [side, led2] of this.lgLeds) led2.material.emissive.setHex(!s.q1 ? 0 : s.lgDirty === side ? 16719904 : 2271795);
+    for (const [side, led2] of this.lgLeds) led2.material.emissive.setHex(!s.antrieb() ? 0 : s.lgDirty === side ? 16719904 : 2271795);
     const light = s.carLight();
     this.carLamp.intensity = light ? 3 : 0;
     for (const sp of this.carSpots) sp.material.emissiveIntensity = light ? 2 : 0;
@@ -12277,9 +12967,19 @@ const heimNetz = (s, k2) => {
   return !x ? void 0 : x.sk === void 0 || x.sk === "N" ? x.netz : SK_NETZ(x.sk === "" ? 0 : s.idx(x.sk) + 1);
 };
 const punkt = (n) => n === "L1.F4" ? 0 : n.startsWith("SK.") ? +n.slice(3) : -1;
+const FOLGE = {
+  "L1.F4": ["Z1", { G1: "L1.F4", "F4.1": "L1.F4", K7: "L.K7", K1000: "L.K1000", S101: "L.S101", S140: "L.S140", S141: "L.S141" }],
+  "N.F4": ["Z1", { G1: "N.F4", A1: "N.K", "A7.1": "L.K7", "A7.2": "L.K7", K140: "L.S140", K141: "L.S141" }],
+  "DC.G1": ["G1", { A1: "DC.G1" }],
+  "GND.G1": ["G1", { A1: "GND.G1" }],
+  "L.Lo": ["Q1", { K1000: "L.F4V", F5: "L.F5", F110: "L1.FU" }],
+  // F110 ohne Spannung: K1002 und K1000.1 ziehen nicht an
+  "N.USV": ["A1000", { K1000: "N.F4V", "X31.1": "N.X31", K1002: "L1.FU" }],
+  "L.F1002": ["F1002", { Q1: "L.Lo" }]
+};
 const LEITER = ["L", "SK", "DC", "MOT"], RUECK = ["N", "PE", "GND"];
 const SCHUTZ = [
-  [/^SK\./, "F4.1", (s) => {
+  [/^(SK\.|L\.(K1F|XO3)$)/, "F4.1", (s) => {
     s.glied("F4.1").closed = false;
   }],
   [/^L\.(F21|K10)$/, "F21", (s) => {
@@ -12291,10 +12991,13 @@ const SCHUTZ = [
   [/^L\.F1000$/, "F1000.1", (s) => {
     s.sich["F1000.1"] = false;
   }],
-  [/^L\.(F1001|K1000|S1000|S140|S141)$/, "F1001", (s) => {
+  [/^(L1\.F4|L\.(F4H|K7|K1000|S140|S141|S101))$/, "F4", (s) => {
+    s.sich.F4 = false;
+  }],
+  [/^L\.(F1001|Q1N|S1000)$/, "F1001", (s) => {
     s.sich.F1001 = false;
   }],
-  [/^L\.F1002$/, "F1002", (s) => {
+  [/^L\.(F1002|Lo|F4V)$/, "F1002", (s) => {
     s.sich.F1002 = false;
   }]
 ];
@@ -12335,7 +13038,10 @@ function auswerten(w, s) {
     if (new Set([...gs].map(find)).size < 2) continue;
     const p = punkt(n);
     if (p > 0) offen.add(p);
-    else ab.add(n);
+    else if (FOLGE[n]) {
+      const [q, folge] = FOLGE[n], r = find(`${q}@${n}`);
+      for (const [k2, z] of Object.entries(folge)) if (find(klemme$1(k2) ? k2 : `${k2}@${n}`) !== r) ab.add(z);
+    } else ab.add(n);
     if (p > 0) {
       const g = s.chain[p - 1].bmk === "TKC" ? "A1" : s.chain[p - 1].bmk, f2 = ds.findIndex((d) => d.netz === n && d.art === "feld");
       const u = gs.has(`${g}@${n}`) ? `${g}@${n}` : f2 >= 0 ? `raus#${f2}` : void 0;
@@ -12375,7 +13081,7 @@ function auswerten(w, s) {
   s.adernLos = ds.reduce((a, d) => a + (verlegt(d, "a") || verlegt(d, "b") ? 1 : 0), 0);
   return fiel;
 }
-const bild = (s) => ({ offen: new Set(s.offen), kurz: kurzschluss.length, br: s.drahtBr.length, L: s.live(), on: s.on(), licht: s.carLight(), schacht: s.schachtLicht(), tuer: s.antrieb(), fahrt: s.antriebOk(), usv: s.usvOut() });
+const bild = (s) => ({ offen: new Set(s.offen), kurz: kurzschluss.length, br: s.drahtBr.length, L: s.live(), on: s.on(), licht: s.carLight(), schacht: s.schachtLicht(), tuer: s.antrieb(), fahrt: s.antriebOk(), usv: s.usvOut(), usvEin: s.usvIn(), netz: s.k1002() });
 const unterschied = (s, v, n) => {
   var _a3;
   const t2 = [], z = s.chain.length;
@@ -12393,6 +13099,8 @@ const unterschied = (s, v, n) => {
   if (v.tuer !== n.tuer) t2.push(n.tuer ? "Die Türantriebe haben wieder Spannung." : "Die Türantriebe haben keine Spannung mehr: die Türen bewegen sich nicht.");
   if (v.fahrt !== n.fahrt) t2.push(n.fahrt ? "Antrieb wieder vollständig angeschlossen." : "Antrieb unvollständig (Umrichter, Motor, Bremse oder Verbindung zum Fahrkorb): der Aufzug kann nicht fahren.");
   if (v.kurz && !n.kurz) t2.push("Kurzschluss beseitigt. Die ausgelöste Sicherung jetzt von Hand wieder einschalten.");
+  if (v.on === n.on && v.netz !== n.netz) t2.push(n.netz ? "K1002 zieht wieder an: der Umrichter hat Netz." : "K1002 fällt ab: der Umrichter hat kein Netz mehr, Normalfahrt ist nicht möglich.");
+  if (v.usvEin !== n.usvEin) t2.push(n.usvEin ? "Die USV hat wieder Netz." : "Die USV hat kein Netz mehr und läuft auf Akku.");
   if (v.usv !== n.usv) t2.push(n.usv ? "Die USV liefert wieder Strom." : "Der USV-Ausgang hat keine Spannung mehr.");
   return t2;
 };
@@ -12414,7 +13122,7 @@ function aendern(w, s, d, e, x) {
   if (!t2.length && !verlegt(d, e)) t2.push(d.art === "kamm" ? "Steckbrücke wieder richtig gesteckt." : "Ader wieder richtig angeklemmt.");
   if (!t2.length) {
     const n = d.netz ? NETZE.get(d.netz) : void 0;
-    t2.push(!n ? "Meldeleitung: die Steuerung bekommt dieses Signal nicht mehr (oder wieder)." : n.art === "PE" ? "Schutzleiter: die Anlage läuft weiter, aber bei einem Isolationsfehler stünde das Gehäuse unter Spannung. Lebensgefährlich!" : "Keine Wirkung: an diesem Abzweig hängt kein eigener Verbraucher.");
+    t2.push(!n ? "Meldeleitung: die Steuerung bekommt dieses Signal nicht mehr (oder wieder)." : n.art === "PE" ? "Schutzleiter: die Anlage läuft weiter, aber bei einem Isolationsfehler stünde das Gehäuse unter Spannung. Lebensgefährlich!" : "Im Moment keine Wirkung: es fällt erst auf, wenn dieser Abzweig gebraucht wird.");
   }
   return t2.join(" ");
 }
@@ -14006,7 +14714,6 @@ function ader(g, x0, y, x1, art, fremd = false) {
     return;
   }
   linie(g, [x0, y, x1, y], hex(fremd && art === "L" ? FARBE.fremd : c), 5);
-  if (c === FARBE.GND) linie(g, [x0, y - 3, x1, y - 3, x1, y + 3, x0, y + 3, x0, y - 3], "#888", 0.8);
 }
 function rahmen(g, s, nr, n) {
   g.fillStyle = "#fbfbf7";
@@ -14166,7 +14873,7 @@ function deckblatt() {
       ["PE", "Schutzleiter PE"],
       ["SK", "Sicherheitskreis 230 V"],
       ["DC", "+24 V Gleichspannung"],
-      ["GND", "0 V Bezug"],
+      ["GND", "GND (0 V Bezug)"],
       ["MOT", "Motorleitung"],
       ["SIG", "Bus- und Signalleitung"]
     ];
@@ -14196,7 +14903,7 @@ function sicherheitskreis() {
       const sx22 = Math.floor(i / PRO), x2 = X0 + 90 + sx22 * sw, y2 = OBEN + 40 + i % PRO * dy2;
       if (i % PRO === 0) {
         if (i === 0) {
-          txt(g, "L1a hinter F4", x2, y2 - 28, 14, { b: true, a: "center" });
+          txt(g, "L1a hinter F4 und Z1", x2, y2 - 28, 14, { b: true, a: "center" });
         } else txt(g, `▼ von Spalte ${sx22}`, x2, y2 - 26, 13, { a: "center", c: "#555" });
         linie(g, [x2, y2 - 16, x2, y2], hex(FARBE.SK), 3);
       }
@@ -14230,7 +14937,7 @@ function sicherheitskreis() {
     const ly2 = UNTEN - 40;
     txt(g, "Abfrage-LEDs der FST:", X0, ly2, 14, { b: true });
     txt(g, Object.entries(LED).map(([k2, t2]) => `${k2} = ${t2}`).join(" · ") + " · SKZU = Sicherheitskreis geschlossen", X0 + 170, ly2, 13, { c: "#333", w: XE - X0 - 180 });
-    txt(g, "Blau gestrichelt: wird bei Rückholung (S21) bzw. Inspektion überbrückt. Alle Kontakte sind Öffner und hier im Ruhezustand (geschlossen) gezeichnet.", X0, ly2 + 24, 13, { c: "#1f5fbf" });
+    txt(g, "Blau gestrichelt: wird nur bei Rückholung (S21, Taste gehalten) überbrückt, nicht bei Inspektion. Alle Kontakte sind Öffner und hier im Ruhezustand (geschlossen) gezeichnet.", X0, ly2 + 24, 13, { c: "#1f5fbf" });
   } };
 }
 function strompfade() {
@@ -14244,7 +14951,7 @@ function strompfade() {
   const kapitel = (id) => {
     var _a3;
     const art = (_a3 = NETZE.get(id)) == null ? void 0 : _a3.art;
-    return id.startsWith("NETZ.") ? "Strompfade: Einspeisung, Steuerung, Sicherheitskreis, Bremse" : id.startsWith("LICHT.") ? "Strompfade: Licht (eigene Einspeisung vor Q1)" : id.startsWith("USV.") ? "Strompfade: USV und Notbetrieb" : art === "PE" ? "Strompfade: Schutzleiter" : art === "DC" || art === "GND" ? "Strompfade: 24 V und Gleichspannung" : "Strompfade: Antrieb und Bus";
+    return id.startsWith("NETZ.") ? "Strompfade: Einspeisung, Umrichter, USV-Eingang" : id.startsWith("LICHT.") ? "Strompfade: Licht (eigene Einspeisung vor Q1)" : /^(USV\.L|N\.USV)$/.test(id) ? "Strompfade: Steuerung, Sicherheitskreis, Bremse (aus der USV)" : /USV2/.test(id) ? "Strompfade: Notbetrieb-USV (nur bei Q1 AUS)" : art === "PE" ? "Strompfade: Schutzleiter" : art === "DC" || art === "GND" ? "Strompfade: 24 V und Gleichspannung" : "Strompfade: Antrieb und Bus";
   };
   for (const q of QUELLEN) {
     if (gesehen.has(q.netz)) continue;
@@ -14341,14 +15048,14 @@ function fst() {
       st = s;
       z.push({ gruppe: `Stecker -A1 ${s}` });
     }
-    z.push([pin, was, A1SK[pin] ? `hinter ${A1SK[pin]}` : "", bl.replace(", Pin nach Foto", "")]);
+    z.push([pin, was, A1SK[pin] ? `hinter ${A1SK[pin]}` : "", bl]);
   }
   return tabellen(
     "Steuerplatine FST-2XT (-A1): Steckerbelegung",
     "Bezug: Blatt 6, 7, 9, 16–24, 31, 32",
     [{ t: "Pin", w: 130 }, { t: "Funktion", w: 760 }, { t: "SK-Messpunkt", w: 220 }, { t: "Blatt", w: 200 }],
     z,
-    "Alle belegten Pins der Steuerplatine. Die Sicherheitskreis-Abfragen (X14, X19, X32) messen gegen N an X15.6. Unbelegte Pins sind nicht aufgeführt."
+    "Alle belegten Pins der Steuerplatine. Die Sicherheitskreis-Abfragen (X14, X15, X19, X20, X32) messen gegen N an X15.6. Unbelegte Pins sind nicht aufgeführt."
   );
 }
 function klemmleisten() {
@@ -14358,7 +15065,7 @@ function klemmleisten() {
     for (const k2 of [...l.k].sort((a, b) => nat(a.nr, b.nr))) {
       const br = (l.br ?? []).filter((p) => p.includes(k2.nr)).map((p) => p[0] === k2.nr ? p[1] : p[0]);
       const sk = k2.sk === void 0 ? "" : k2.sk === "" ? "SK vor F4.1" : k2.sk === "N" ? "Bezug N" : `SK hinter ${k2.sk}`;
-      z.push([`-${l.id}.${k2.nr}`, k2.art, k2.was, k2.netz ?? "", sk, br.length ? `↔ ${br.join(", ")}` : "", k2.ziel === "HV" ? "Hausverteilung" : k2.ziel === "A1000" ? "USV" : k2.ziel === "X600" ? "Steckdose X600" : k2.innen ? "nur innen" : "Feld", `${k2.blatt}`]);
+      z.push([`-${l.id}.${k2.nr}`, k2.art, k2.was, k2.netz ?? "", sk, br.length ? `↔ ${br.join(", ")}` : "", k2.ziel === "HV" ? "Hausverteilung" : k2.ziel === "A1000" ? "USV" : k2.ziel === "X600" ? "Steckdose X600" : k2.ziel === "H71" ? "Schrankleuchte" : k2.innen ? "nur innen" : "Feld", `${k2.blatt}`]);
     }
   }
   return tabellen("Klemmleisten im Schaltschrank", "Bezug: Blatt 41", [{ t: "Klemme", w: 130 }, { t: "Art", w: 50 }, { t: "Funktion", w: 600 }, { t: "Netz", w: 120 }, { t: "Messpunkt", w: 170 }, { t: "Brücke", w: 100 }, { t: "Außen", w: 120 }, { t: "Blatt", w: 60 }], z);
@@ -14377,7 +15084,7 @@ const BML = [
   ["-A1", "Steuerplatine FST-2XT", "Schaltschrank", "7, 19–21"],
   ["-A7.1 / -A7.2", "Gleichrichter Bremse A / B (Übererregung)", "Schaltschrank", "11"],
   ["-A20", "Fahrkorbmodul FSM-2", "Inspektionskasten Kabinendach", "16, 17"],
-  ["-A1000", "USV (unterbrechungsfreie Stromversorgung)", "Schaltschrank", "7, 8"],
+  ["-A1000", "USV (unterbrechungsfreie Stromversorgung)", "rechts neben dem Schrank", "7, 8"],
   ["-B40", "Temperaturfühler Schaltschrank", "Schaltschrank", "20"],
   ["-B60", "Notruf-Gateway (Mobilfunk, Akku 12 V)", "Flur links neben dem Schrank", "21, 23"],
   ["FK-B60", "Notrufsprechstelle", "Fahrkorbdach", "22, 23"],
@@ -14392,8 +15099,8 @@ const BML = [
   ["-F110", "Phasen- und Drehfeldüberwachung", "Schaltschrank", "8"],
   ["-F121", "Überspannungsschutz Feinschutz", "Schaltschrank", "7"],
   ["-F1000.1", "Sicherung USV-Eingang", "Schaltschrank", "8"],
-  ["-F1001", "Sicherung USV-Ausgang Steuerung", "Schaltschrank", "7"],
-  ["-F1002", "Sicherung USV-Ausgang Umrichter", "Schaltschrank", "8"],
+  ["-F1001", "Sicherung Notbetrieb-USV", "Schaltschrank", "7"],
+  ["-F1002", "Sicherung USV-Ausgang (Steuerung, Umrichter)", "Schaltschrank", "8"],
   ["-G1", "Netzteil 230 V → 24 V", "Schaltschrank", "7"],
   ["-G2", "Hilfsstromgerät 24 V mit Akku", "Schaltschrank", "22"],
   ["-H71", "Schaltschrankleuchte", "Schaltschrank", "26"],
@@ -14402,7 +15109,9 @@ const BML = [
   ["-K7.1", "Bremshauptschütz", "Schaltschrank", "9, 11"],
   ["-K14", "Relais „Sicherheitskreis geschlossen“", "FST -A1", "19"],
   ["-K72", "Stromstoßrelais Schachtlicht", "Schaltschrank", "25"],
-  ["-K90.1", "UCM-Testrelais", "Schaltschrank", "19, 21"],
+  ["-K61", "Relais Sammelstörmeldung", "Schaltschrank", "21"],
+  ["-K200", "Relais Fahrtsignal", "Schaltschrank", "21"],
+  ["-P1 / -P2", "Fahrtenzähler / Betriebsstundenzähler", "Schaltschrank", "21"],
   ["-K140 / -K141", "Relais Bremslüftung A / B", "Tableau", "11"],
   ["-K1000", "Schütz Notbetrieb", "Schaltschrank", "7"],
   ["-K1000.1", "Schütz Notbetrieb Umrichter", "Schaltschrank", "8"],
@@ -14410,11 +15119,11 @@ const BML = [
   ["-M1", "Antriebsmotor mit Treibscheibe", "Schachtkopf", "8"],
   ["-N1", "Frequenzumrichter", "Schacht, Wandeinbau oben", "8–10"],
   ["-Q1", "Hauptschalter", "Tableau", "7"],
-  ["-S14", "Fahrkorblicht AUS (Fernabschaltung)", "FST -A1", "26"],
+  ["-S14", "Fahrkorblicht AUS (Fernabschaltung)", "Tableau", "26"],
   ["-S72", "Taster Schachtlicht", "Grube, Inspektionskasten", "25"],
-  ["-S101", "Taster Fernauslösung Begrenzer", "Tableau", "14"],
+  ["-S101", "Taster Fernauslösung Begrenzer", "Schaltschrank", "14"],
   ["-S141", "Manuelle Bremslüftung B", "Tableau", "11"],
-  ["-S143", "Bremsprüfung", "Tableau", "20"],
+  ["-S143", "Bremsprüfung", "Schaltschrank", "11, 20"],
   ["-S1000", "Notbetrieb EIN/AUS", "Tableau", "7"],
   ["-X110", "Steckdose Schaltschrank", "Tableau", "25"],
   ["-Y1.1 / -Y1.2", "Bremsmagnet A / B", "Motor", "11"],
