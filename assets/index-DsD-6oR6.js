@@ -6847,7 +6847,7 @@ const DEVS = [
     id: "G2",
     name: "G2 Hilfsstromgerät (Akku)",
     zone: "cab",
-    kind: "hsg",
+    kind: "hilf",
     x: 1300,
     y: 490,
     w: 74,
@@ -7553,7 +7553,7 @@ const KIND = {
     for (let i = 0; i < 7; i++) s += rr(8 + i * 8, 16, 3, 40, "nt-r", 1);
     return s + t(d.w / 2, 74, "24 V DC", "ntt") + t(d.w / 2, 88, d.id, "ntt") + `<circle cx="${d.w - 10}" cy="${d.h - 12}" r="3" class="led"/>`;
   },
-  hsg: (d) => rr(0, 0, d.w, d.h, "nt-b", 3) + rr(16, 22, d.w - 32, 30, "akku", 2) + rr(d.w / 2 - 4, 18, 8, 4, "akku", 1) + t(d.w / 2, 74, "G2 24 V", "ntt") + t(d.w / 2, 88, d.id, "ntt") + `<circle cx="${d.w - 10}" cy="${d.h - 12}" r="3" class="led"/>`,
+  hilf: (d) => rr(0, 0, d.w, d.h, "nt-b", 3) + rr(16, 22, d.w - 32, 30, "akku", 2) + rr(d.w / 2 - 4, 18, 8, 4, "akku", 1) + t(d.w / 2, 74, "G2 24 V", "ntt") + t(d.w / 2, 88, d.id, "ntt") + `<circle cx="${d.w - 10}" cy="${d.h - 12}" r="3" class="led"/>`,
   filter: (d) => rr(0, 0, d.w, d.h, "fi-b", 3) + rr(8, 20, d.w - 16, 22, "fi-l", 1) + t(d.w / 2, 35, "NETZFILTER", "fit") + t(d.w / 2, d.h - 10, d.id, "ntt"),
   uesp: (d) => {
     let s = "";
@@ -8917,26 +8917,26 @@ function kabelListe() {
     {
       id: "W120.1",
       name: "Leitung Türkontakt S120.1 (Tür A)",
-      mantel: "sw",
+      mantel: "hell",
       r: 3e-3,
       xe: -0.4655,
       zl: -0.6405,
       kopf: [V$1(-0.54, 2.4, 0.84), V$1(-0.515, 2.41, 0.84), V$1(-0.5025, 2.425, 0.832), V$1(-0.5025, yR(3e-3), 0.8), V$1(-0.5025, yR(3e-3), 0.6405)],
       innen: [V$1(-0.4655, yF(3e-3), ZD), V$1(-0.4655, yF(3e-3), -0.042), V$1(-0.3, yF(3e-3), -0.042)],
       adern: [ad("X3.1", "bn"), ad("X3.3", "sw"), ad("X3.2", "gnye")],
-      zu: [V$1(-0.7, 2.72, 0.855)]
+      zu: [V$1(-0.57, 2.4, 0.84)]
     },
     {
       id: "W120.2",
       name: "Leitung Türkontakt S120.2 (Tür B)",
-      mantel: "sw",
+      mantel: "hell",
       r: 3e-3,
       xe: -0.472,
       zl: -0.6245,
       kopf: [V$1(-0.54, 2.4, -0.84), V$1(-0.515, 2.41, -0.84), V$1(-0.5025, 2.425, -0.832), V$1(-0.5025, yR(3e-3), -0.8), ...joch(-0.5025, 3e-3), V$1(-0.5025, yR(3e-3), 0.6245)],
       innen: [V$1(-0.472, yF(3e-3), ZD), V$1(-0.472, yF(3e-3), -0.034), V$1(-0.29, yF(3e-3), -0.034)],
       adern: [ad("X3.4", "bn"), ad("X3.6", "sw"), ad("X3.5", "gnye")],
-      zu: [V$1(-0.7, 2.72, -0.855)]
+      zu: [V$1(-0.57, 2.4, -0.84)]
     },
     {
       id: "WNR",
@@ -11711,7 +11711,6 @@ class World {
       this.hit(d, lgHit(s));
       this.lgDirt[s] = d;
     }
-    const roofY0 = 2.4;
     const mk2 = (sgn, dz) => this.box(c, M$1.steel, 0, DOOR_H / 2, sgn * (D / 2 + 0.01 + dz), DOOR_W / 2 + 0.02, DOOR_H, 0.025, true, true);
     this.carDoors = { A: { slow: mk2(1, 0), fast: mk2(1, 0.03) }, B: { slow: mk2(-1, 0), fast: mk2(-1, 0.03) } };
     for (const s of ["A", "B"]) {
@@ -11973,8 +11972,8 @@ class World {
       let ab = false;
       const haubeLage = () => {
         if (ab) {
-          haube.position.set(hx, roofY0 + 0.016, sgn * 0.665);
-          haube.rotation.x = sgn * Math.PI / 2;
+          haube.position.set(CX + 0.01, sgn > 0 ? 2.601 : 2.595, sgn > 0 ? -0.465 : -0.195);
+          haube.rotation.x = -sgn * Math.PI / 2;
         } else {
           haube.position.set(hx, 2.702, sgn * 0.823);
           haube.rotation.x = 0;
@@ -11986,7 +11985,7 @@ class World {
         use: () => {
           ab = !ab;
           haubeLage();
-          this.act.toast(ab ? "Haube abgenommen, sie liegt auf dem Dach." : "Haube wieder aufgesetzt.");
+          this.act.toast(ab ? "Haube abgenommen, sie liegt auf dem Dach an Seite B." : "Haube wieder aufgesetzt.");
         },
         info: () => ({ titel: "Schutzhaube Türantrieb", zustand: ab ? "abgenommen" : "montiert", zweck: "Deckt Steuergerät und Motor gegen herabfallende Teile und Berührung ab." })
       });
