@@ -45,6 +45,9 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 })();
 const N = 6;
 const floorY = (k2) => 1.1 + 3 * k2;
+const PUFFER_UNTEN = floorY(0) - 0.265, PUFFER_OBEN = floorY(N - 1) + 0.14;
+const SEIL_BILD = 0.5;
+const seilVersatz = (strang, carY, l) => [0, -carY, -2 * carY, -l][strang] / SEIL_BILD;
 const sideOf = (k2) => k2 % 2 === 0 ? "B" : "A";
 function kette$2() {
   const g = (bmk, name, ort, blatt, zweck, extra = {}) => ({ bmk, name, ort, blatt, zweck, closed: true, ...extra });
@@ -71,7 +74,7 @@ function kette$2() {
   ];
 }
 const LEDS = ["FKNHLT", "NHLT", "TKC", "TKB", "TKA", "SPA", "SPB", "SKZU"];
-const FELDER = ["tuer", "buendig", "fz", "bs", "v", "p"];
+const FELDER = ["tuer", "buendig", "fz", "bs", "v", "p", "pd"];
 const _Sim = class _Sim {
   constructor() {
     __publicField(this, "t", 0);
@@ -130,6 +133,10 @@ const _Sim = class _Sim {
     // V-Mon.-Test (Enter gehalten): +1 oben, -1 unten
     __publicField(this, "fangAuto", false);
     // FangTest-Automatik (Enter gehalten): Abwärtsfahrt, GB löst bei Nenngeschwindigkeit
+    __publicField(this, "puffer", 0);
+    // Puffertest (Enter gehalten): +1 oben, -1 unten
+    __publicField(this, "ucmTest", 0);
+    // diese Störung bleibt auch nach AUS/EIN, nur „UCM-A3 Fehler Reset“ hebt sie auf
     __publicField(this, "fangY", null);
     // Fang eingerückt bei dieser Höhe: nur Aufwärtsfahren (Rückholung) löst ihn
     __publicField(this, "lsuT", 0);
@@ -178,8 +185,17 @@ const _Sim = class _Sim {
     // Zeit seit Fahrtbeginn: erst Schütze und Bremse, dann Anfahren
     __publicField(this, "haltT", 0);
     // Zeit am Ziel: Drehzahl 0 halten, dann fällt die Bremse ein
+    __publicField(this, "soll", 0);
+    __publicField(this, "sollV", 0);
+    __publicField(this, "spur", []);
+    // unverrundetes Fahrprofil (Rampe 0,5 m/s²) und seine letzte Sekunde als [Dauer, Höhe am Ende]
     __publicField(this, "last", 0);
     // Beladung, Anteil der Nennlast (Gegengewicht = Kabine + halbe Nennlast)
+    __publicField(this, "lastAlt", 0);
+    // Beladung im letzten Schritt: Änderungen dehnen die Seile
+    __publicField(this, "nachstellen", false);
+    // Nachstellfahrt auf Bündig läuft (auch mit offener Tür)
+    __publicField(this, "nachT", 0);
     __publicField(this, "y101T", 0);
     // Fernauslösemagnet Y101 angesteuert (Restzeit, für die Anzeige)
     __publicField(this, "tripT", -1);
@@ -378,7 +394,8 @@ const _Sim = class _Sim {
   }
   /** Schütze und Relais: true = angezogen (Anzeige grün) */
   schuetze() {
-    const sk = this.live()[this.chain.length], run = this.on() && sk && this.umrichter() && (this.phase === "run" || this.faehrt());
+    const sk = this.live()[this.chain.length], gefangen = this.blockiert === _Sim.UCM && this.mode() === "normal" && this.evak === "aus";
+    const run = this.on() && this.umrichter() && (this.nachstellen || !!this.ucmTest && this.phase === "run" || sk && !gefangen && (this.phase === "run" || this.faehrt()));
     return {
       K1002: this.k1002(),
       "K1000.1": this.k1000_1(),
@@ -392,7 +409,7 @@ const _Sim = class _Sim {
       K14: this.on() && sk,
       K200: run,
       K61: this.on() && (!!this.blockiert || !sk),
-      "K90.1": false,
+      "K90.1": !this.glied("K90.1").closed,
       K72: this.schachtLicht()
     };
   }
@@ -433,7 +450,7 @@ const _Sim = class _Sim {
     return out;
   }
   atFloor() {
-    for (let k2 = 0; k2 < N; k2++) if (Math.abs(this.carY - floorY(k2)) < 0.01) return k2;
+    for (let k2 = 0; k2 < N; k2++) if (Math.abs(this.carY - floorY(k2)) < 0.035) return k2;
     return -1;
   }
   mode() {
@@ -446,7 +463,7 @@ const _Sim = class _Sim {
   /** Rufe gesperrt: Nothalt, Sonderbetrieb, Störabschaltung, Fernabschaltung (Kabinenlicht aus).
    *  Außenrufe zusätzlich bei Außensteuerung AUS. */
   gesperrt(innen = false) {
-    return !this.on() || !this.umrichter() || this.evak !== "aus" || this.bootT > 0 || this.mode() !== "normal" || !!this.blockiert || !this.live()[this.idx("F120") + 1] || !this.carLight() || this.fernAus || !innen && this.aussenAus;
+    return !this.on() || !this.umrichter() || this.evak !== "aus" || this.bootT > 0 || this.mode() !== "normal" || !!this.blockiert || !!this.ucmTest || !this.live()[this.idx("F120") + 1] || !this.carLight() || this.fernAus || !innen && this.aussenAus;
   }
   /** Ruf setzen. innen = Innenruf (Fahrkorbtableau oder FST-Taste), sonst Außenruf. */
   call(k2, byPlayer = false, innen = false) {
@@ -482,8 +499,15 @@ const _Sim = class _Sim {
   }
   /** Testmenü „Stoerungs Reset“ */
   stoerReset() {
-    this.blockiert = null;
+    if (this.blockiert !== _Sim.UCM) this.blockiert = null;
     this.reversals = 0;
+  }
+  ucmReset() {
+    if (this.blockiert === _Sim.UCM) this.blockiert = null;
+  }
+  testsAus() {
+    this.endTest = this.vmon = this.puffer = this.ucmTest = 0;
+    this.fangAuto = false;
   }
   /** Magnetspule am Geschwindigkeitsbegrenzer: GB-Kontakt S3.1 öffnet; fährt die Kabine abwärts, rückt der Fang ein. */
   fangAusloesen() {
@@ -503,8 +527,8 @@ const _Sim = class _Sim {
   }
   /** Enter beim V-Mon.- oder Fangtest losgelassen: Test abbrechen, Kabine hält */
   testAbbruch() {
-    if (!this.vmon && !this.fangAuto) return;
-    this.vmon = 0;
+    if (!this.vmon && !this.fangAuto && !this.puffer) return;
+    this.vmon = this.puffer = 0;
     this.fangAuto = false;
     if (this.phase === "run") this.phase = "idle";
   }
@@ -515,6 +539,7 @@ const _Sim = class _Sim {
     this.calls.clear();
     this.innen.clear();
     this.playerCalls.clear();
+    this.testsAus();
     if (this.phase === "run") this.phase = "idle";
   }
   /** Bremse eingefallen: die Kabine rutscht mit 1,2 m/s² aus (bei 1 m/s etwa 0,4 m) */
@@ -529,10 +554,8 @@ const _Sim = class _Sim {
     this.calls.clear();
     this.innen.clear();
     this.playerCalls.clear();
-    this.blockiert = null;
-    this.endTest = 0;
-    this.vmon = 0;
-    this.fangAuto = false;
+    this.stoerReset();
+    this.testsAus();
     this.lsuT = 0;
     this.testfahrt = false;
     this.autoTest = false;
@@ -547,6 +570,7 @@ const _Sim = class _Sim {
     this.glied("S130.2").closed = locked("B");
     this.glied("S6.1").closed = this.carY > floorY(0) - 0.12 && this.carY < floorY(N - 1) + 0.12;
     this.glied("S140").closed = !this.s140 && !this.s141;
+    this.glied("K90.1").closed = !(this.ucmTest && this.phase === "run");
   }
   /** Geschwindigkeitsbegrenzer hat ausgelöst: S3.1 öffnet, abwärts rückt der Fang ein und hält die Kabine. */
   begrenzer() {
@@ -577,7 +601,7 @@ const _Sim = class _Sim {
       if (this.evakT < 2 || this.bootT > 0) return;
       if (this.evakZiel < 0) {
         const u = (this.carY - floorY(0)) / 3, dir = this.last < 0.5 ? 1 : -1;
-        let k2 = Math.abs(u - Math.round(u)) < 3e-3 ? Math.round(u) : dir > 0 ? Math.ceil(u) : Math.floor(u);
+        let k2 = this.atFloor() >= 0 ? this.atFloor() : dir > 0 ? Math.ceil(u) : Math.floor(u);
         if (k2 > N - 1 || k2 < 0) k2 = dir > 0 ? Math.floor(u) : Math.ceil(u);
         this.evakZiel = Math.max(0, Math.min(N - 1, k2));
       }
@@ -608,12 +632,15 @@ const _Sim = class _Sim {
     this.v += a * dt;
     if (this.fangY !== null && this.v < 0) this.v = 0;
     if (Math.abs(this.v) > 1.15 && (this.v < 0 || this.glied("S3.1").closed)) this.begrenzer();
-    const y = Math.max(floorY(0) - 0.3, Math.min(floorY(N - 1) + 0.4, this.carY + this.v * dt));
-    if (y !== this.carY + this.v * dt) this.v = 0;
-    this.carY = y;
+    this.carY += this.v * dt;
   }
   step(dt) {
     this.t += dt;
+    this.nachstellen = false;
+    if (this.last !== this.lastAlt) {
+      if (!this.v && this.phase !== "run" && this.fangY === null && this.inZone()) this.carY -= 0.03 * (this.last - this.lastAlt);
+      this.lastAlt = this.last;
+    }
     const normal = this.k1002();
     if (!normal && this.on() && this.lo() && this.evak === "aus" && this.mode() === "normal") {
       this.evak = "fahrt";
@@ -682,9 +709,7 @@ const _Sim = class _Sim {
       if (this.phase === "closing" && !this.v) this.closeDoors(dt, f2, true);
       else {
         this.phase = "idle";
-        this.endTest = 0;
-        this.vmon = 0;
-        this.fangAuto = false;
+        this.testsAus();
         const want = this.held === "up" ? 1 : this.held === "down" ? -1 : 0;
         const ziel = sk && !(want < 0 && this.fangY !== null) ? want * 0.3 : 0, a = (ziel ? 0.5 : 1.2) * dt;
         this.v += Math.max(-a, Math.min(a, ziel - this.v));
@@ -697,23 +722,36 @@ const _Sim = class _Sim {
         this.carY = y;
       }
     } else {
+      this.nachregeln(dt, L);
       switch (this.phase) {
         case "run": {
+          if (this.ucmTest) {
+            this.ucmFahrt(dt, L[this.idx("TKC") + 1]);
+            break;
+          }
           if (!sk) {
             this.bremsen(dt);
             this.phase = "idle";
-            this.endTest = this.vmon = 0;
-            this.fangAuto = false;
+            this.testsAus();
             break;
           }
-          if ((this.fahrT += dt) < 0.5) break;
+          if ((this.fahrT += dt) < 0.5 || !(dt > 0)) break;
           if (!this.haltT) this.unterwegs();
-          const goal = floorY(this.target) + this.endTest * 0.5;
-          const dist = goal - this.carY, dir = Math.sign(dist);
-          const brake = this.vmon ? 9 : Math.sqrt(2 * 0.5 * Math.abs(dist)) + 0.02;
-          const speed = Math.min(this.endTest ? Math.min(1, Math.max(0.3, Math.sqrt(Math.max(0, Math.abs(dist) - 0.5)))) : 1, brake, Math.abs(this.v) + 0.5 * dt);
-          this.v = dir * speed;
-          if (this.vmon && Math.abs(dist) < 1.2 && speed > 0.5) {
+          const goal = floorY(this.target) + (this.puffer * 1.5 || this.endTest * 0.5);
+          const dist = goal - this.soll, dir = Math.sign(dist);
+          const brake = this.vmon || this.puffer ? 9 : Math.sqrt(Math.abs(dist) + dt * dt / 16) - dt / 4;
+          const speed = Math.min(this.endTest ? Math.min(1, Math.max(0.3, Math.sqrt(Math.max(0, Math.abs(dist) - 0.5)))) : 1, brake, Math.abs(this.sollV) + 0.5 * dt);
+          if (Math.abs(dist) <= speed * dt) {
+            this.soll = goal;
+            this.sollV = 0;
+          } else {
+            this.sollV = dir * speed;
+            this.soll += this.sollV * dt;
+          }
+          const y = this.verrundet(dt);
+          this.v = (y - this.carY) / dt;
+          this.carY = y;
+          if (this.vmon && Math.abs(goal - this.carY) < 1.2 && Math.abs(this.v) > 0.5) {
             this.vmon = 0;
             this.stoerung("LSU-Geschw.Endschltr.");
             break;
@@ -722,7 +760,7 @@ const _Sim = class _Sim {
             this.fangAusloesen();
             break;
           }
-          if (Math.abs(dist) <= speed * dt) {
+          if (this.soll === goal && Math.abs(goal - this.carY) < 1e-9) {
             this.carY = goal;
             this.v = 0;
             this.endTest = 0;
@@ -734,7 +772,7 @@ const _Sim = class _Sim {
               this.tripT = this.t;
             }
             this.phase = "opening";
-          } else this.carY += this.v * dt;
+          }
           break;
         }
         case "idle": {
@@ -761,13 +799,16 @@ const _Sim = class _Sim {
             this.innen.delete(f2);
             this.playerCalls.delete(f2);
             this.phase = "opening";
-          } else if (sk && !this.blockiert && (this.endTest || this.vmon || this.fangAuto || this.calls.size || f2 < 0)) {
+          } else if (sk && !this.blockiert && (this.ucmTest || this.endTest || this.vmon || this.puffer || this.fangAuto || this.calls.size || f2 < 0)) {
             const pool = this.calls.size ? [...this.calls] : [...Array(N).keys()];
-            const test = this.endTest || this.vmon || (this.fangAuto ? -1 : 0);
-            this.target = test > 0 ? N - 1 : test < 0 ? 0 : pool.reduce((a, b) => Math.abs(floorY(b) - this.carY) < Math.abs(floorY(a) - this.carY) ? b : a);
+            const test = this.endTest || this.vmon || this.puffer || (this.fangAuto ? -1 : 0);
+            this.target = this.ucmTest ? Math.max(0, Math.min(N - 1, f2 + this.ucmTest)) : test > 0 ? N - 1 : test < 0 ? 0 : pool.reduce((a, b) => Math.abs(floorY(b) - this.carY) < Math.abs(floorY(a) - this.carY) ? b : a);
             this.phase = "run";
             this.fz++;
             this.fahrT = this.haltT = 0;
+            this.soll = this.carY;
+            this.sollV = 0;
+            this.spur = [[0, this.carY], [1, this.carY]];
           } else if (!sk && nhlt && f2 >= 0 && doorsShut && L[this.idx("S120.1") + 1] && this.calls.size) {
             this.tryT += dt;
             if (this.tryT > 3) {
@@ -811,10 +852,17 @@ const _Sim = class _Sim {
           break;
       }
     }
+    const imWeg = Math.max(PUFFER_UNTEN, Math.min(PUFFER_OBEN, this.carY));
+    if (imWeg !== this.carY) {
+      this.carY = imWeg;
+      this.v = 0;
+    }
     if (this.antrieb()) this.handKabine = -1;
     this.doors.forEach((d, k2) => {
       const hand2 = this.handKabine === k2 && !this.antrieb();
-      const coupled = f2 === k2 && !hand2 ? this.carDoor[sideOf(k2)] : 0;
+      const fest = f2 === k2 && !hand2 && !this.v;
+      const dran = !hand2 && this.near() === k2 && this.inZone();
+      const coupled = fest ? this.carDoor[sideOf(k2)] : dran ? Math.min(d.open, this.carDoor[sideOf(k2)]) : 0;
       const min = Math.max(this.jam === k2 ? Math.max(coupled, d.open > 0.1 ? 0.12 : 0) : coupled, Math.min(d.open, this.halt(k2)));
       if (d.manual) {
         if (d.holdT > 0 || this.doorBlocked(k2)) {
@@ -829,7 +877,7 @@ const _Sim = class _Sim {
             if (!d.open) d.riegel = 0;
           }
         }
-      } else d.open = Math.max(coupled, min);
+      } else d.open = fest ? min : Math.max(min, d.open - dt * 0.5);
       if (hand2) {
         if (!d.manual) {
           d.open = 0;
@@ -847,12 +895,53 @@ const _Sim = class _Sim {
   }
   /** Innenruf auf dem Weg: dort halten, wenn der Bremsweg reicht (bei Prüffahrten nicht) */
   unterwegs() {
-    if (this.endTest || this.vmon || this.fangAuto) return;
-    const dir = Math.sign(floorY(this.target) - this.carY), weg2 = this.v ** 2 + 0.1;
+    if (this.endTest || this.vmon || this.puffer || this.fangAuto) return;
+    const dir = Math.sign(floorY(this.target) - this.soll), weg2 = this.sollV ** 2 + 0.1;
     for (const k2 of this.innen) {
-      const d = (floorY(k2) - this.carY) * dir;
-      if (d > weg2 && d < (floorY(this.target) - this.carY) * dir) this.target = k2;
+      const d = (floorY(k2) - this.soll) * dir;
+      if (d > weg2 && d < (floorY(this.target) - this.soll) * dir) this.target = k2;
     }
+  }
+  /** Nachstellen: nur in der Türzone, langsam, Türkontakte dabei überbrückt, alle anderen Schachttüren zu; ab 2 cm (Tür offen) bzw. 1 cm */
+  nachregeln(dt, L) {
+    const weg2 = floorY(this.near()) - this.carY, offen = this.carDoor.A > 0.01 || this.carDoor.B > 0.01;
+    const darf = Math.abs(weg2) > (this.nachT ? 0 : offen ? 0.02 : 0.01) && this.phase !== "run" && !this.v && this.inZone() && this.fangY === null && !this.blockiert && L[this.idx("TKC") + 1] && this.doors.every((d, k2) => !d.manual && (k2 === this.near() || d.open < 0.01 && d.riegel === 0 && k2 !== this.lockBad));
+    if (!darf) {
+      this.nachT = 0;
+      return;
+    }
+    if ((this.nachT += dt) < 0.5) return;
+    this.nachstellen = true;
+    this.carY += Math.sign(weg2) * Math.min(Math.abs(weg2), 0.05 * dt);
+  }
+  ucmFahrt(dt, kreis) {
+    if (!kreis) {
+      this.bremsen(dt);
+      this.phase = "idle";
+      this.testsAus();
+      return;
+    }
+    if ((this.fahrT += dt) < 0.5) return;
+    this.v += this.ucmTest * 0.5 * dt;
+    this.carY += this.v * dt;
+    if (Math.abs(this.v) > 0.2 || !this.inZone()) {
+      this.cRechts = "pd";
+      this.stoerung(_Sim.UCM);
+    }
+  }
+  verrundet(dt) {
+    const q = this.spur;
+    q.push([dt, this.soll]);
+    let rest = 1, summe = 0;
+    for (let i = q.length - 1; i > 0; i--) {
+      const [d, b] = q[i], t2 = Math.min(d, rest);
+      summe += t2 * (b - (b - q[i - 1][1]) * t2 / d / 2);
+      if ((rest -= t2) <= 0) {
+        q.splice(0, i - 1);
+        break;
+      }
+    }
+    return summe;
   }
   /** Weg des Türantriebs in dt: läuft sanft an und ein, die ganze Strecke dauert weiter 2,5 s */
   tuerWeg(o, dt) {
@@ -920,6 +1009,8 @@ const _Sim = class _Sim {
         return `V=${Math.round(Math.abs(this.v) * 1e3)}mm/s`;
       case "p":
         return `P=${Math.round((this.carY - floorY(0)) * 1e3)}mm`;
+      case "pd":
+        return `Pd=${Math.round((this.carY - floorY(this.near())) * 1e3)}`;
     }
   }
   /** Zeile A: höchstrangiger Zustand des Sicherheitskreises (erste fehlende LED in Kettenreihenfolge) */
@@ -933,7 +1024,7 @@ const _Sim = class _Sim {
   fst() {
     var _a3;
     if (!this.on()) return { on: false, a: "", b: "", c: "", d: "" };
-    const b = this.evak !== "aus" ? "EVAKUIERUNG" : this.insp ? "INSPEKTION" : this.s21 ? "RUECKHOLUNG" : this.blockiert ? this.blockiert.toUpperCase() : this.lsuT > 0 ? "LSU-TEST AUSGELOEST!" : !this.carLight() ? "KABINENLICHT FEHLER" : this.fernAus ? "FERNABSCHALTUNG" : this.endTest ? "ENDSCHALTER TEST" : this.service ? "SERVICE AKTIV!" : this.aussenAus ? "AUSSENSTEUERUNG AUS" : !this.live()[this.idx("F120") + 1] ? "AUSSENRUFE GESPERRT" : "";
+    const b = this.evak !== "aus" ? "EVAKUIERUNG" : this.insp ? "INSPEKTION" : this.s21 ? "RUECKHOLUNG" : this.blockiert ? this.blockiert.toUpperCase() : this.ucmTest ? "UCM-A3 TEST..." : this.lsuT > 0 ? "LSU-TEST AUSGELOEST!" : !this.carLight() ? "KABINENLICHT FEHLER" : this.fernAus ? "FERNABSCHALTUNG" : this.vmon ? "ES-GESCHWINDGK-TEST" : this.endTest ? "ENDSCHALTER TEST" : this.service ? "SERVICE AKTIV!" : this.aussenAus ? "AUSSENSTEUERUNG AUS" : !this.live()[this.idx("F120") + 1] ? "AUSSENRUFE GESPERRT" : "";
     const c = this.diag ? ((_a3 = this.log[0]) == null ? void 0 : _a3.text.toUpperCase()) ?? "KEINE DIAGNOSE" : this.feld(this.cLinks).padEnd(10) + this.feld(this.cRechts);
     const near = this.near(), moving = this.phase === "run";
     const next = moving ? this.target : this.calls.size ? [...this.calls].reduce((a, k2) => Math.abs(k2 - near) < Math.abs(a - near) ? k2 : a) : -1;
@@ -943,6 +1034,8 @@ const _Sim = class _Sim {
     return { on: true, a: this.skText(), b: b.slice(0, 20), c: c.slice(0, 20), d };
   }
 };
+// UCM-A3-Test: +1 aufwärts, -1 abwärts
+__publicField(_Sim, "UCM", "LSU UCM-A3 FEHLER");
 __publicField(_Sim, "STOPPER", { links: 0.95, rechts: 0.06, mitte: 0.06, anzahl: 3 });
 // Schachttür, die gerade von Hand zusammen mit der Kabinentür bewegt wird
 __publicField(_Sim, "ANTRIEB_HAELT", "geht nicht auf: Die Kabine steht dahinter und der Türantrieb hält Schacht- und Kabinentür zu. Erst F5 (Türantrieb) ausschalten, dann gehen beide zusammen auf.");
@@ -958,6 +1051,8 @@ function datum(t2) {
 }
 const parkAt = (s, k2, open = false) => {
   s.carY = floorY(k2);
+  s.v = 0;
+  s.phase = "idle";
   if (open) {
     s.carDoor[sideOf(k2)] = 1;
     s.phase = "dwell";
@@ -1286,7 +1381,25 @@ const FELD_NAME = {
   fz: "Fahrtenzaehler FZ",
   bs: "Betriebsstd. BS",
   v: "Geschwindigk. V",
-  p: "Position P"
+  p: "Position P",
+  pd: "Abstand Pd"
+};
+const CODE = {
+  // Meldungscodes der FST-Fehlerliste (Handbuch Kap. 8); Meldungen ohne Code stehen dort nicht
+  "Nothalt-Ein": 3,
+  "Nothalt-Aus": 3,
+  Restart: 4,
+  "Tuer Schliess.Fehler": 12,
+  "LSU-Laufzeitueberwch.": 15,
+  "LSU-Geschw.Endschltr.": 18,
+  "Riegelwartezeit-Aus": 35,
+  "Kabinenlicht Fehler": 36,
+  "LSU UCM-A3 FEHLER": 66,
+  "LSU Fang (Abwaerts)": 74,
+  "EVAKUIERUNG-EIN": 136,
+  "EVAKUIERUNG-AUS": 136,
+  "Evakuierung Ziel": 136,
+  "Evakuierung gestoert": 136
 };
 const naechstes = (x) => FELDER[(FELDER.indexOf(x) + 1) % FELDER.length];
 const nameOf = (i, s) => typeof i.name === "function" ? i.name(s) : i.name;
@@ -1319,14 +1432,13 @@ const TESTMENUE = [
     f2.home();
   } },
   // Zeile B: LSU-TEST AUSGELOEST!, spricht 4 s nach dem nächsten Fahrtbeginn an
-  { name: "Puffer Test Oben" },
-  { name: "Puffer Test Unten" },
-  { name: "UCM-A3 Test Aufw." },
-  { name: "UCM-A3 Test Abw." },
+  { name: "Puffer Test Oben", hold: (f2, d) => f2.haltetest(d, () => f2.sim.puffer = 1, N - 1) },
+  { name: "Puffer Test Unten", hold: (f2, d) => f2.haltetest(d, () => f2.sim.puffer = -1, 0) },
+  { name: "UCM-A3 Test Aufw.", run: (f2) => f2.ucmTest(1) },
+  { name: "UCM-A3 Test Abw.", run: (f2) => f2.ucmTest(-1) },
   { name: "UCM-A3 Test Aktor" },
-  { name: "UCM-A3 Fehler Reset", run: () => {
-  } },
-  // setzt nur den Fehler „LSU-UCM“ zurück, den die Simulation nicht erzeugt
+  // Selbstüberwachung der Bremse (10 Fahrten): nicht simuliert
+  { name: "UCM-A3 Fehler Reset", run: (f2) => f2.sim.ucmReset() },
   { name: "FangTest-Automatik", hold: (f2, d) => f2.haltetest(d, () => f2.sim.fangAuto = true, 0) },
   { name: "FangTest-Sofort", run: (f2) => f2.sim.fangAusloesen() },
   { name: "Fang Reset", run: (f2) => f2.sim.fangReset() }
@@ -1460,6 +1572,16 @@ class Fst {
     if (s.gesperrt(true)) return this.msg("TEST NICHT", "MOEGLICH");
     if (s.atFloor() === verboten) return this.msg("NICHT AUS DIESER", "HALTESTELLE");
     start2();
+    this.home();
+  }
+  ucmTest(dir) {
+    const s = this.sim;
+    if (s.gesperrt(true) || s.v || s.atFloor() < 0) return this.msg("TEST NICHT", "MOEGLICH");
+    s.calls.clear();
+    s.innen.clear();
+    s.playerCalls.clear();
+    s.ucmTest = dir;
+    this.home();
   }
   stoermeldungen() {
     const s = this.sim, out = [];
@@ -1570,7 +1692,8 @@ class Fst {
         const n = s.log.length, e = s.log[Math.min(v.i, n - 1)];
         if (!e) return [center("FEHLERLISTE"), "", center("KEINE EINTRAEGE"), ""];
         const p5 = (x) => String(x).padStart(5, "0");
-        return [`FEHLER[${p5(n - v.i)}/${p5(n)}]`, `${datum(e.t)} ${clock(e.t)}`, e.text.slice(0, 20), `ETAGE: ${String(e.etage).padStart(2, "0")} V00 R00 I00`];
+        const code = CODE[e.text] ? ` [${String(CODE[e.text]).padStart(3, "0")}]` : "";
+        return [`FEHLER[${p5(n - v.i)}/${p5(n)}]`, `${datum(e.t)} ${clock(e.t)}${code}`, e.text.slice(0, 20), `ETAGE: ${String(e.etage).padStart(2, "0")} V00 R00 I00`];
       }
     }
   }
@@ -1583,7 +1706,10 @@ class Fst {
     ys.forEach((y, k2) => {
       if (y <= s.carY + eps) dn = k2;
     });
+    const v = Math.abs(s.v), takt = v < 0.15 ? 0.5 : 1;
     return {
+      rot: v > 0.2,
+      pfeil: v >= 0.5 || s.t * takt % 1 < 0.5,
       up: s.v > 0.01,
       down: s.v < -0.01,
       zone: Math.abs(s.carY - floorY(s.near())) < 0.2,
@@ -1952,13 +2078,13 @@ function drawScreen(g, f2) {
   g.strokeStyle = "#e8e66c";
   g.lineWidth = 2;
   g.strokeRect(6, 95, 228, 222);
-  g.fillStyle = d.up ? "#7aa9ff" : "#3e5f9e";
+  g.fillStyle = d.up && d.pfeil ? "#7aa9ff" : "#3e5f9e";
   g.beginPath();
   g.moveTo(50, 104);
   g.lineTo(72, 137);
   g.lineTo(28, 137);
   g.fill();
-  g.fillStyle = d.down ? "#7aa9ff" : "#3e5f9e";
+  g.fillStyle = d.down && d.pfeil ? "#7aa9ff" : "#3e5f9e";
   g.beginPath();
   g.moveTo(28, 200);
   g.lineTo(72, 200);
@@ -2001,13 +2127,15 @@ function drawScreen(g, f2) {
   g.fillStyle = YEL;
   g.font = mono(44);
   g.fillText(String(d.floor), 104, 176);
+  const tempo = d.rot ? "#ff5040" : YEL;
+  g.fillStyle = tempo;
   g.font = mono(19);
   g.textAlign = "left";
   g.fillText(`${d.v.toFixed(2)} m/s`, 94, 206);
   g.strokeStyle = YEL;
   g.lineWidth = 2;
   g.strokeRect(95, 220, 108, 16);
-  g.fillStyle = YEL;
+  g.fillStyle = tempo;
   g.fillRect(97, 222, 104 * Math.min(1, d.v), 12);
   g.textAlign = "center";
   g.fillStyle = GRN;
@@ -2397,19 +2525,22 @@ function enden(n) {
   ]).filter((k2) => k2 !== "Brücke");
 }
 const k = (nr, art, was, blatt, netz, sk) => ({ nr: String(nr), art, was, blatt, netz, sk });
+const kName = (l, nr) => l.ohneSchild ? `Block ohne Beschriftung, Klemme ${nr}` : `-${l.id}.${nr}`;
 const bk = (nr, art, was, blatt, netz, sk) => ({ ...k(nr, art, was, blatt, netz, sk), innen: true });
 const nach = (kk, ziel) => ({ ...kk, ziel });
 const B$1 = "Brücke (Platz für weiteren Schachtkontakt, nicht belegt)";
+const SW$1 = 1842204, LACHS = 14257522;
+const fa = (kk, c, feld2) => ({ ...kk, ...c !== void 0 && { c }, ...feld2 && { feld: feld2 } });
 const LEISTEN = [
-  { id: "X70", titel: "Klemmleiste Aufzugswärterbereich (Notbetrieb-USV, Schrankleuchte)", feld: "O", k: [
-    nach(k(1, "L", "Notbetrieb-USV Eingang L (Lo_1)", 7, "L.Lo"), "A1000"),
+  { id: "X70", titel: "Klemmleiste Aufzugswärterbereich (Notbetrieb-USV, Schrankleuchte)", feld: "L", k: [
+    fa(nach(k(1, "L", "Notbetrieb-USV Eingang L (Lo_1)", 7, "L.Lo"), "A1000"), LACHS),
     nach(k(2, "N", "Notbetrieb-USV Eingang N (No_1)", 7, "N.USV"), "A1000"),
     nach(k(3, "PE", "PE Notbetrieb-USV", 7, "PE.USV"), "A1000"),
-    nach(k(4, "L", "Notbetrieb-USV Ausgang L (→ F1001)", 7, "USV2.L"), "A1000"),
+    fa(nach(k(4, "L", "Notbetrieb-USV Ausgang L (→ F1001)", 7, "USV2.L"), "A1000"), LACHS),
     nach(k(5, "N", "Notbetrieb-USV Ausgang N (→ Q1 21/22)", 7, "N.USV2"), "A1000"),
-    nach(k(14, "N", "Schaltschrankleuchte H71 N", 26, "N.F21"), "H71"),
-    nach(k(15, "PE", "Schaltschrankleuchte H71 PE", 26, "PE.X70"), "H71"),
-    nach(k(16, "L", "Schaltschrankleuchte H71 L", 26, "L.F21"), "H71")
+    fa(nach(k(14, "N", "Schaltschrankleuchte H71 N", 26, "N.F21"), "H71"), void 0, "R"),
+    fa(nach(k(15, "PE", "Schaltschrankleuchte H71 PE", 26, "PE.X70"), "H71"), void 0, "R"),
+    fa(nach(k(16, "L", "Schaltschrankleuchte H71 L", 26, "L.F21"), "H71"), void 0, "R")
   ] },
   { id: "X24", titel: "Stützklemmleiste 24 V", kamm: true, br: [["4", "5"], ["14", "15"]], k: [
     k(4, "S", "+24 V Überwachung Stillstand (K7, K7.1, S143 → FST 1.23) und Bremslüftkontakte", 20, "DC.G1"),
@@ -2442,7 +2573,17 @@ const LEISTEN = [
   ] },
   { id: "X76", titel: "Klemmleiste Lastmesssystem 24 V", feld: "O", k: [
     k(1, "S", "+24 V Schacht (FST 4.1)", 7, "DC.X24"),
-    k(2, "S", "GND Schacht (FST 4.2)", 7, "GND.G1")
+    k(2, "S", "GND Schacht (FST 4.2)", 7, "GND.G1"),
+    fa(k(3, "S", "Funktion am Original nicht erkennbar (rosa Ader)", 41), 15769782),
+    fa(k(4, "S", "Funktion nicht beschriftet, vermutlich Telefonleitung a (Varistoren gegen 5 und 5a)", 23), 14272931),
+    fa(k(5, "S", "Funktion nicht beschriftet, vermutlich Telefonleitung b (Varistoren gegen 4 und 5a)", 23), 14272931),
+    { ...bk("5a", "PE", "Schutzleiterklemme für die Varistoren an 4 und 5", 23), leer: true }
+  ] },
+  { id: "OHNE", titel: "Vierpoliger Block ohne Beschriftung neben -X76, Funktion unbekannt", feld: "O", ohneSchild: true, k: [
+    fa(k(1, "S", "Funktion unbekannt (oben grüngraue, unten weiße Ader)", 41), 9083526),
+    fa(k(2, "S", "Funktion unbekannt (oben rotbraune, unten blaue Ader)", 41), 9060400),
+    { ...bk(3, "S", "nicht belegt", 41), leer: true },
+    { ...bk(4, "S", "nicht belegt", 41), leer: true }
   ] },
   { id: "X23", titel: "Stützklemmleiste 230 V (L1a/N1 hinter F4 und Z1)", kamm: true, br: [["2", "4"], ["4", "9"], ["9", "10"], ["12", "14"], ["14", "19"], ["19", "20"]], k: [
     k(2, "L", "L1a Bremsansteuerung", 11, "L1.F4"),
@@ -2509,12 +2650,12 @@ const LEISTEN = [
     nach(k(3, "L", "Einspeisung L1 (vor F1)", 7, "NETZ.L1"), "HV"),
     nach(k(4, "L", "Einspeisung L2 (vor F1)", 7, "NETZ.L2"), "HV"),
     nach(k(5, "L", "Einspeisung L3 (vor F1)", 7, "NETZ.L3"), "HV"),
-    k(6, "L", "Umrichter N1 L1 (hinter K1002)", 8, "L1.FU"),
-    k(7, "L", "Umrichter N1 L2 (hinter K1002)", 8, "L2.FU"),
-    k(8, "L", "Umrichter N1 L3 (hinter K1002)", 8, "L3.FU"),
-    k(10, "PE", "PE Umrichter N1", 8, "PE.FU")
+    fa(k(6, "L", "Umrichter N1 L1 (hinter K1002)", 8, "L1.FU"), 7159584, "R"),
+    fa(k(7, "L", "Umrichter N1 L2 (hinter K1002)", 8, "L2.FU"), SW$1, "R"),
+    fa(k(8, "L", "Umrichter N1 L3 (hinter K1002)", 8, "L3.FU"), 9408395, "R"),
+    fa(k(10, "PE", "PE Umrichter N1", 8, "PE.FU"), void 0, "R")
   ] },
-  { id: "XP", titel: "Potentialausgleich", feld: "L", k: [k(1, "S", "Schutzleiter von F120 zur Potentialausgleichsschiene", 7, "PE.E123")] },
+  { id: "XP", titel: "Potentialausgleich", feld: "R", k: [k(1, "S", "Schutzleiter von F120 zur Potentialausgleichsschiene", 7, "PE.E123")] },
   { id: "X5", titel: "Klemmleiste Fahrkorblicht / Schachtlicht (eigene Einspeisung, vor Q1!)", feld: "L", br: [["1", "7"], ["2", "8"], ["3", "9"]], k: [
     nach(k(1, "PE", "Einspeisung Licht PE (Hausverteilung)", 26), "HV"),
     nach(k(2, "N", "Einspeisung Licht N (Hausverteilung → F21)", 26, "LICHT.N"), "HV"),
@@ -2522,17 +2663,17 @@ const LEISTEN = [
     bk(7, "PE", "Einspeisung Schachtlicht PE (Brücke von 1)", 25),
     bk(8, "N", "Einspeisung Schachtlicht N (Brücke von 2 → F9)", 25, "LICHT.N"),
     bk(9, "L", "Einspeisung Schachtlicht L (Brücke von 3 → F9)", 25, "LICHT.L"),
-    k(10, "L", "Schachtlicht Taster Grube S72 (→ K72 A1)", 25, "L.S72"),
-    k(11, "L", "Schachtlicht Taster Grube S72 (L)", 25, "L.F9"),
+    fa(k(10, "L", "Schachtlicht Taster Grube S72 (→ K72 A1)", 25, "L.S72"), SW$1),
+    fa(k(11, "L", "Schachtlicht Taster Grube S72 (L)", 25, "L.F9"), SW$1),
     k(12, "PE", "Schachtbeleuchtung E72 PE", 25, "PE.E72"),
     k(13, "N", "Schachtbeleuchtung E72 N", 25, "N.F9"),
     k(14, "L", "Schachtbeleuchtung E72 L (hinter K72)", 25, "L.K72"),
     k(15, "PE", "Steckdose Schachtgrube X72.1 PE", 25, "PE.X0"),
-    k(16, "N", "Steckdose Schachtgrube X72.1 N", 25, "N.F9"),
-    k(17, "L", "Steckdose Schachtgrube X72.1 L (hinter K72)", 25, "L.K72"),
+    fa(k(16, "N", "Steckdose Schachtgrube X72.1 N", 25, "N.F9"), SW$1),
+    fa(k(17, "L", "Steckdose Schachtgrube X72.1 L (hinter K72)", 25, "L.K72"), SW$1),
     nach(k(23, "PE", "Steckdose Notruf-Gateway X600 PE", 25), "X600"),
-    nach(k(24, "N", "Steckdose Notruf-Gateway X600 N", 25, "N.F9"), "X600"),
-    nach(k(25, "L", "Steckdose Notruf-Gateway X600 L", 25, "L.F9"), "X600")
+    fa(nach(k(24, "N", "Steckdose Notruf-Gateway X600 N", 25, "N.F9"), "X600"), SW$1),
+    fa(nach(k(25, "L", "Steckdose Notruf-Gateway X600 L", 25, "L.F9"), "X600"), SW$1)
   ] },
   { id: "X35", titel: "Klemmleiste 60–400 V Komponenten", feld: "L", k: [
     k(21, "PE", "PE Bremsmagnet A Y1.1", 11),
@@ -2549,10 +2690,10 @@ const LEISTEN = [
     k(40, "L", "Fernauslösung Y101 (hinter S101)", 14, "L.S101"),
     nach(k(140, "PE", "PE USV-Eingang", 8, "PE.USV"), "A1000"),
     nach(k(141, "N", "USV-Eingang N", 8, "NETZ.N"), "A1000"),
-    nach(k(142, "L", "USV-Eingang L (hinter F1000.1)", 8, "L.F1000"), "A1000"),
+    fa(nach(k(142, "L", "USV-Eingang L (hinter F1000.1)", 8, "L.F1000"), "A1000"), LACHS),
     nach(k(143, "PE", "PE USV-Ausgang", 8, "PE.USV"), "A1000"),
     nach(k(144, "N", "USV-Ausgang N", 8, "N.USV"), "A1000"),
-    nach(k(145, "L", "USV-Ausgang L (→ F1002)", 8, "USV.L"), "A1000")
+    fa(nach(k(145, "L", "USV-Ausgang L (→ F1002)", 8, "USV.L"), "A1000"), LACHS)
   ] },
   // außen an jeder Klemme eine bunte Ader (Steuerleitung), innen schwarz; rote Steckbrücken nach Foto
   { id: "X40", titel: "Klemmleiste 0–60 V (Meldungen, Notruf)", feld: "L", kamm: true, br: [["24", "25"], ["39", "40b"], ["159", "160"]], k: [
@@ -2895,22 +3036,30 @@ function buildGsm(world2, cab) {
       c.font = `bold ${f2}px Arial`;
       c.fillText(s2, PX2(x), PY2(y));
     };
-    t2("GSM", 8e-3, 0.088, 12);
-    t2("POWER", 8e-3, 0.072, 11);
-    t2("F1 T1A", -0.025, 0.017, 10);
+    t2("GSM", 0.0402, 0.0325, 8);
+    t2("POWER", 0.0585, 0.0325, 9);
+    t2("F1 T1A", 0.021, -0.0445, 8);
     t2("MRT", -0.052, -0.0295, 11);
     t2("NRT", -0.027, -0.0295, 11);
-    t2("ALARM", 0.055, -0.027, 11);
-    t2("SW401", 0.022, -0.029, 9);
-    t2("SERVICE", 0.022, -0.0435, 8);
-    t2("X402", 0.06, 3e-3, 10);
-    t2("SIM", 0.044, 0.056, 10);
-    t2("BAT", -5e-3, -0.0315, 9);
+    t2("ALARM", 0.055, -0.0275, 10);
+    t2("SW401", 0.04, -0.0165, 8);
+    t2("SERVICE", 0.04, -0.0295, 8);
+    t2("X402", 4e-3, 0.0335, 9);
+    t2("SIM", 0.034, 0.012, 9);
+    t2("BAT", -5e-3, -0.0335, 9);
+    c.strokeStyle = "#f2f2ea";
+    c.strokeRect(PX2(0.0365), PY2(-0.0185), 18, 18);
+    for (const [x, y] of [[0.038, -0.02], [0.044, -0.02], [0.038, -0.026], [0.044, -0.026]]) {
+      c.fillStyle = "#c9b26a";
+      c.beginPath();
+      c.arc(PX2(x), PY2(y), 2.2, 0, 7);
+      c.fill();
+    }
     c.fillStyle = "#ffffff";
-    c.fillRect(PX2(0.028), PY2(0.03), 34, 14);
+    c.fillRect(PX2(-0.012), PY2(0.0215), 34, 14);
     c.fillStyle = "#222";
     c.font = "10px Arial";
-    c.fillText("GW-V2.5", PX2(0.0365), PY2(0.0265));
+    c.fillText("GW-V2.5", PX2(-35e-4), PY2(0.018));
   }, u(0), v(0.027), ZP + 1e-4);
   ut.box(blau, u(-0.046), v(0.075), ZP + 0.016, 0.044, 0.04, 0.032);
   ut.box(grau, u(-0.048), v(0.0375), ZP + 6e-3, 0.04, 0.025, 0.012);
@@ -2945,10 +3094,10 @@ function buildGsm(world2, cab) {
     c.closePath();
     c.fill();
   }, u(-0.048), v(0.0375), ZP + 0.0122);
-  ut.box(schwarz, u(-0.046), v(0.012), ZP + 3e-3, 0.026, 8e-3, 6e-3);
-  ut.cyl(std$4(15265e3, 0.15), u(-0.046), v(0.012), ZP + 7e-3, 26e-4, 0.014, "x");
-  ut.cyl(silber, u(-0.0555), v(0.012), ZP + 7e-3, 29e-4, 4e-3, "x");
-  ut.cyl(silber, u(-0.0365), v(0.012), ZP + 7e-3, 29e-4, 4e-3, "x");
+  ut.box(schwarz, u(0.021), v(-0.036), ZP + 3e-3, 0.026, 8e-3, 6e-3);
+  ut.cyl(std$4(15265e3, 0.15), u(0.021), v(-0.036), ZP + 7e-3, 26e-4, 0.014, "x");
+  ut.cyl(silber, u(0.0115), v(-0.036), ZP + 7e-3, 29e-4, 4e-3, "x");
+  ut.cyl(silber, u(0.0305), v(-0.036), ZP + 7e-3, 29e-4, 4e-3, "x");
   for (const x of [-0.052, -0.027]) {
     ut.box(weiss, u(x), v(-0.012), ZP + 7e-3, 0.022, 0.028, 0.014);
     ut.box(dunkel, u(x), v(-0.01), ZP + 0.0142, 0.011, 0.016, 1e-3);
@@ -2957,23 +3106,39 @@ function buildGsm(world2, cab) {
   }
   ut.box(gruen, u(0.055), v(-0.037), ZP + 6e-3, 0.016, 0.01, 0.012);
   for (const d of [-4e-3, 4e-3]) ut.cyl(silber, u(0.055 + d), v(-0.037), ZP + 0.0122, 16e-4, 1e-3);
-  ut.box(schwarz, u(0), v(8e-3), ZP + 1e-3, 0.014, 0.014, 2e-3);
-  ut.cyl(std$4(1848456, 0.4), u(0), v(0.034), ZP + 7e-3, 6e-3, 0.014);
-  ut.cyl(silber, u(0), v(0.034), ZP + 0.0142, 55e-4, 5e-4);
-  for (let i2 = 0; i2 < 4; i2++) ut.box(gelb, u(i2 * 0.014), v(-0.015), ZP + 5e-3, 0.011, 0.012, 0.01);
-  ut.box(gold, u(0.044), v(0.072), ZP + 25e-4, 0.04, 0.034, 5e-3);
-  ut.box(silber, u(0.044), v(0.044), ZP + 15e-4, 0.028, 0.018, 3e-3);
-  ut.box(schwarz, u(0.06), v(0.016), ZP + 7e-3, 0.014, 0.013, 0.014);
-  ut.box(silber, u(0.06), v(0.016), ZP + 0.0142, 9e-3, 6e-3, 5e-4);
-  ut.box(schwarz, u(0.022), v(-0.036), ZP + 2e-3, 8e-3, 8e-3, 4e-3);
-  ut.cyl(rot, u(0.022), v(-0.036), ZP + 5e-3, 25e-4, 3e-3);
+  const orange = std$4(14258730, 0.5);
+  ut.box(schwarz, u(0.021), v(0.0165), ZP + 1e-3, 0.014, 0.014, 2e-3);
+  ut.cyl(std$4(1860296, 0.4), u(-0.012), v(0.088), ZP + 0.0125, 0.01, 0.025);
+  ut.cyl(silber, u(-0.012), v(0.088), ZP + 0.0252, 88e-4, 5e-4);
+  ut.cyl(rot, u(-4e-3), v(0.0585), ZP + 6e-3, 55e-4, 0.012);
+  ut.cyl(silber, u(-4e-3), v(0.0585), ZP + 0.0122, 48e-4, 5e-4);
+  for (const [x, y] of [[6e-3, 0.077], [0.017, 0.077], [0.058, -0.0125]]) ut.box(orange, u(x), v(y), ZP + 5e-3, 0.0102, 0.02, 0.01);
+  for (const x of [-0.011, 0.016]) ut.box(silber, u(x), v(-0.013), ZP + 2e-3, 0.024, 0.032, 4e-3);
+  schild(cab, 0.051, 0.032, 204, (c, w, h) => {
+    c.fillStyle = "#1d6a38";
+    c.fillRect(0, 0, w, h);
+    for (const x0 of [0, 108]) {
+      c.fillStyle = "#b4b8bb";
+      c.fillRect(x0, 0, 96, h);
+      c.fillStyle = "#3f4447";
+      for (let i2 = 0; i2 < 7; i2++) for (let j = 0; j < 9; j++) {
+        c.beginPath();
+        c.arc(x0 + 12 + i2 * 12, 14 + j * 12.5, 2.8, 0, 7);
+        c.fill();
+      }
+    }
+  }, u(25e-4), v(-0.013), ZP + 42e-4);
+  ut.box(gold, u(0.05), v(0.054), ZP + 25e-4, 0.037, 0.038, 5e-3);
+  ut.box(silber, u(0.054), v(0.013), ZP + 15e-4, 0.028, 0.018, 3e-3);
+  ut.box(schwarz, u(4e-3), v(0.043), ZP + 7e-3, 0.014, 0.013, 0.014);
+  ut.box(dunkel, u(4e-3), v(0.043), ZP + 0.0142, 9e-3, 6e-3, 5e-4);
   ut.box(weiss, u(-5e-3), v(-0.04), ZP + 35e-4, 0.012, 6e-3, 7e-3);
   const XF = u(0.0555), ZF = ZW + 0.0175;
-  ut.tube(schwarz, 12e-4, [[u(0.058), v(0.086), ZP + 6e-3], [u(0.064), v(0.095), ZP + 0.012], [XF, T2 - 6e-3, ZF]]);
+  ut.tube(schwarz, 12e-4, [[u(0.034), v(0.066), ZP + 6e-3], [u(0.026), v(0.072), ZP + 0.013], [u(0.044), v(0.086), ZP + 0.014], [XF, T2 - 6e-3, ZF]]);
   ut.cyl(gold, XF, T2 - 4e-3, ZF, 5e-3, 4e-3, "y", 6);
   ut.cyl(gold, XF, T2 + 6e-3, ZF, 45e-4, 0.012, "y");
   ut.cyl(gold, XF, T2 + 2e-3, ZF, 6e-3, 3e-3, "y", 6);
-  const powerM = led2(cab, u(-8e-3), v(0.072), ZP + 2e-3, 25e-4, 2162496), gsmM = led2(cab, u(-8e-3), v(0.088), ZP + 2e-3, 25e-4, 2162496);
+  const powerM = led2(cab, u(0.047), v(0.0315), ZP + 2e-3, 25e-4, 2162496), gsmM = led2(cab, u(0.033), v(0.0315), ZP + 2e-3, 25e-4, 2162496);
   ut.tube(schwarz, 3e-3, [[u(-0.055), v(0.026), ZP + 8e-3], [u(-0.067), v(4e-3), ZP + 0.012], [u(-0.067), v(-0.06), ZB + 9e-3], [u(-0.0645), B2 - 4e-3, ZB + 0.01]]);
   const zm = ZB + 0.012, ZA = ZP + 4e-3;
   ut.tube(std$4(9408917), 35e-4, [[u(-0.05), B2 - 4e-3, zm], [u(-0.05), v(-0.07), zm], [u(-0.05), v(-0.052), zm]]);
@@ -3026,24 +3191,24 @@ function buildGsm(world2, cab) {
     ader2(1842204, [[u(-2e-3), v(-0.04), ZP + 7e-3], [u(-6e-3), v(-0.051), ZP + 0.02], [u(-0.014), AY2 + 0.016, AF + 6e-3], [u(-0.016), AY2 + 4e-3, AF + 8e-3]])
   ];
   for (const m of [...dran, ...los]) cab.add(m);
-  const KZ = ZW + 6e-3, AXA = -0.72, AYA = 2.15;
-  ut.tube(schwarz, 25e-4, [[XF, T2 + 0.075, KZ + 4e-3], [XF, AYA - 0.06, KZ], [XF - 0.02, AYA, KZ], [AXA + 0.04, AYA, KZ], [AXA + 0.012, AYA + 5e-3, KZ + 8e-3], [AXA, AYA + 0.018, ZW + 0.03]]);
-  for (let y = T2 + 0.15; y < AYA - 0.08; y += 0.22) ut.box(std$4(2763306, 0.6), XF, y, KZ, 9e-3, 4e-3, 7e-3);
-  for (let x = AXA + 0.1; x < XF - 0.05; x += 0.2) ut.box(std$4(2763306, 0.6), x, AYA, KZ, 4e-3, 9e-3, 7e-3);
-  ut.box(galv, AXA, AYA + 0.01, ZW + 15e-4, 0.03, 0.05, 3e-3);
+  const KZ = ZW + 0.016, AXA = -0.72, AYA = 2.15, KX = XF - 0.025;
+  ut.tube(schwarz, 5e-3, [[KX, T2 + 0.075, KZ + 4e-3], [KX, AYA - 0.06, KZ], [KX - 0.02, AYA, KZ], [AXA + 0.04, AYA, KZ], [AXA + 0.012, AYA + 5e-3, KZ + 8e-3], [AXA, AYA + 0.018, ZW + 0.03]]);
+  for (let y = T2 + 0.15; y < AYA - 0.08; y += 0.22) ut.box(std$4(2763306, 0.6), KX, y, KZ, 0.014, 5e-3, 0.012);
+  for (let x = AXA + 0.1; x < KX - 0.05; x += 0.2) ut.box(std$4(2763306, 0.6), x, AYA, KZ, 5e-3, 0.014, 0.012);
+  ut.box(galv, AXA, AYA + 0.01, ZW + 0.0115, 0.03, 0.05, 3e-3);
   ut.box(galv, AXA, AYA + 0.0335, ZW + 0.02, 0.03, 3e-3, 0.04);
   ut.cyl(schwarz, AXA, AYA + 0.041, ZW + 0.03, 0.012, 0.012, "y", 20);
   ut.add(schwarz, new THREE.CylinderGeometry(3e-3, 55e-4, 0.13, 10), AXA, AYA + 0.112, ZW + 0.03);
   const koax = (pts, kx, ky, kz) => {
     const o = new THREE.Group();
-    o.add(still(new THREE.Mesh(rohr$1(25e-4, pts), schwarz)));
-    o.add(still(new THREE.Mesh(new THREE.CylinderGeometry(62e-4, 62e-4, 0.014, 6), silber)));
+    o.add(still(new THREE.Mesh(rohr$1(5e-3, pts), schwarz)));
+    o.add(still(new THREE.Mesh(new THREE.CylinderGeometry(68e-4, 68e-4, 0.014, 6), silber)));
     o.children[1].position.set(kx, ky, kz);
     cab.add(o);
     return o;
   };
-  const fmeDran = koax([[XF, T2 + 0.02, ZF], [XF, T2 + 0.045, ZF - 2e-3], [XF, T2 + 0.075, KZ + 4e-3]], XF, T2 + 0.017, ZF);
-  const fmeLos = koax([[XF + 0.03, T2 + 0.012, ZF + 0.02], [XF + 0.02, T2 + 0.05, ZF + 0.01], [XF, T2 + 0.075, KZ + 4e-3]], XF + 0.03, T2 + 5e-3, ZF + 0.02);
+  const fmeDran = koax([[XF, T2 + 0.02, ZF], [XF, T2 + 0.055, ZF - 2e-3], [XF - 0.025, T2 + 0.075, KZ + 4e-3]], XF, T2 + 0.017, ZF);
+  const fmeLos = koax([[XF + 0.03, T2 + 0.012, ZF + 0.02], [XF + 0.02, T2 + 0.05, ZF + 0.01], [XF - 0.025, T2 + 0.075, KZ + 4e-3]], XF + 0.03, T2 + 5e-3, ZF + 0.02);
   const DX = GX + 0.01, DY = 1.08, DF = ZW + 0.045;
   ut.box(dose, DX, DY, ZW + 0.0225, 0.075, 0.075, 0.045);
   ut.cyl(dunkel, DX, DY, DF + 3e-4, 0.025, 2e-3, "z", 28);
@@ -3058,15 +3223,14 @@ function buildGsm(world2, cab) {
   const rolle2 = [];
   for (let i2 = 0; i2 <= 30; i2++) {
     const a = Math.PI + i2 / 30 * Math.PI * 5;
-    rolle2.push([GX - 0.035 + Math.cos(a) * 0.03, 1.2 - i2 * 15e-4 + Math.sin(a) * 0.03, ZW + 0.012 + i2 % 6 * 15e-4]);
+    rolle2.push([DX - 0.09 + Math.cos(a) * 0.03, 1.1 - i2 * 15e-4 + Math.sin(a) * 0.03, ZW + 0.012 + i2 % 6 * 15e-4]);
   }
   const netz = (ende) => still(new THREE.Mesh(rohr$1(3e-3, [[u(-0.0645), B2 - 2e-3, ZB + 0.01], [u(-0.0645), B2 - 0.03, ZW + 0.012], [GX - 0.065, 1.23, ZW + 0.012], ...rolle2, ...ende]), schwarz));
-  const netzDran = netz([[GX - 0.02, 1.11, ZW + 0.04], [DX, DY - 0.07, DF + 0.03], [DX, DY - 0.045, DF + 0.026]]);
-  const netzLos = netz([[GX - 0.04, 1.1, ZW + 0.02], [DX - 0.01, 0.99, ZW + 0.045], [DX, 0.985, ZW + 0.06]]);
+  const netzDran = netz([[DX - 0.045, 1.02, ZW + 0.03], [DX, DY - 0.07, DF + 0.03], [DX, DY - 0.045, DF + 0.026]]);
+  const netzLos = netz([[DX - 0.045, 1.02, ZW + 0.02], [DX - 0.01, 0.99, ZW + 0.045], [DX, 0.985, ZW + 0.06]]);
   cab.add(netzDran, netzLos);
-  ut.tube(std$4(10132638, 0.6), 45e-4, [[DX, DY + 0.036, ZW + 0.02], [DX, 1.2, ZW + 75e-4], [DX + 0.03, 1.24, ZW + 75e-4], [-0.25, 1.24, ZW + 75e-4], [-0.224, 1.24, ZW + 0.025], [-0.212, 1.24, -0.045]]);
-  ut.tube(std$4(9408917), 35e-4, [[u(-0.05), B2 - 2e-3, ZB + 0.012], [u(-0.05), 1.29, ZW + 9e-3], [u(-0.03), 1.287, ZW + 75e-4], [-0.25, 1.29, ZW + 75e-4], [-0.224, 1.29, ZW + 0.025], [-0.212, 1.29, -0.045]]);
-  for (const y of [1.24, 1.29]) ut.cyl(schwarz, -0.204, y, -0.045, 8e-3, 0.012, "x");
+  ut.tube(std$4(10132638, 0.6), 45e-4, [[DX, DY + 0.036, ZW + 0.02], [DX, 1.2, ZW + 75e-4], [DX + 0.03, 1.24, ZW + 75e-4], [-0.262, 1.24, ZW + 75e-4]]);
+  ut.tube(std$4(9408917), 35e-4, [[u(-0.05), B2 - 2e-3, ZB + 0.012], [u(-0.05), 1.29, ZW + 9e-3], [u(-0.03), 1.287, ZW + 75e-4], [-0.262, 1.29, ZW + 75e-4]]);
   ut.fertig(cab);
   const deckel2 = new THREE.Group();
   deckel2.position.set(L, GY2, ZW + TD);
@@ -3078,7 +3242,7 @@ function buildGsm(world2, cab) {
   dk.box(weiss, W / 2, H / 2 - 15e-4, DD / 2, W, 3e-3, DD);
   dk.box(weiss, W / 2, -H / 2 + 15e-4, DD / 2, W, 3e-3, DD);
   const praeg = std$4(15198177, 0.45);
-  for (const [y, r] of [[0.03, 0.045], [-0.052, 0.016]]) {
+  for (const [y, r] of [[0.03, 0.035], [-0.052, 8e-3]]) {
     dk.add(praeg, new THREE.TorusGeometry(r, 16e-4, 6, 48), W / 2, y, DD);
     dk.cyl(praeg, W / 2, y, DD + 4e-4, r - 1e-3, 8e-4, "z", 40);
   }
@@ -3158,8 +3322,8 @@ function buildGsm(world2, cab) {
   };
   const i = (titel, zw, zu, sp) => () => ({ titel, zustand: zu(), zweck: zw, blatt: "Blatt 23", spannung: sp == null ? void 0 : sp() });
   const ledText = (p) => ({ aus: "aus", gruen: "leuchtet grün", gruenBlink: "blinkt grün", rotBlink: "blinkt rot", rot: "leuchtet rot", blink: "blinkt", blitz: "kurze Blitze", an: "leuchtet" })[p] ?? p;
-  drin(u(-8e-3), v(0.072), ZP + 3e-3, 0.012, 0.01, 8e-3, { label: "LED POWER", info: i("LED POWER (Versorgung und Akku)", POWER_TXT, () => ledText(s.gsmPower())) });
-  drin(u(-8e-3), v(0.088), ZP + 3e-3, 0.012, 0.01, 8e-3, { label: "LED GSM", info: i("LED GSM (Mobilfunknetz)", GSM_TXT, () => ledText(s.gsmLed())) });
+  drin(u(0.047), v(0.0315), ZP + 3e-3, 0.012, 0.01, 8e-3, { label: "LED POWER", info: i("LED POWER (Versorgung und Akku)", POWER_TXT, () => ledText(s.gsmPower())) });
+  drin(u(0.033), v(0.0315), ZP + 3e-3, 0.012, 0.01, 8e-3, { label: "LED GSM", info: i("LED GSM (Mobilfunknetz)", GSM_TXT, () => ledText(s.gsmLed())) });
   drin(AX2, AY2, AZ, 0.1, 0.06, 0.046, {
     get label() {
       return `Akku 12 V 1,2 Ah (E: ${g.akkuDran ? "abklemmen" : "neuen Akku einsetzen"})`;
@@ -3186,7 +3350,7 @@ function buildGsm(world2, cab) {
       () => !g.akkuDran ? "–" : g.akkuAlt ? "bricht unter Last unter 9,6 V ein" : s.gsmNetz() ? "13,6 V (Ladespannung)" : `${(9.6 + g.akku * 3.2).toFixed(1)} V`
     )
   });
-  drin(u(0.044), v(0.044), ZP + 3e-3, 0.03, 0.02, 8e-3, {
+  drin(u(0.054), v(0.013), ZP + 3e-3, 0.03, 0.02, 8e-3, {
     get label() {
       return `SIM-Karte (E: ${g.simKarte ? "herausnehmen" : "einstecken"})`;
     },
@@ -3222,21 +3386,25 @@ function buildGsm(world2, cab) {
     label: "Netzteil 230 V / 12 V",
     info: i("Trafo 230 V / 12 V, 12 VA, mit Netzklemme", "Versorgt das Gateway und lädt den Akku. Unter der grauen Abdeckung mit dem Blitz liegen 230 V: nicht anfassen, vorher den Netzstecker ziehen. Die Netzleitung kommt links ins Gerät, getrennt von den Fernmeldeleitungen.", () => s.gsmNetz() ? "230 V liegen an" : "spannungsfrei", () => s.gsmNetz() ? "230 V AC / 12 V AC" : "0 V")
   });
-  drin(u(-0.046), v(0.012), ZP + 5e-3, 0.03, 0.01, 0.01, {
+  drin(u(0.021), v(-0.036), ZP + 5e-3, 0.03, 0.01, 0.01, {
     label: "Feinsicherung F1",
     info: i("Feinsicherung F1 (Akkukreis)", "Schützt die Platine, wenn der Akku verpolt oder kurzgeschlossen wird. Nicht selbst tauschen: Löst sie aus, muss das Gerät zum Service.", () => "in Ordnung")
   });
-  drin(u(0.022), v(-0.036), ZP + 4e-3, 0.012, 0.012, 8e-3, {
-    label: "Taster SW401 SERVICE",
-    info: i("Servicetaster SW401", "Für den Service des Herstellers. Im Betrieb nicht nötig.", () => "nicht gedrückt")
+  drin(u(0.041), v(-0.023), ZP + 3e-3, 0.012, 0.012, 6e-3, {
+    label: "SW401 SERVICE (nicht bestückt)",
+    info: i("Servicetaster SW401", "Platz für einen Servicetaster des Herstellers. Auf dieser Platine sind nur die Lötpunkte da.", () => "nicht bestückt")
   });
-  drin(u(0.06), v(0.016), ZP + 7e-3, 0.016, 0.015, 0.016, {
+  drin(u(4e-3), v(0.043), ZP + 7e-3, 0.016, 0.015, 0.016, {
     label: "Buchse X402 TERMINAL",
     info: i("Buchse X402 (Programmiergerät)", "Anschluss für das Programmiergerät: Alarmausgang einstellen (welche Störung, Verzögerung, Öffner oder Schließer) und die Signalstärke ablesen.", () => "kein Programmiergerät angeschlossen")
   });
-  drin(u(0.044), v(0.072), ZP + 4e-3, 0.042, 0.036, 8e-3, {
+  drin(u(0.05), v(0.0565), ZP + 4e-3, 0.04, 0.036, 8e-3, {
     label: "Funkmodul",
     info: i("Funkmodul mit Abschirmung", "Bucht sich mit der SIM-Karte ins Mobilfunknetz ein (850/900/1800/1900 MHz). Das Antennenkabel geht zur FME-Buchse oben rechts.", () => s.gsmBereit() ? "eingebucht" : s.gsmAn() ? "sucht das Netz" : "aus")
+  });
+  treffer(cab, -0.72, 2.22, ZW + 0.03, 0.04, 0.15, 0.04, {
+    label: "Antenne Notruf-Gateway",
+    info: i("Stabantenne (Mobilfunk)", "Sitzt mit Abstand zum Gateway und weg von Umrichter und anderen Störquellen, dort wo der Empfang gut ist. Das Koaxkabel ist mit Kabelbindern an der Wand befestigt.", () => g.antenne ? s.gsmBereit() ? "Empfang gut" : "angeschlossen" : "Kabel an der FME-Buchse lose")
   });
   treffer(cab, XF, T2 + 0.015, ZF, 0.022, 0.034, 0.022, {
     get label() {
@@ -3248,11 +3416,7 @@ function buildGsm(world2, cab) {
       klick();
       world2.act.toast(g.antenne ? "Antenne angeschraubt: das Gateway bucht sich neu ein (ca. 20 s)." : "Antennenkabel abgeschraubt: kein Empfang, GSM blinkt. Nach 30 s öffnet der Alarmkontakt!");
     },
-    info: i("FME-Buchse mit Antennenkabel", "Hier ist das Koaxkabel der Antenne aufgeschraubt. Ohne Antenne bucht das Gateway nicht ein.", () => g.antenne ? "aufgeschraubt" : "LOSE: kein Empfang")
-  });
-  treffer(cab, AXA, AYA + 0.07, ZW + 0.03, 0.04, 0.15, 0.04, {
-    label: "Antenne Notruf-Gateway",
-    info: i("Stabantenne (Mobilfunk)", "Sitzt mit Abstand zum Gateway und weg von Umrichter und anderen Störquellen, dort wo der Empfang gut ist. Das Koaxkabel ist mit Kabelbindern an der Wand befestigt.", () => g.antenne ? s.gsmBereit() ? "Empfang gut" : "angeschlossen" : "Kabel an der FME-Buchse lose")
+    info: i("FME-Buchse mit Antennenkabel", "Hier ist das Koaxkabel der Antenne aufgeschraubt. Es läuft an der Wand hoch zur Stabantenne. Ohne Antenne bucht das Gateway nicht ein.", () => g.antenne ? "aufgeschraubt" : "LOSE: kein Empfang")
   });
   const dosenHit = treffer(cab, DX, DY, ZW + 0.035, 0.08, 0.08, 0.07, {
     get label() {
@@ -3276,6 +3440,7 @@ function buildGsm(world2, cab) {
     winkel += ((offen ? -1.9 : 0) - winkel) * 0.2;
     deckel2.rotation.y = winkel;
     for (const m of innen) m.userData.noHit = !offen;
+    huelle.userData.noHit = offen;
     const bl = Math.sin(t2 * Math.PI * 2) > 0, p = s.gsmPower(), l = s.gsmLed();
     powerM.emissive.setHex(p.startsWith("rot") ? 16722448 : 2162496);
     powerM.emissiveIntensity = p === "aus" ? 0 : p === "gruen" || p === "rot" || bl ? 2 : 0;
@@ -3299,52 +3464,46 @@ function buildGsm(world2, cab) {
 }
 function buildNrt(world2, car, roofY) {
   const s = world2.sim, { treffer, schild, led: led2 } = helfer(world2);
-  const NX = 0, NZ = 0, W = 0.217, H = 0.155, D = 0.081, NY = roofY + 0.03 + H / 2, ZF = NZ + D / 2;
+  const NX = 0, NZ = 0, W = 0.217, H = 0.155, D = 0.081, NY = roofY + 0.112 + H / 2, ZF = NZ + D / 2;
   const grp = new THREE.Group();
-  grp.position.set(-0.2, 0, -0.58);
-  grp.rotation.y = Math.PI / 2;
+  grp.position.set(-0.405, 0, -0.78);
   car.add(grp);
   const nb = bau(), weiss = std$4(15856108, 0.5), galv = std$4(11120048, 0.4, 0.6);
   nb.box(weiss, NX, NY, NZ, W, H, D);
-  nb.box(galv, NX, roofY + 0.09, NZ - D / 2 - 2e-3, W + 0.03, 0.16, 4e-3);
-  nb.box(galv, NX, roofY + 0.012, NZ - D / 2 - 0.032, W + 0.03, 4e-3, 0.06);
-  nb.box(galv, NX + 0.0125, roofY + 0.022, NZ - 0.01, W - 0.05, 4e-3, D - 0.02);
+  nb.box(galv, NX, NY, NZ - D / 2 - 2e-3, W - 0.03, H - 0.02, 4e-3);
   nb.fertig(grp);
   schild(grp, W, H, 434, (c, w, h) => {
     c.fillStyle = "#f1f1ec";
     c.fillRect(0, 0, w, h);
-    const gx = 120, gy = 160;
-    c.fillStyle = "#e4e4de";
-    c.beginPath();
-    c.arc(gx, gy, 95, 0, 7);
-    c.fill();
+    const gx = 310, gy = 150;
     c.strokeStyle = "#3a3a3a";
-    c.lineWidth = 5;
-    for (let r = 18; r < 92; r += 13) {
+    c.lineWidth = 6;
+    for (const r of [22, 37, 52, 67]) for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2 + r * 0.01;
       c.beginPath();
-      c.arc(gx, gy, r, 0.15, Math.PI - 0.15);
-      c.stroke();
-      c.beginPath();
-      c.arc(gx, gy, r, Math.PI + 0.15, 2 * Math.PI - 0.15);
+      c.arc(gx, gy, r, a + 0.15, a + 1.42);
       c.stroke();
     }
-    const ax = 300, ay = 150;
+    const ax = 105, ay = 150;
     c.fillStyle = "#f2c200";
     c.beginPath();
-    c.arc(ax, ay, 62, 0, 7);
+    c.arc(ax, ay, 44, 0, 7);
     c.fill();
     c.fillStyle = "#111";
-    c.font = "bold 22px Arial";
+    c.font = "bold 13px Arial";
     c.textAlign = "center";
-    c.fillText("NOTRUF", ax, ay - 34);
+    "NOTRUF".split("").forEach((b, i) => {
+      c.save();
+      c.translate(ax, ay);
+      c.rotate((i - 2.5) * 0.36);
+      c.fillText(b, 0, -29);
+      c.restore();
+    });
     c.beginPath();
-    c.arc(ax, ay + 30, 9, Math.PI, 0);
-    c.lineTo(ax + 11, ay + 40);
-    c.lineTo(ax - 11, ay + 40);
-    c.closePath();
+    c.arc(ax, ay, 23, 0, 7);
     c.fill();
     c.save();
-    c.translate(410, 160);
+    c.translate(212, 150);
     c.rotate(-Math.PI / 2);
     c.fillStyle = "#555";
     c.font = "bold 22px Arial";
@@ -3353,17 +3512,17 @@ function buildNrt(world2, car, roofY) {
     c.fillStyle = "#1d5fa8";
     c.font = "bold 18px Arial";
     c.textAlign = "right";
-    c.fillText("Alhamdan", w - 30, h - 14);
+    c.fillText("Alhamdan", w - 20, h - 14);
     c.fillStyle = "#444";
     c.font = "13px Arial";
     c.textAlign = "left";
-    c.fillText("STATUS", 330, 36);
-    c.fillText("USV", 330, 58);
+    c.fillText("STATUS", 40, h - 34);
+    c.fillText("USV", 40, h - 12);
   }, NX, NY, ZF + 3e-4);
-  const knopf = still(new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.013, 8e-3, 24).rotateX(Math.PI / 2), std$4(12853280, 0.4)));
-  knopf.position.set(NX - W / 2 + 300 / 2e3, NY + H / 2 - 150 / 2e3, ZF + 4e-3);
+  const knopf = still(new THREE.Mesh(new THREE.CylinderGeometry(8e-3, 85e-4, 8e-3, 24).rotateX(Math.PI / 2), std$4(12853280, 0.4)));
+  knopf.position.set(NX - W / 2 + 105 / 2e3, NY + H / 2 - 150 / 2e3, ZF + 4e-3);
   grp.add(knopf);
-  const statusM = led2(grp, NX - W / 2 + 318 / 2e3, NY + H / 2 - 31 / 2e3, ZF + 2e-3, 28e-4, 2162496), usvM = led2(grp, NX - W / 2 + 318 / 2e3, NY + H / 2 - 53 / 2e3, ZF + 2e-3, 28e-4, 2162496);
+  const statusM = led2(grp, NX - W / 2 + 28 / 2e3, NY - H / 2 + 39 / 2e3, ZF + 2e-3, 28e-4, 2162496), usvM = led2(grp, NX - W / 2 + 28 / 2e3, NY - H / 2 + 17 / 2e3, ZF + 2e-3, 28e-4, 2162496);
   const status = () => !s.nrtAn() ? "aus" : s.notruf.phase === "spricht" ? "Gespräch" : !s.gsmAn() ? "keine Leitung (rot)" : !s.gsmBereit() ? "Störung (rot blinkt)" : "bereit (grün blinkt)";
   treffer(grp, knopf.position.x, knopf.position.y, knopf.position.z, 0.032, 0.032, 0.014, {
     label: "Notruftaster an der Sprechstelle (3 s halten)",
@@ -3401,8 +3560,10 @@ function buildNrt(world2, car, roofY) {
 }
 const PZ = -0.085;
 const ZR = PZ + 75e-4;
+const MY = 0.08;
 const MOD = 0.0175, PITCH = 52e-4;
 const ZC = ZR + 0.046;
+const DL$1 = -0.135;
 const R075 = 12e-4, R15 = 15e-4, R25 = 18e-4, R4 = 21e-4;
 const GE = 15057434, GN = 3119685, SW = 1842204, BR = 7159584, GR = 9408395, HB = 4032220, RT = 12853280, WS = 15658730, VI = 8143012, RS = 15769782, GY = -1;
 const KG = 11119526, KB = 3964888, KGY = -2;
@@ -3619,11 +3780,11 @@ function slotTex() {
   return t2;
 }
 function tableauTex() {
-  const P = 2e3, X = (x) => (x + 0.165) * P, Y2 = (y) => (1.5 - y) * P;
-  return tex(660, 660, (g) => {
+  const P = 2e3, X = (x) => (x + 0.208) * P, Y2 = (y) => (1.5 - y) * P;
+  return tex(720, 660, (g) => {
     g.fillStyle = "#fff";
     g.textBaseline = "middle";
-    text(g, "Aufzugswärter - Tableau", X(-5e-3), Y2(1.482), 30, { b: true, a: "center" });
+    text(g, "Aufzugswärter - Tableau", X(-0.028), Y2(1.482), 30, { b: true, a: "center" });
     g.fillStyle = "#f4f4f0";
     g.fillRect(X(51e-4), Y2(1.461), X(0.0926) - X(51e-4), 24);
     text(g, "N O T B E T R I E B", X(0.0489), Y2(1.455), 14, { b: true, a: "center", c: "#3a0a14" });
@@ -3650,11 +3811,11 @@ function tableauTex() {
       [0.0839, ["UCM-Override", "Notbetrieb"]]
     ];
     for (const [x, ls] of nb) vert(x, 1.381, ls, 9, "right");
-    text(g, "Notbetrieb-Monitor", X(-0.12), Y2(1.434), 10, { a: "center" });
-    text(g, "Zone", X(-0.091), Y2(1.421), 10);
-    text(g, "bündig", X(-0.091), Y2(1.413), 10);
-    g.fillRect(X(-0.093), Y2(1.424), 2, Y2(1.41) - Y2(1.424));
-    text(g, "Richtung", X(-0.091), Y2(1.397), 10);
+    text(g, "Notbetrieb-Monitor", X(-0.111), Y2(1.434), 10, { a: "center" });
+    text(g, "Zone", X(-0.082), Y2(1.421), 10);
+    text(g, "bündig", X(-0.082), Y2(1.413), 10);
+    g.fillRect(X(-0.084), Y2(1.424), 2, Y2(1.41) - Y2(1.424));
+    text(g, "Richtung", X(-0.082), Y2(1.397), 10);
     triangle(g, X(-0.135), Y2(1.372), 11, "rgba(0,0,0,0)", "#fff", false);
     g.fillStyle = "#fff";
     text(g, "Achtung!", X(-0.161), Y2(1.356), 13, { b: true });
@@ -3673,7 +3834,7 @@ function tableauTex() {
     text(g, "Rückholsteuerung", X(0.0935), Y2(1.287), 11, { a: "center" });
     const bmk = [["Q1", -0.136], ["K72", -0.103], ["F4", -0.077], ["F4.1", -0.0507], ["F5", -0.0332], ["F9", -7e-3], ["F21", 0.028], ["S21", 0.0935]];
     for (const [n, x] of bmk) text(g, n, X(x), Y2(1.221), 13, { b: true, a: "center" });
-    for (const [x, y] of [[-0.155, 1.49], [0.155, 1.49], [0.155, 1.44], [0.155, 1.374], [-0.155, 1.18], [0.155, 1.18]]) {
+    for (const [x, y] of [[0.106, 1.44], [0.106, 1.374], [-0.164, 1.374]]) {
       g.fillStyle = "#9a9a9a";
       g.beginPath();
       g.arc(X(x), Y2(y), 6, 0, 7);
@@ -3683,7 +3844,7 @@ function tableauTex() {
     }
     g.strokeStyle = "rgba(255,255,255,0.18)";
     g.lineWidth = 3;
-    g.strokeRect(2, 2, 656, 656);
+    g.strokeRect(2, 2, 716, 656);
   });
 }
 function q1Tex() {
@@ -3717,41 +3878,45 @@ function s21Tex() {
 }
 function psuTex() {
   return tex(200, 520, (g) => {
-    g.fillStyle = "#d6d7d3";
+    g.fillStyle = "#dcddd8";
     g.fillRect(0, 0, 200, 520);
-    const term = (y, ls) => {
-      g.fillStyle = "#55585c";
-      g.fillRect(0, y, 200, 80);
-      ls.forEach((l, i) => {
-        const x = 12 + i * 46;
-        g.fillStyle = "#9fa3a7";
-        g.fillRect(x, y + 8, 34, 22);
-        g.fillStyle = "#e3701e";
-        g.fillRect(x + 10, y + 12, 14, 14);
-        g.fillStyle = "#1a1a1a";
-        g.beginPath();
-        g.arc(x + 17, y + 50, 9, 0, 7);
-        g.fill();
-        text(g, l, x + 17, y + 76, 12, { a: "center", c: "#eee" });
-      });
+    const hoch = (s, x, y, size) => {
+      g.save();
+      g.translate(x, y);
+      g.rotate(-Math.PI / 2);
+      text(g, s, 0, 0, size, { b: true, c: "#33363a" });
+      g.restore();
     };
-    term(0, ["+", "+", "−", "−"]);
-    term(440, ["L/+", "N/−", "⏚", ""]);
+    g.fillStyle = "#4a4d51";
+    g.fillRect(44, 20, 58, 104);
+    g.fillRect(6, 388, 76, 60);
+    ["+", "+", "⏚", "−", "−"].forEach((l, i) => {
+      g.fillStyle = "#17181a";
+      g.fillRect(56, 26 + i * 20, 24, 14);
+      text(g, l, 116, 39 + i * 20, 16, { b: true, c: "#33363a" });
+    });
+    ["L/+", "N/−"].forEach((l, i) => {
+      g.fillStyle = "#17181a";
+      g.fillRect(14, 396 + i * 26, 34, 18);
+      text(g, l, 94, 411 + i * 26, 16, { c: "#33363a" });
+    });
+    hoch("Ausgang 24 V DC 5 A", 34, 172, 13);
+    hoch("Eingang 100–240 V AC", 196, 470, 12);
+    hoch("24 V DC", 188, 130, 20);
+    g.fillStyle = "#2a2c2f";
+    g.fillRect(48, 158, 26, 34);
+    text(g, "13", 86, 172, 13);
+    text(g, "14", 86, 190, 13);
     g.fillStyle = "#2bd94a";
     g.beginPath();
-    g.arc(34, 118, 8, 0, 7);
+    g.arc(62, 222, 8, 0, 7);
     g.fill();
-    text(g, "DC OK", 50, 124, 16, { b: true, c: "#222" });
-    text(g, "13  14", 120, 124, 13, { c: "#444" });
-    text(g, "POWER", 100, 196, 24, { b: true, a: "center", c: "#2a2a2a" });
-    text(g, "24 V DC", 100, 232, 22, { b: true, a: "center" });
-    text(g, "Output 5 A", 100, 262, 16, { a: "center" });
-    g.fillStyle = "#f4f4f0";
-    g.fillRect(24, 300, 152, 70);
-    g.fillStyle = "#666";
-    for (let i = 0; i < 5; i++) g.fillRect(34, 312 + i * 11, 90 + i * 23 % 40, 4);
-    text(g, "Input 100–240 V AC", 100, 400, 13, { a: "center", c: "#333" });
-    text(g, "Nov 2018", 150, 428, 11, { a: "center", c: "#555" });
+    text(g, "DC OK", 78, 228, 16, { b: true, c: "#222" });
+    g.fillStyle = "#17181a";
+    g.beginPath();
+    g.arc(62, 254, 9, 0, 7);
+    g.fill();
+    text(g, "24–28 V", 78, 260, 13);
   });
 }
 function hsgTex() {
@@ -3765,28 +3930,102 @@ function hsgTex() {
     g.strokeStyle = "#8c9094";
     g.lineWidth = 3;
     g.strokeRect(6, 6, 244, 448);
-    const leds = [["Versorgung", "#2bd94a"], ["Zone", "#666"], ["Notruf", "#666"], ["Laden", "#e0b020"], ["Betrieb", "#2bd94a"], ["Störung", "#666"]];
-    leds.forEach(([l, c], i) => {
-      const y = 40 + i * 26;
+    for (const [l, c, x, y, a] of [["Verzögerung", "#7a2a26", 104, 34, "right"], ["Überstrom", "#7a2a26", 226, 150, "right"], ["Entladen", "#8a7220", 226, 212, "right"], ["Laden", "#2bff5a", 226, 274, "right"]]) {
       g.fillStyle = c;
       g.beginPath();
-      g.arc(150, y - 4, 6, 0, 7);
+      g.arc(x + 12, y - 5, 7, 0, 7);
       g.fill();
-      text(g, l, 166, y, 13, { c: "#222" });
-    });
+      text(g, l, x, y, 14, { a, c: "#222" });
+    }
     g.strokeStyle = "#444";
     g.lineWidth = 2;
-    g.strokeRect(24, 28, 90, 60);
+    for (let i = 0; i < 4; i++) {
+      g.beginPath();
+      g.moveTo(134 + i * 22, 20);
+      g.lineTo(134 + i * 22, 70 + i % 2 * 16);
+      g.stroke();
+      g.beginPath();
+      g.arc(134 + i * 22, 58, 7, 0, 7);
+      g.stroke();
+    }
+    text(g, "Alarm  Zone  Notlicht", 128, 108, 12, { c: "#222" });
+    text(g, "Alhamdan", 100, 250, 24, { b: true, i: true, a: "center", c: "#1c4f9c" });
+    text(g, "G2 24V", 100, 312, 32, { b: true, a: "center", c: "#1a1a1a" });
+    text(g, "CE", 206, 340, 24, { b: true, a: "center", c: "#222" });
+    text(g, "Lichtnetz", 14, 408, 13, { c: "#222" });
+    text(g, "230 V   N", 14, 428, 13, { c: "#222" });
+    g.fillStyle = "#7d8286";
+    for (const [x, y] of [[26, 180], [216, 40], [206, 380]]) {
+      g.beginPath();
+      g.arc(x, y, 8, 0, 7);
+      g.fill();
+    }
+  });
+}
+function karteTex() {
+  return tex(128, 512, (g) => {
+    g.fillStyle = "#f4f2e6";
+    g.fillRect(0, 0, 128, 512);
+    g.fillStyle = "#e8c21e";
+    g.fillRect(0, 0, 128, 40);
+    g.fillRect(0, 472, 128, 40);
+    ["ACHTUNG", "WARNING", "ATTENTION", "ATTENZIONE", "ATENCIÓN", "ВНИМАНИЕ"].forEach((l, i) => {
+      const y = 52 + i * 70;
+      g.fillStyle = "#e8c21e";
+      g.fillRect(4, y, 120, 26);
+      g.fillStyle = "#1a1a1a";
+      g.beginPath();
+      g.moveTo(18, y + 3);
+      g.lineTo(30, y + 23);
+      g.lineTo(6, y + 23);
+      g.fill();
+      text(g, "!", 18, y + 21, 15, { b: true, a: "center", c: "#e8c21e" });
+      text(g, l, 34, y + 19, 13, { b: true });
+      g.fillStyle = "#777";
+      for (let j = 0; j < 3; j++) g.fillRect(8, y + 34 + j * 9, 108 - j * 18, 3);
+    });
+  });
+}
+function usvFrontTex() {
+  return tex(290, 430, (g) => {
+    g.fillStyle = "#26272a";
+    g.fillRect(0, 0, 290, 430);
+    for (let i = 0; i < 4; i++) {
+      g.fillStyle = "#141517";
+      g.fillRect(0, 26 + i * 34, 282, 9);
+      g.fillStyle = "#3a3c40";
+      g.fillRect(0, 35 + i * 34, 282, 3);
+    }
+    g.fillStyle = "#17181a";
+    g.fillRect(12, 170, 246, 190);
+    g.strokeStyle = "#c9ccd0";
+    g.lineWidth = 2;
     g.beginPath();
-    g.moveTo(24, 58);
-    g.lineTo(114, 58);
+    g.arc(245, 214, 6, -1, 4.14);
+    g.moveTo(245, 205);
+    g.lineTo(245, 213);
     g.stroke();
-    text(g, "Alhamdan", 128, 252, 28, { b: true, i: true, a: "center", c: "#1c4f9c" });
-    text(g, "G2 24V", 128, 312, 38, { b: true, a: "center", c: "#1a1a1a" });
-    text(g, "CE", 200, 370, 26, { b: true, a: "center", c: "#222" });
-    g.fillStyle = "#555";
-    for (let i = 0; i < 4; i++) g.fillRect(24, 360 + i * 12, 110 - i * 14, 4);
-    text(g, "Akku 24 V / 1,2 Ah", 128, 438, 13, { a: "center", c: "#333" });
+    text(g, "▲▼", 234, 259, 11, { c: "#c9ccd0" });
+    for (let i = 0; i < 5; i++) {
+      g.fillStyle = "#141517";
+      g.fillRect(268, 200 + i * 36, 22, 16);
+      g.fillRect(0, 372 + i * 11, 180, 4);
+    }
+    g.fillStyle = "#f0f1f3";
+    g.fillRect(196, 384, 78, 26);
+    text(g, "Alhamdan", 235, 402, 14, { b: true, a: "center", c: "#1c4f9c" });
+  });
+}
+function usvSeiteTex() {
+  return tex(620, 430, (g) => {
+    g.fillStyle = "#2a2b2e";
+    g.fillRect(0, 0, 620, 430);
+    g.fillStyle = "#0b0b0c";
+    for (const [x, y, nx, ny] of [[60, 110, 38, 2], [60, 160, 18, 17], [400, 150, 13, 7], [400, 300, 13, 8]]) for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+      g.beginPath();
+      g.arc(x + i * 13, y + j * 13, 3.6, 0, 7);
+      g.fill();
+    }
   });
 }
 function counterTex() {
@@ -3811,8 +4050,8 @@ function rectTex() {
     g.fillStyle = "#111";
     text(g, "Gleichrichter", 18, 34, 16, { b: true });
     text(g, "Typ G-205", 18, 56, 13);
-    text(g, "230 V~ → 205 V DC", 18, 74, 12);
-    text(g, "0,8 A", 18, 90, 12);
+    text(g, "255 V~   1,30 s", 18, 74, 12);
+    text(g, "3,0 / 1,5 A", 18, 90, 12);
     text(g, "CE", 150, 88, 16, { b: true });
   });
 }
@@ -3834,22 +4073,25 @@ function filterTex() {
   });
 }
 function warnStripTex() {
-  return tex(72, 1020, (g) => {
+  return tex(144, 2208, (g) => {
     g.fillStyle = "#f5d10c";
-    g.fillRect(0, 0, 72, 1020);
+    g.fillRect(0, 0, 144, 2208);
     g.save();
-    g.translate(36, 1e3);
+    g.translate(72, 2208 - 150);
     g.rotate(-Math.PI / 2);
     g.fillStyle = "#111";
-    const ls = [
-      "Achtung!  Bei ausgeschaltetem Hauptschalter stehen X1, X5, X70, die Steckdosen",
-      "und alle orangen Leitungen weiterhin unter Spannung. USV zusätzlich ausschalten!",
-      "Attention!  With the main switch off, terminals X1, X5, X70, the sockets and all orange",
-      "wires are still live. Switch off the UPS as well!"
-    ];
-    ls.forEach((l, i) => text(g, l, 90, -22 + i * 13, 10, { b: i % 2 === 0 && l.endsWith("Steckdosen") }));
+    [
+      ["Achtung!  Bei ausgeschaltetem Hauptschalter stehen X1, X5, X70, die Steckdosen und alle orangen Leitungen weiterhin unter Spannung.", "USV zusätzlich ausschalten!"],
+      ["Attention!  With the main switch off, terminals X1, X5, X70, the sockets and all orange wires are still live.", "Switch off the UPS as well!"],
+      ["Attention!  Interrupteur principal coupé : X1, X5, X70, les prises et tous les fils orange restent sous tension.", "Couper aussi l’onduleur !"],
+      ["Attenzione!  Con l’interruttore principale spento X1, X5, X70, le prese e tutti i fili arancioni restano in tensione.", "Spegnere anche il gruppo di continuità!"],
+      ["¡Atención!  Con el interruptor principal apagado, X1, X5, X70, los enchufes y todos los cables naranjas siguen con tensión.", "¡Apagar también el SAI!"]
+    ].forEach(([a, b], i) => {
+      text(g, a, 0, -46 + i * 25, 19, { b: i === 0 });
+      text(g, b, 1490, -46 + i * 25, 19, { b: i === 0 });
+    });
     g.restore();
-    triangle(g, 36, 44, 18, "#f5d10c", "#111");
+    triangle(g, 72, 2208 - 80, 40, "#f5d10c", "#111");
   });
 }
 function doorTex() {
@@ -3905,7 +4147,7 @@ function doorTex() {
       g.fillRect(x + 6, y + 44 + i * 16, w / 2 - 12, 1);
       g.fillRect(x + w / 2 + 4, y + 44 + i * 16, w / 2 - 12, 1);
     }
-    hand(g, "02.11.22", x + 8, y + 41, 11);
+    hand(g, "09.11.22", x + 8, y + 41, 11);
     hand(g, "16.5.23", x + 8, y + 57, 12, "#c0282a");
     hand(g, "11.1.24", x + 8, y + 74, 13, "#111");
     hand(g, "14.1.25", x + 8, y + 90, 13, "#111");
@@ -3926,10 +4168,7 @@ function doorTex() {
     g.fillStyle = "#c8cacb";
     g.fillRect(x, y, w, h);
     g.fillStyle = "#222";
-    text(g, "USV  Typ U-1300", x + 5, y + 13, 9, { b: true });
-    text(g, "230 V~ 50 Hz   6,0 A", x + 5, y + 25, 8);
-    text(g, "Akku 2 × 12 V", x + 5, y + 36, 8);
-    text(g, "CE", x + w - 22, y + 14, 10, { b: true });
+    ["Bremsfangvorrichtung   Bj. 46/2015", "Q 675 kg   P 800 kg   G 1138 kg", "Bremskraft abwärts 23600 N   vA ≤ 1 m/s", "Schiene 16 mm, bearbeitet, geölt"].forEach((l, i) => text(g, l, x + 5, y + 12 + i * 11, i ? 7.5 : 8, { b: !i }));
     [x, y, w, h] = R2(0.289, 0.689, 0.122, 0.12);
     g.fillStyle = "#7f8fa8";
     g.fillRect(x, y, w, h);
@@ -3958,11 +4197,7 @@ function doorTex() {
     g.fillStyle = "#c3c6c8";
     g.fillRect(x, y, w, h);
     g.fillStyle = "#222";
-    text(g, "Geschw.-Begrenzer", x + 4, y + 14, 8, { b: true });
-    text(g, "v = 1,00 m/s", x + 4, y + 28, 8);
-    text(g, "vA = 1,25 m/s", x + 4, y + 40, 8);
-    text(g, "2015", x + 4, y + 52, 8);
-    text(g, "CE", x + w - 18, y + 14, 9, { b: true });
+    ["Motor 3~ Stern   16 Pole", "285 V  10,4 A  21,2 Hz", "3,8 kW  159 1/min  230 Nm", "S3-40 %  cos φ 0,95", "IP33  155 (F)  144 kg", "zweikreisige Bremse"].forEach((l, i) => text(g, l, x + 4, y + 13 + i * 11, 7.5, { b: !i }));
     g.fillStyle = "#9b9d9f";
     g.beginPath();
     g.arc(0.205 * P, 0.727 * P, 10, 0, 7);
@@ -4287,6 +4522,10 @@ function kurzTex() {
     sec("Testfahrt Ein / Aus", "Innenrufe vom Schaltschrank aus: Punkt wählen, [Enter]. Danach Etage mit [↓]/[↑] wählen und mit [Enter] setzen.");
     sec("LSU Test", "Zeile B: LSU-TEST AUSGELOEST!, nach der Überwachungszeit Stillsetzen mit LSU-LAUFZEITUEBERWCH.");
     sec("Fang Test / Fang Reset", "FangTest-Automatik: [Enter] halten, bis der Begrenzer auslöst. FangTest-Sofort: Magnet sofort. Fang Reset setzt den Kontakt zurück.");
+    sec("Puffer Test Oben / Unten", "Fahrkorb bzw. Gegengewicht setzt ungebremst mit Nenngeschwindigkeit auf den Puffer auf! [Enter] bis zum Aufsetzen halten, Loslassen bricht ab.");
+    sec("UCM-A3 Test Aufw. / Abw.", "Prüft den Schutz gegen unbeabsichtigte Bewegung in der gewählten Richtung. Danach den Weg (Pd-Wert) ablesen und mit dem berechneten UCM-A3-Weg vergleichen.");
+    sec("UCM-A3 Test Aktor", "Zehn Testfahrten prüfen die Bremse als Aktor. Ergebnis im Display: A3-Aktortest-OK.");
+    sec("UCM-A3 Fehler Reset", "Nimmt die Anlage nach dem Fehler LSU-UCM wieder in Betrieb. Nur über diesen Menüpunkt.");
     head("Hauptmenü", 521, y + 6, 16, true);
     y += 28;
     y = para(g, "Wird mit [Enter] aufgerufen:", X3, y, 190, 10, 12.5) + 2;
@@ -4315,12 +4554,12 @@ const DOTS = {
 function buildCabinet(world2, px2, py, pz) {
   const s = world2.sim;
   const cab = new THREE.Group();
-  cab.position.set(px2, py + 0.03, pz);
+  cab.position.set(px2, py + 0.03 + MY, pz);
   world2.scene.add(cab);
   world2.schrank = { obj: cab, adern: /* @__PURE__ */ new Map(), raus: [], belegt: /* @__PURE__ */ new Map(), draehte: [], neu: () => {
   }, tot: /* @__PURE__ */ new Set() };
-  world2.ankern("HV", world2.punkt(cab, -0.165, -0.03, PZ + 0.03), "cab");
-  world2.ankern("PLATTE", world2.punkt(cab, 0.17, 0.06, PZ + 5e-3), "cab");
+  world2.ankern("HV", world2.punkt(cab, -0.165, -0.03 - MY, PZ + 0.03), "cab");
+  world2.ankern("PLATTE", world2.punkt(cab, 0.17, 0.045 - MY, PZ + 5e-3), "cab");
   const buckets = /* @__PURE__ */ new Map();
   const put = (m, g) => {
     let a = buckets.get(m);
@@ -4364,7 +4603,7 @@ function buildCabinet(world2, px2, py, pz) {
     duct: std$3(11842992, 0.75),
     dev: std$3(15000799, 0.5),
     devLight: std$3(14014161, 0.5),
-    toggle: std$3(3026995, 0.45),
+    toggle: std$3(6122620, 0.45),
     black: std$3(1644827, 0.5),
     dark: std$3(3882563, 0.55),
     blue: std$3(2913487, 0.4),
@@ -4382,13 +4621,13 @@ function buildCabinet(world2, px2, py, pz) {
     z1: std$3(11968615, 0.35, 0.6),
     grey: std$3(9343122, 0.5),
     ctGrey: std$3(12567236, 0.5),
-    ctGrey2: std$3(11120049, 0.5),
+    relais: std$3(5019612, 0.45),
     ctDark: std$3(4935766, 0.5),
     ctDark2: std$3(3882821, 0.5),
     ledG: new THREE.MeshStandardMaterial({ color: 4259680, emissive: 3211088, emissiveIntensity: 1.5 }),
     lan: std$3(3106505, 0.45),
     knob: std$3(1974049, 0.35),
-    pocket: new THREE.MeshStandardMaterial({ color: 11186356, roughness: 0.3, transparent: true, opacity: 0.55 })
+    pocket: new THREE.MeshStandardMaterial({ color: 13225424, roughness: 0.3, transparent: true, opacity: 0.55 })
   };
   const slotMat = new THREE.MeshStandardMaterial({ map: slotTex(), roughness: 0.75, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   const atlas = document.createElement("canvas");
@@ -4493,51 +4732,57 @@ function buildCabinet(world2, px2, py, pz) {
     });
     put(atlasMat, uvPlane(n * pitch, hh, cx, cy, n * cw, ch).translate(x0 + n * pitch / 2, y, z));
   };
-  const klemmHit = (id, kk, x, y, w, h) => {
+  const klemmHit = (id, kk, x, y, w, h, t2 = 0.036) => {
     const key2 = `${id}.${kk.nr}`, p = kPunkt(kk), netz = p !== void 0 ? SK_NETZ(p) : kk.netz, n = netz ? NETZE.get(netz) : void 0;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.036), p !== void 0 ? new THREE.MeshStandardMaterial({ color: KG, roughness: 0.6 }) : new THREE.MeshBasicMaterial());
-    m.position.set(x, y, ZR + 0.0175);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, t2), p !== void 0 ? new THREE.MeshStandardMaterial({ color: KG, roughness: 0.6 }) : new THREE.MeshBasicMaterial());
+    m.position.set(x, y, ZR - 5e-4 + t2 / 2);
     m.visible = p !== void 0;
     cab.add(m);
     if (netz) m.userData.netze = [netz];
     if (!world2.anker.has(id)) world2.ankern(id, m, "cab");
     KPOS.set(key2, { x, y, w, h });
-    const titel = `-${key2} ${kk.was}`, blatt = `Blatt ${kk.blatt}`;
+    const name = kName(LEISTE.get(id), kk.nr), titel = `${name} ${kk.was}`, blatt = `Blatt ${kk.blatt}`;
     const use = () => {
       var _a3;
       return (_a3 = world2.klemmeUse) == null ? void 0 : _a3.call(world2, key2);
     };
     if (p !== void 0) {
       world2.messKlemmen.push([m, p]);
-      world2.hit(m, { label: `-${key2}  ${kk.was}`, point: p, klemme: key2, use, info: () => ({ ...world2.pointInfo(p), titel, blatt }) });
+      world2.hit(m, { label: `${name}  ${kk.was}`, point: p, klemme: key2, use, info: () => ({ ...world2.pointInfo(p), titel, blatt }) });
       return;
     }
-    world2.hit(m, { label: `-${key2}  ${kk.was}`, klemme: key2, use, info: () => {
+    world2.hit(m, { label: `${name}  ${kk.was}`, klemme: key2, use, info: () => {
       const an = !!netz && liveNetze(s).has(netz);
       return {
         titel,
         blatt,
-        zustand: kk.sk === "N" ? "N – COM-Leitung des Multimeters hier anlegen" : kk.art === "PE" ? "Schutzleiter (Klemme liegt auf der geerdeten Tragschiene)" : !netz ? "Leitung nach draußen (nicht in der Simulation)" : an ? "Spannung liegt an" : "spannungslos",
+        zustand: kk.sk === "N" ? "N – COM-Leitung des Multimeters hier anlegen" : kk.art === "PE" ? "Schutzleiter (Klemme liegt auf der geerdeten Tragschiene)" : kk.leer ? "ohne Ader" : !netz ? "Leitung nach draußen (nicht in der Simulation)" : an ? "Spannung liegt an" : "spannungslos",
         spannung: !netz || kk.art === "PE" ? void 0 : !an ? "0 V" : ((n == null ? void 0 : n.art) === "DC" || (n == null ? void 0 : n.art) === "GND" ? "24 V DC" : "230 V AC") + ((n == null ? void 0 : n.fremd) ? " – auch bei Q1 AUS!" : ""),
         zweck: n ? `${n.name}. ${LEISTE.get(id).titel}.` : LEISTE.get(id).titel
       };
     } });
   };
   const leisteH = (id, x0, y) => {
-    const l = LEISTE.get(id), xe = rowH(x0, y, l.k.map((kk) => kPunkt(kk) !== void 0 ? 0 : kFarbe(kk.art)));
-    l.k.forEach((kk, i) => klemmHit(id, kk, x0 + (i + 0.5) * PITCH, y, PITCH - 5e-4, 0.048));
-    stripH(l.k.map((kk) => kk.nr), x0, y + 2e-3, ZR + 0.0359, PITCH);
-    S2(C.white, xe + 25e-4, y, ZR + 0.02, 3e-3, 0.03, 0.03);
-    tag(`-${id}`, xe + 25e-4, y, ZR + 0.0352, 32e-4, Math.PI / 2);
-    return xe + 45e-4;
-  };
-  const leisteV = (id, x, yTop, pitch = PITCH, len = 0.0485) => {
     const l = LEISTE.get(id);
-    tag(`-${id}`, x, yTop + 5e-4, ZR + 0.036, 5e-3);
-    yTop -= 6e-3;
-    const ye = rowV(x, yTop, l.k.map((kk) => kPunkt(kk) !== void 0 ? 0 : kFarbe(kk.art)), pitch, len);
-    l.k.forEach((kk, i) => klemmHit(id, kk, x, yTop - (i + 0.5) * pitch, len, pitch - 5e-4));
-    strip(l.k.map((kk) => kk.nr), x - 4e-3, yTop, ZR + 0.0356, pitch);
+    if (!l.ohneSchild) {
+      S2(C.grey, x0 + 25e-4, y, ZR + 0.02, 46e-4, 0.03, 0.03);
+      tag(`-${id}`, x0 + 25e-4, y, ZR + 0.0352, 42e-4, Math.PI / 2);
+      x0 += 52e-4;
+    }
+    const xe = rowH(x0, y, l.k.map((kk) => kPunkt(kk) !== void 0 ? 0 : kFarbe(kk.art)));
+    l.k.forEach((kk, i) => klemmHit(id, kk, x0 + (i + 0.5) * PITCH, y, PITCH - 5e-4, 0.048));
+    stripH(l.k.map((kk) => l.ohneSchild ? "" : kk.nr), x0, y + 2e-3, ZR + 0.0359, PITCH);
+    return xe;
+  };
+  const leisteV = (id, x, yTop, { nr, pitch = PITCH, len = 0.0485, tag: schild = true, tief } = {}) => {
+    const l = LEISTE.get(id), ks = nr ? nr.map((n) => l.k.find((kk) => kk.nr === n)) : l.k;
+    if (schild) {
+      tag(`-${id}`, x, yTop + 5e-4, ZR + 0.036, 5e-3);
+      yTop -= 6e-3;
+    }
+    const ye = rowV(x, yTop, ks.map((kk) => kPunkt(kk) !== void 0 ? 0 : kFarbe(kk.art)), pitch, len);
+    ks.forEach((kk, i) => klemmHit(id, kk, x, yTop - (i + 0.5) * pitch, len, pitch - 5e-4, tief));
+    strip(ks.map((kk) => kk.nr), pitch > PITCH ? x - len / 2 - 1e-3 : x - 4e-3, yTop, ZR + 0.0356, pitch);
     return ye;
   };
   const coverMat = new THREE.MeshStandardMaterial({ color: 11842992, roughness: 0.75, transparent: true, opacity: 1 });
@@ -4588,43 +4833,42 @@ function buildCabinet(world2, px2, py, pz) {
   const q1 = () => s.on();
   const inf = (titel, zweck, blatt, zustand = () => q1() ? "in Betrieb" : "aus (keine Steuerspannung)", spannung2) => () => ({ titel, zustand: zustand(), zweck, blatt, spannung: spannung2 == null ? void 0 : spannung2() });
   const occluders = /* @__PURE__ */ new Set([
-    world2.box(cab, C.body, 0, 1, -0.09325, 0.4, 2, 0.0135, true),
+    world2.box(cab, C.body, 0, 1 - MY, -0.09325, 0.4, 2, 0.0135, true),
     // Vorderseite 1,5 mm hinter der Montageplatte
-    world2.box(cab, C.body, -0.1925, 1, 0, 0.015, 2, 0.2, true),
-    world2.box(cab, C.body, 0.1925, 1, 0, 0.015, 2, 0.2, true)
+    world2.box(cab, C.body, -0.1925, 1 - MY, 0, 0.015, 2, 0.2, true),
+    world2.box(cab, C.body, 0.1925, 1 - MY, 0, 0.015, 2, 0.2, true)
   ]);
-  const inner = world2.box(cab, C.body, 0, 1, 0, 0.37, 2, 0.17, true);
+  const inner = world2.box(cab, C.body, 0, 1 - MY, 0, 0.37, 2, 0.17, true);
   inner.visible = false;
   inner.userData.noHit = true;
   inner.raycast = () => {
   };
-  S2(C.body, 0, 1.9925, 0, 0.4, 0.015, 0.2);
-  S2(C.body, 0, 75e-4, 0, 0.4, 0.015, 0.2);
-  for (const fx of [-0.17, 0.17]) for (const fz of [-0.07, 0.07]) Cyl(C.black, fx, -0.015, fz, 0.012, 0.03, "y");
-  for (const sx2 of [-1, 1]) S2(C.frame, sx2 * 0.177, 1, 0.075, 0.016, 1.97, 0.03);
-  S2(C.plate, 0, 1, PZ - 15e-4, 0.36, 1.9, 3e-3);
-  S2(C.white, 0, 1.972, 0, 0.31, 0.022, 0.05);
+  S2(C.body, 0, 1.9925 - MY, 0, 0.4, 0.015, 0.2);
+  S2(C.body, 0, 75e-4 - MY, 0, 0.4, 0.015, 0.2);
+  for (const fx of [-0.17, 0.17]) for (const fz of [-0.07, 0.07]) Cyl(C.black, fx, -0.015 - MY, fz, 0.012, 0.03, "y");
+  for (const sx2 of [-1, 1]) S2(C.frame, sx2 * 0.177, 1 - MY, 0.075, 0.016, 1.97, 0.03);
+  S2(C.plate, 0, 1 - MY, PZ - 15e-4, 0.36, 1.9, 3e-3);
+  S2(C.white, 0, 1.972 - MY, 0, 0.31, 0.022, 0.05);
   const tubeMat = new THREE.MeshStandardMaterial({ color: 16777215, emissive: 16054271, emissiveIntensity: 1.6 });
-  real(tubeMat, new THREE.CylinderGeometry(8e-3, 8e-3, 0.28, 12).rotateZ(Math.PI / 2), 0, 1.953, 0);
+  real(tubeMat, new THREE.CylinderGeometry(8e-3, 8e-3, 0.28, 12).rotateZ(Math.PI / 2), 0, 1.953 - MY, 0);
   const LAMP = 0.12;
   const lamp = new THREE.PointLight(15922687, LAMP, 1.6, 2);
-  lamp.position.set(0, 1.86, 0.08);
+  lamp.position.set(0, 1.86 - MY, 0.08);
   cab.add(lamp);
-  hull("H71 Schaltschrankleuchte", 0, 1.962, 0, 0.31, 0.04, 0.05, inf(
+  hull("H71 Schaltschrankleuchte", 0, 1.962 - MY, 0, 0.31, 0.04, 0.05, inf(
     "H71 Schaltschrankleuchte",
     "Hängt über -X70 am Fahrkorblicht-Kreis F21, nicht am Hauptschalter.",
     "Blatt 26",
     () => s.f21 ? "leuchtet" : "aus (F21 AUS)"
   ));
-  railV(-0.165, 1.77, 1.91);
-  railH(-0.17, -0.08, 1.722);
-  leisteH("X70", -0.165, 1.722);
-  wire(WS, 3e-3, [-0.15, 1.746, ZR + 0.03], [-0.152, 1.8, -0.06], [-0.15, 1.9, -0.04], [-0.135, 1.955, -0.01], [-0.12, 1.968, 0]);
-  ductH(-0.18, 0.18, 1.645, 1.69);
-  railH(-0.18, 0.15, 1.575);
+  railV(-0.115, 1.69, 1.87);
+  leisteV("X70", -0.115, 1.7168, { nr: ["14", "15", "16"] });
+  for (const [y0, y1, d] of [[-0.045, 0.44, 0.06], [0.4415, 0.91, 0.06], [0.9115, 1.17, 0.06], [1.17, 1.5, 0.05], [1.5, 1.69, 0.06]]) ductV(-0.183, DL$1, y0, y1, d);
+  ductH(DL$1 + 1e-3, 0.18, 1.645, 1.69);
+  railH(DL$1, 0.165, 1.575);
   const schuetz2 = /* @__PURE__ */ new Map();
   const contactor = (x, y, name, o = {}) => {
-    const g1 = o.dunkel ? C.ctDark : C.ctGrey, g2 = o.dunkel ? C.ctDark2 : C.ctGrey2;
+    const g1 = C.ctDark, g2 = C.ctDark2;
     S2(g1, x, y, ZR + 0.025, 0.045, 0.1, 0.05);
     S2(g2, x, y, ZR + 0.06, 0.039, 0.046, 0.02);
     for (const sy2 of [1, -1]) {
@@ -4632,20 +4876,27 @@ function buildCabinet(world2, px2, py, pz) {
       for (let i = 0; i < 4; i++) {
         const tx2 = x - 0.0165 + i * 0.011;
         S2(C.black, tx2, y + sy2 * 0.044, ZR + 0.0563, 5e-3, 4e-3, 8e-4);
-        S2(C.orange, tx2, y + sy2 * 0.032, ZR + 0.0565, 35e-4, 5e-3, 12e-4);
+        S2(C.black, tx2, y + sy2 * 0.032, ZR + 0.0563, 35e-4, 5e-3, 8e-4);
       }
       S2(C.black, x + sy2 * 0.019, y + sy2 * 0.024, ZR + 0.0705, 35e-4, 35e-4, 8e-4);
     }
-    tag(name, x, y + 0.013, ZR + 0.0702, 45e-4);
+    if (o.hand) tag(name, x - 85e-4, y + 0.013, ZR + 0.0702, 55e-4, 0, "#3b3f45", "#c0553c");
+    else tag(name, x - (o.zeit ? 0.0125 : o.modul ? 7e-3 : 0), y + (o.zeit ? 0.031 : 0.013), ZR + (o.zeit ? 0.0862 : 0.0702), 45e-4);
     S2(C.black, x, y - 7e-3, ZR + 0.0703, 0.013, 0.012, 8e-4);
     const mat = new THREE.MeshStandardMaterial({ color: 13901856, emissive: 13901856, emissiveIntensity: 0.5, roughness: 0.4 });
     const ind = real(mat, new THREE.BoxGeometry(9e-3, 5e-3, 12e-4), x, y - 5e-3, ZR + 0.0711);
     if (o.zeit) {
-      S2(C.ctGrey2, x, y + 0.028, ZR + 0.074, 0.034, 0.02, 9e-3);
-      Cyl(C.blue, x - 8e-3, y + 0.028, ZR + 0.08, 42e-4, 4e-3);
-      Cyl(C.blue, x + 8e-3, y + 0.028, ZR + 0.08, 42e-4, 4e-3);
+      S2(g1, x, y + 0.0225, ZR + 0.078, 0.047, 0.031, 0.016);
+      for (const [dx, dy2] of [[6e-3, 0.031], [0.0165, 0.029]]) {
+        Cyl(C.black, x + dx, y + dy2, ZR + 0.0868, 44e-4, 2e-3);
+        S2(C.grey, x + dx, y + dy2, ZR + 0.088, 6e-3, 12e-4, 6e-4);
+      }
+      for (let i = 0; i < 8; i++) S2(C.black, x - 0.0195 + i * 56e-4, y + 0.0125, ZR + 0.0862, 34e-4, 34e-4, 6e-4);
     }
-    if (o.varistor) S2(C.green, x, y + 0.054, ZR + 0.034, 0.024, 8e-3, 0.026);
+    if (o.modul) {
+      S2(o.modul === "grau" ? C.dark : C.black, x + 0.0155, y + 4e-3, ZR + 0.079, 0.0105, 0.031, 0.018);
+      for (let i = 0; i < 3; i++) S2(o.modul === "grau" ? C.white : C.green, x + 0.0155, y + 0.012 - i * 5e-3, ZR + 0.0882, 6e-3, 12e-4, 4e-4);
+    }
     schuetz2.set(name.replace(/^-/, ""), { mat, ind, y: y - 7e-3 });
   };
   const sch2 = (id) => !!s.schuetze()[id];
@@ -4653,6 +4904,9 @@ function buildCabinet(world2, px2, py, pz) {
   const SA_EIN = new THREE.MeshStandardMaterial({ color: 2062900, emissive: 733973, roughness: 0.4 });
   const SA_AUS = new THREE.MeshStandardMaterial({ color: 9182493, emissive: 3803401, roughness: 0.4 });
   const anzeigen = [];
+  const lampen2 = [], lampe = (x, y, z, an) => {
+    lampen2.push([x, y, z, an]);
+  };
   const rdg = (x, y, mod, o = {}) => {
     const w = mod * MOD - 5e-4, m = o.m ?? C.dev;
     S2(m, x, y, ZR + 0.022, w, 0.09, 0.044);
@@ -4668,11 +4922,12 @@ function buildCabinet(world2, px2, py, pz) {
     if (o.an) anzeigen.push([real(SA_EIN, new THREE.BoxGeometry(55e-4, 35e-4, 1e-3), tx2, y - 0.017, ZR + 0.0685), o.an]);
     return { collar, tog };
   };
-  S2(C.white, -0.153, 1.611, ZR + 0.03, 0.036, 0.026, 0.062);
-  S2(C.white, -0.153, 1.539, ZR + 0.03, 0.036, 0.026, 0.062);
+  S2(C.white, -0.1175, 1.611, ZR + 0.03, 0.036, 0.026, 0.062);
+  S2(C.white, -0.1175, 1.539, ZR + 0.03, 0.036, 0.026, 0.062);
+  for (const y0 of [1.611, 1.539]) for (let i = 0; i < 4; i++) S2(C.grey, -0.1175, y0 - 9e-3 + i * 6e-3, ZR + 0.0611, 0.036, 6e-4, 4e-4);
   const row1 = [
-    ["-F1001", -0.162, 1, "F1001 Leitungsschutzschalter C3A Notbetrieb-USV", "Sichert den Ausgang der Notbetrieb-USV (-X70). Sie speist die Steuerung nur bei Q1 AUS mit S1000/K1000.", "Blatt 7"],
-    ["-F1002", -0.1445, 1, "F1002 Leitungsschutzschalter C10A USV-Ausgang", "Sichert die Steuerspannung aus der USV (über Q1 33/34) und bei Netzausfall über K1000.1 den Umrichter.", "Blatt 8"]
+    ["-F1001", -0.1265, 1, "F1001 Leitungsschutzschalter C3A Notbetrieb-USV", "Sichert den Ausgang der Notbetrieb-USV (-X70). Sie speist die Steuerung nur bei Q1 AUS mit S1000/K1000.", "Blatt 7"],
+    ["-F1002", -0.108, 1, "F1002 Leitungsschutzschalter C10A USV-Ausgang", "Sichert die Steuerspannung aus der USV (über Q1 33/34) und bei Netzausfall über K1000.1 den Umrichter.", "Blatt 8"]
   ];
   const togs = [];
   const sicher = (k2, text2) => () => {
@@ -4695,12 +4950,12 @@ function buildCabinet(world2, px2, py, pz) {
       { use: sicher(k2, k2 === "F1001" ? "Notbetrieb-USV" : "Steuerspannung und Umrichter-Einspeisung aus der USV") }
     );
   }
-  const k1000_1 = -0.11, k1002 = -0.0546, k140 = 0.0438, k141 = 0.0888;
-  contactor(k1000_1, 1.575, "-K1000.1", { zeit: true, dunkel: true });
-  contactor(k1002, 1.575, "-K1002", { zeit: true, dunkel: true });
-  contactor(k140, 1.575, "K140", { varistor: true, dunkel: true });
-  contactor(k141, 1.575, "K141", { varistor: true, dunkel: true });
-  S2(C.dark, 0.116, 1.575, ZR + 0.03, 0.01, 0.08, 0.06);
+  const k1000_1 = -0.072, k1002 = -0.022, k140 = 0.074, k141 = 0.119;
+  contactor(k1000_1, 1.575, "-K1000.1", { zeit: true });
+  contactor(k1002, 1.575, "-K1002", { zeit: true });
+  contactor(k140, 1.575, "K140", { modul: "grau", hand: true });
+  contactor(k141, 1.575, "K141", { modul: "grau", hand: true });
+  S2(C.dark, 0.1465, 1.575, ZR + 0.03, 0.01, 0.08, 0.06);
   const ctInfo = [
     ["-K1000.1", k1000_1, "K1000.1 Schütz Notbetrieb", "Schaltet bei Netzausfall (Phasenwächter F110) den Umrichter für die Evakuierung auf die USV. Gegenseitig verriegelt mit K1002.", "Blatt 8", schZust("K1000.1")],
     ["-K1002", k1002, "K1002 Schütz Normalbetrieb", "Speist den Umrichter im Normalbetrieb aus dem Netz.", "Blatt 8", schZust("K1002")],
@@ -4710,25 +4965,28 @@ function buildCabinet(world2, px2, py, pz) {
   for (const [n, x, t2, z, b, st] of ctInfo) {
     hull(n, x, 1.575, ZR + 0.036, 0.045, 0.1, 0.072, inf(t2, z, b, st));
   }
-  S2(C.devLight, -0.0156, 1.575, ZR + 0.03, 0.0172, 0.09, 0.06);
-  for (const dx of [-5e-3, 0, 5e-3]) S2(C.orange, -0.0156 + dx, 1.613, ZR + 0.058, 4e-3, 6e-3, 6e-3);
-  tag("-F110", -0.0156, 1.548, ZR + 0.0605, 35e-4);
-  S2(C.devLight, 9e-3, 1.575, ZR + 0.03, 0.0172, 0.085, 0.06);
-  Cyl(C.blue, 9e-3, 1.585, ZR + 0.063, 55e-4, 6e-3);
-  tag("-B40", 9e-3, 1.55, ZR + 0.0605, 35e-4);
-  hull("-F110 Phasen- und Drehfeldüberwachung", -0.0156, 1.575, ZR + 0.03, 0.0172, 0.09, 0.06, inf(
+  S2(C.devLight, 0.013, 1.575, ZR + 0.03, 0.0225, 0.09, 0.06);
+  for (const dx of [-5e-3, 0, 5e-3]) S2(C.orange, 0.013 + dx, 1.613, ZR + 0.058, 4e-3, 6e-3, 6e-3);
+  lampe(55e-4, 1.588, ZR + 0.0605, () => s.q1 && s.netz);
+  tag("-F110", 0.013, 1.548, ZR + 0.0605, 35e-4);
+  S2(C.devLight, 0.036, 1.575, ZR + 0.03, 0.0172, 0.085, 0.06);
+  Cyl(C.blue, 0.036, 1.585, ZR + 0.063, 55e-4, 6e-3);
+  S2(C.red, 0.036, 1.5895, ZR + 0.0662, 22e-4, 5e-3, 6e-4);
+  for (const y0 of [1.602, 1.544]) for (let i = 0; i < 4; i++) S2(C.black, 0.036, y0 - i * 28e-4, ZR + 0.0602, 0.012, 1e-3, 6e-4);
+  tag("-B40", 0.036, 1.55, ZR + 0.0605, 35e-4);
+  hull("-F110 Phasen- und Drehfeldüberwachung", 0.013, 1.575, ZR + 0.03, 0.0225, 0.09, 0.06, inf(
     "F110 Phasen- und Drehfeldüberwachung",
     "Überwacht die drei Phasen hinter Q1. Bei Phasenausfall fällt sein Kontakt um: K1002 fällt ab, K1000.1 legt den Umrichter auf die USV.",
     "Blatt 8",
     () => s.q1 && s.netz ? "Drehfeld in Ordnung" : "spannungslos"
   ));
-  hull("-B40 Temperaturfühler Schaltschrank", 9e-3, 1.575, ZR + 0.03, 0.0172, 0.085, 0.06, inf("B40 Temperaturfühler Schaltschrank", "Überwacht die Temperatur im Schrank (FST-Eingang 1.16).", "Blatt 20", () => "21 °C, in Ordnung"));
+  hull("-B40 Temperaturfühler Schaltschrank", 0.036, 1.575, ZR + 0.03, 0.0172, 0.085, 0.06, inf("B40 Temperaturfühler Schaltschrank", "Überwacht die Temperatur im Schrank (FST-Eingang 1.16).", "Blatt 20", () => "21 °C, in Ordnung"));
   const tabDeckel = new THREE.Group();
   cab.add(tabDeckel);
-  for (const [x, y, w, h] of [[0, 1.4985, 0.33, 3e-3], [0, 1.1715, 0.33, 3e-3], [-0.1635, 1.335, 3e-3, 0.33], [0.1635, 1.335, 3e-3, 0.33]])
+  for (const [x, y, w, h] of [[0, 1.4985, 0.36, 3e-3], [0, 1.1715, 0.36, 3e-3], [-0.1785, 1.335, 3e-3, 0.33], [0.1785, 1.335, 3e-3, 0.33]])
     real(C.tab, new THREE.BoxGeometry(w, h, 0.05), x, y, ZC - 0.025, tabDeckel);
-  const scheibe = plane(new THREE.MeshBasicMaterial({ color: 9050670, transparent: true, premultipliedAlpha: true, blending: THREE.MultiplyBlending, depthWrite: false }), 0, 1.335, ZC + 4e-4, 0.33, 0.33, tabDeckel);
-  const druck2 = plane(new THREE.MeshStandardMaterial({ map: tableauTex(), roughness: 0.4, transparent: true, depthWrite: false }), 0, 1.335, ZC + 6e-4, 0.33, 0.33, tabDeckel);
+  const scheibe = plane(new THREE.MeshBasicMaterial({ color: 9050670, transparent: true, premultipliedAlpha: true, blending: THREE.MultiplyBlending, depthWrite: false }), 0, 1.335, ZC + 4e-4, 0.36, 0.33, tabDeckel);
+  const druck2 = plane(new THREE.MeshStandardMaterial({ map: tableauTex(), roughness: 0.4, transparent: true, depthWrite: false }), 0, 1.335, ZC + 6e-4, 0.36, 0.33, tabDeckel);
   scheibe.renderOrder = 1;
   druck2.renderOrder = 2;
   druck2.userData.noHit = true;
@@ -4741,22 +4999,22 @@ function buildCabinet(world2, px2, py, pz) {
     blatt: "Blatt 7/25/26",
     zweck: "Berührungsschutz vor den Geräten des Aufzugswärters. Durchsichtig, damit man Schaltstellungen und Adern sieht. Zum Nachverfolgen abnehmen."
   }) });
-  railH(-0.06, 0.1, 1.4076);
-  railH(-0.165, 0.122, 1.254);
-  S2(C.devLight, -0.034, 1.4076, ZR + 0.022, 0.044, 0.09, 0.044);
-  S2(C.dev, -0.136, 1.254, ZR + 0.022, 0.0525, 0.09, 0.044);
-  S2(C.devLight, 0.0935, 1.254, ZR + 0.022, 0.05, 0.07, 0.044);
-  S2(C.pcb, -0.12, 1.408, ZC - 15e-4, 0.056, 0.052, 16e-4);
-  for (const [dx, dy2] of [[-0.024, -0.022], [0.024, -0.022], [-0.024, 0.022], [0.024, 0.022]]) Cyl(C.brass, -0.12 + dx, 1.408 + dy2, (PZ + ZC) / 2, 2e-3, ZC - PZ - 3e-3);
-  S2(C.black, -0.12, 1.408, ZC + 3e-3, 0.05, 0.05, 6e-3);
+  railH(-0.032, 0.128, 1.4076);
+  railH(DL$1, 0.15, 1.254);
+  S2(C.devLight, -6e-3, 1.4076, ZR + 0.022, 0.044, 0.09, 0.044);
+  S2(C.dev, -0.108, 1.254, ZR + 0.022, 0.0525, 0.09, 0.044);
+  S2(C.devLight, 0.1215, 1.254, ZR + 0.022, 0.05, 0.07, 0.044);
+  S2(C.pcb, -0.083, 1.408, ZC - 15e-4, 0.056, 0.052, 16e-4);
+  for (const [dx, dy2] of [[-0.024, -0.022], [0.024, -0.022], [-0.024, 0.022], [0.024, 0.022]]) Cyl(C.brass, -0.083 + dx, 1.408 + dy2, (PZ + ZC) / 2, 2e-3, ZC - PZ - 3e-3);
+  S2(C.black, -0.083, 1.408, ZC + 3e-3, 0.05, 0.05, 6e-3);
   const monC = document.createElement("canvas");
   monC.width = 104;
   monC.height = 68;
   const monTex = new THREE.CanvasTexture(monC);
   monTex.colorSpace = THREE.SRGBColorSpace;
-  plane(new THREE.MeshBasicMaterial({ map: monTex }), -0.121, 1.41, ZC + 62e-4, 0.037, 0.0242);
+  plane(new THREE.MeshBasicMaterial({ map: monTex }), -0.084, 1.41, ZC + 62e-4, 0.037, 0.0242);
   let lastDir = 1;
-  const drawMon = () => {
+  const drawMon = (t2) => {
     const g = monC.getContext("2d");
     g.fillStyle = "#0b0204";
     g.fillRect(0, 0, 104, 68);
@@ -4774,17 +5032,18 @@ function buildCabinet(world2, px2, py, pz) {
     if (zone2 && d < 0.015) on.add(5 * 26 + 25);
     if (s.v > 0.01) lastDir = 1;
     else if (s.v < -0.01) lastDir = -1;
+    const v = Math.abs(s.v), farbeAn = v > 0.2 ? "#ff2418" : "#ff3a96";
     ch(String(k2), 0, 9);
-    ch(lastDir > 0 ? "^" : "v", 8, 9);
+    if (v < 0.01 || t2 * (1 + 2 * v) % 1 < 0.6) ch(lastDir > 0 ? "^" : "v", 8, 9);
     for (let y = 0; y < 17; y++) for (let x = 0; x < 26; x++) {
-      g.fillStyle = on.has(y * 26 + x) ? "#ff3a96" : "#2b0714";
+      g.fillStyle = on.has(y * 26 + x) ? y < 7 && x < 24 ? farbeAn : "#ff3a96" : "#2b0714";
       g.beginPath();
       g.arc(x * 4 + 2, y * 4 + 2, 1.5, 0, 7);
       g.fill();
     }
     monTex.needsUpdate = true;
   };
-  const nbm = hull("Notbetrieb-Monitor", -0.12, 1.408, ZC + 4e-3, 0.05, 0.05, 8e-3, () => {
+  const nbm = hull("Notbetrieb-Monitor", -0.083, 1.408, ZC + 4e-3, 0.05, 0.05, 8e-3, () => {
     const k2 = s.near(), d = s.carY - floorY(k2);
     return {
       titel: "Notbetrieb-Monitor (Etage, Geschwindigkeit, Zone/Bündig)",
@@ -4795,11 +5054,11 @@ function buildCabinet(world2, px2, py, pz) {
   });
   world2.ankern("NBM", nbm, "cab");
   const ty = 1.4076;
-  S2(C.white, -0.034, ty, ZC + 0.011, 0.042, 0.046, 0.022);
-  Cyl(C.devLight, -0.034, ty, ZC + 0.0222, 0.0165, 16e-4, "z", 28);
-  for (const dx of [-95e-4, 95e-4]) Cyl(C.black, -0.034 + dx, ty, ZC + 0.0232, 22e-4, 6e-4, "z", 10);
-  for (const dy2 of [-0.014, 0.014]) S2(C.silver, -0.034, ty + dy2, ZC + 0.0232, 8e-3, 3e-3, 8e-4);
-  hull("-X110 Steckdose Schaltschrank", -0.034, ty, ZC + 0.011, 0.042, 0.046, 0.022, inf(
+  S2(C.white, -6e-3, ty, ZC + 0.011, 0.042, 0.046, 0.022);
+  Cyl(C.devLight, -6e-3, ty, ZC + 0.0222, 0.0165, 16e-4, "z", 28);
+  for (const dx of [-95e-4, 95e-4]) Cyl(C.black, -6e-3 + dx, ty, ZC + 0.0232, 22e-4, 6e-4, "z", 10);
+  for (const dy2 of [-0.014, 0.014]) S2(C.silver, -6e-3, ty + dy2, ZC + 0.0232, 8e-3, 3e-3, 8e-4);
+  hull("-X110 Steckdose Schaltschrank", -6e-3, ty, ZC + 0.011, 0.042, 0.046, 0.022, inf(
     "X110 Steckdose Schaltschrank 230 V / 10 A",
     "Für Werkzeug und Messgeräte. Hängt am Schachtlicht-Kreis F9.",
     "Blatt 25",
@@ -4807,22 +5066,22 @@ function buildCabinet(world2, px2, py, pz) {
     () => "230 V AC – auch bei Q1 AUS!"
   ));
   const sw = (x, o) => rdg(x, ty, 1, o);
-  sw(-36e-4, {});
-  togs.push([sw(0.0139, { tog: "mesh" }).tog, ty, () => s.s1000]);
+  sw(0.0244, {});
+  togs.push([sw(0.0419, { tog: "mesh" }).tog, ty, () => s.s1000]);
   const s140Mat = C.grey.clone();
-  sw(0.0314, { tog: false });
-  sw(0.0489, { tog: false });
-  const s140btn = real(s140Mat, new THREE.BoxGeometry(0.0112, 0.0112, 42e-4), 0.0314, ty - 9e-3, ZR + 0.0701);
+  sw(0.0594, { tog: false });
+  sw(0.0769, { tog: false });
+  const s140btn = real(s140Mat, new THREE.BoxGeometry(0.0112, 0.0112, 42e-4), 0.0594, ty - 9e-3, ZR + 0.0701);
   world2.gliedObj.S140 = s140btn;
-  const s141btn = real(C.grey, new THREE.BoxGeometry(0.0112, 0.0112, 42e-4), 0.0489, ty - 9e-3, ZR + 0.0701);
+  const s141btn = real(C.grey, new THREE.BoxGeometry(0.0112, 0.0112, 42e-4), 0.0769, ty - 9e-3, ZR + 0.0701);
   const raste = (k2) => () => {
     s[k2] = !s[k2];
     world2.act.toast(`${k2.toUpperCase()} ${s[k2] ? "gedrückt (E: loslassen)" : "losgelassen"}${s.k1000() || s.s143 ? "" : " – ohne S1000/K1000 (oder S143) keine Wirkung"}`);
   };
-  hull("S14 Fernabschaltung Fahrkorbbeleuchtung", -36e-4, ty, ZC + 0.011, MOD, 0.046, 0.026, inf("S14 Fernabschaltung Fahrkorbbeleuchtung", "Schaltet das Fahrkorblicht über die FST ab. Macht die Leuchte NICHT spannungsfrei – dafür F21 AUS.", "Blatt 26", () => "EIN (Licht freigegeben)"));
+  hull("S14 Fernabschaltung Fahrkorbbeleuchtung", 0.0244, ty, ZC + 0.011, MOD, 0.046, 0.026, inf("S14 Fernabschaltung Fahrkorbbeleuchtung", "Schaltet das Fahrkorblicht über die FST ab. Macht die Leuchte NICHT spannungsfrei – dafür F21 AUS.", "Blatt 26", () => "EIN (Licht freigegeben)"));
   hull(
     "S1000 Notbetrieb AUS/EIN",
-    0.0139,
+    0.0419,
     ty,
     ZC + 0.011,
     MOD,
@@ -4834,20 +5093,20 @@ function buildCabinet(world2, px2, py, pz) {
       world2.act.toast(`S1000 Notbetrieb ${s.s1000 ? "EIN" : "AUS"}${s.s1000 && s.q1 ? " – ohne Wirkung, solange Q1 EIN ist" : ""}`);
     } }
   );
-  hull("S140 Bremse A öffnen (Notbetrieb)", 0.0314, ty, ZC + 0.011, MOD, 0.046, 0.026, () => ({ ...world2.gliedInfo("S140"), titel: "S140 Bremse A öffnen (Notbetrieb) – Öffner im Sicherheitskreis" }), { use: raste("s140") });
-  hull("S141 Bremse B öffnen (Notbetrieb)", 0.0489, ty, ZC + 0.011, MOD, 0.046, 0.026, inf("S141 Bremse B öffnen (Notbetrieb)", "Lüftet im Notbetrieb die Bremse B. Mit S140 zusammen gehalten bewegt sich der Fahrkorb, Geschwindigkeit am Monitor beobachten.", "Blatt 11", () => s.s141 ? "gedrückt" : "nicht betätigt"), { use: raste("s141") });
-  hull("Leerplatz S25 (Absinkschutz, nicht bestückt)", 0.0664, ty, ZC + 3e-3, MOD, 0.046, 6e-3, inf("S25 Absinkschutz Notbetrieb", "Optionaler Taster, in dieser Anlage nicht bestückt.", "Blatt 8", () => "nicht bestückt"));
-  hull("Leerplatz S105 (UCM-Override, nicht bestückt)", 0.0839, ty, ZC + 3e-3, MOD, 0.046, 6e-3, inf("S105 UCM-Override Notbetrieb", "Optionaler Taster, in dieser Anlage nicht bestückt.", "Blatt 8", () => "nicht bestückt"));
+  hull("S140 Bremse A öffnen (Notbetrieb)", 0.0594, ty, ZC + 0.011, MOD, 0.046, 0.026, () => ({ ...world2.gliedInfo("S140"), titel: "S140 Bremse A öffnen (Notbetrieb) – Öffner im Sicherheitskreis" }), { use: raste("s140") });
+  hull("S141 Bremse B öffnen (Notbetrieb)", 0.0769, ty, ZC + 0.011, MOD, 0.046, 0.026, inf("S141 Bremse B öffnen (Notbetrieb)", "Lüftet im Notbetrieb die Bremse B. Mit S140 zusammen gehalten bewegt sich der Fahrkorb, Geschwindigkeit am Monitor beobachten.", "Blatt 11", () => s.s141 ? "gedrückt" : "nicht betätigt"), { use: raste("s141") });
+  hull("Leerplatz S25 (Absinkschutz, nicht bestückt)", 0.0944, ty, ZC + 3e-3, MOD, 0.046, 6e-3, inf("S25 Absinkschutz Notbetrieb", "Optionaler Taster, in dieser Anlage nicht bestückt.", "Blatt 8", () => "nicht bestückt"));
+  hull("Leerplatz S105 (UCM-Override, nicht bestückt)", 0.1119, ty, ZC + 3e-3, MOD, 0.046, 6e-3, inf("S105 UCM-Override Notbetrieb", "Optionaler Taster, in dieser Anlage nicht bestückt.", "Blatt 8", () => "nicht bestückt"));
   const by = 1.254;
-  plane(texMat(q1Tex(), 0.5), -0.136, by, ZC + 45e-4, 0.048, 0.05);
-  S2(C.dev, -0.136, by, ZC + 2e-3, 0.05, 0.052, 4e-3);
+  plane(texMat(q1Tex(), 0.5), -0.108, by, ZC + 45e-4, 0.048, 0.05);
+  S2(C.dev, -0.108, by, ZC + 2e-3, 0.05, 0.052, 4e-3);
   const q1H = new THREE.Group();
-  q1H.position.set(-0.136, by, ZC + 6e-3);
+  q1H.position.set(-0.108, by, ZC + 6e-3);
   cab.add(q1H);
   real(C.red, new THREE.CylinderGeometry(0.011, 0.012, 0.01, 20).rotateX(Math.PI / 2), 0, 0, 5e-3, q1H);
   real(C.red, new THREE.BoxGeometry(0.012, 0.04, 0.013), 0, 0, 0.012, q1H);
   real(C.red, new THREE.BoxGeometry(0.016, 9e-3, 0.015), 0, -0.0155, 0.012, q1H);
-  hull("Q1 Hauptschalter", -0.136, by, ZC + 0.012, 0.05, 0.052, 0.024, () => ({
+  hull("Q1 Hauptschalter", -0.108, by, ZC + 0.012, 0.05, 0.052, 0.024, () => ({
     titel: "Q1 Hauptschalter",
     zustand: s.q1 ? "EIN (I)" : "AUS (0)",
     spannung: s.q1 ? "3×400 V / 230 V" : "Steuerung 0 V. Schacht- und Fahrkorblicht, X1, X5, X70, die USV-Klemmen (-X35) und Steckdosen bleiben unter Spannung!",
@@ -4857,10 +5116,10 @@ function buildCabinet(world2, px2, py, pz) {
     s.q1 = !s.q1;
     world2.act.toast(s.q1 ? "Hauptschalter EIN" : "Hauptschalter AUS");
   } });
-  rdg(-0.103, by, 1, { button: true });
+  rdg(-0.075, by, 1, { button: true });
   hull(
     "K72 Taster Schachtbeleuchtung",
-    -0.103,
+    -0.075,
     by,
     ZC + 0.011,
     MOD,
@@ -4872,8 +5131,8 @@ function buildCabinet(world2, px2, py, pz) {
       world2.act.toast(`Schachtlicht ${s.k72 ? "EIN" : "AUS"}`);
     } }
   );
-  togs.push([rdg(-0.077, by, 2, { tog: "mesh", test: true, an: () => s.sich.F4 }).tog, by, () => s.sich.F4]);
-  hull("F4 FI/LS Steuerung (EIN/AUS)", -0.077, by, ZC + 0.011, 2 * MOD, 0.046, 0.026, inf(
+  togs.push([rdg(-0.049, by, 2, { tog: "mesh", test: true, an: () => s.sich.F4 }).tog, by, () => s.sich.F4]);
+  hull("F4 FI/LS Steuerung (EIN/AUS)", -0.049, by, ZC + 0.011, 2 * MOD, 0.046, 0.026, inf(
     "F4 FI/LS-Schalter C6A 30 mA Steuerung",
     "Sitzt hinter K1000 und vor dem Netzfilter Z1: versorgt die ganze Steuerung mit Netzteil G1 und Sicherheitskreis. Die Spannung kommt aus der USV.",
     "Blatt 7",
@@ -4881,33 +5140,33 @@ function buildCabinet(world2, px2, py, pz) {
     () => q1() ? "230 V AC (aus der USV)" : "0 V"
   ), { use: sicher("F4", "Steuerspannung") });
   const f41Mat = C.dev.clone();
-  const f41 = rdg(-0.0507, by, 1, { collar: f41Mat, tog: "mesh", an: () => s.glied("F4.1").closed });
+  const f41 = rdg(-0.0227, by, 1, { collar: f41Mat, tog: "mesh", an: () => s.glied("F4.1").closed });
   world2.gliedObj["F4.1"] = f41.collar;
-  hull("F4.1 Sicherung Sicherheitskreis (EIN/AUS)", -0.0507, by, ZC + 0.012, MOD, 0.046, 0.028, () => world2.gliedInfo("F4.1"), {
+  hull("F4.1 Sicherung Sicherheitskreis (EIN/AUS)", -0.0227, by, ZC + 0.012, MOD, 0.046, 0.028, () => world2.gliedInfo("F4.1"), {
     use: () => {
       const g = s.glied("F4.1");
       g.closed = !g.closed;
       world2.act.toast(g.closed ? "F4.1 EIN: Sicherheitskreis hat Spannung" : "F4.1 AUS: Sicherheitskreis spannungslos");
     }
   });
-  togs.push([rdg(-0.0332, by, 1, { tog: "mesh", an: () => s.sich.F5 }).tog, by, () => s.sich.F5]);
-  hull("F5 Sicherung Türantrieb (EIN/AUS)", -0.0332, by, ZC + 0.011, MOD, 0.046, 0.026, inf(
+  togs.push([rdg(-52e-4, by, 1, { tog: "mesh", an: () => s.sich.F5 }).tog, by, () => s.sich.F5]);
+  hull("F5 Sicherung Türantrieb (EIN/AUS)", -52e-4, by, ZC + 0.011, MOD, 0.046, 0.026, inf(
     "F5 Leitungsschutzschalter C6A Türantrieb",
     "Speist die Türantriebe A und B über das Hängekabel (X31.2–4). Solange der Antrieb Spannung hat, hält er Kabinen- und Schachttür zu: eine Schachttür, hinter der die Kabine steht, geht erst mit F5 AUS von Hand auf.",
     "Blatt 12",
     () => s.sich.F5 ? "EIN" : "AUS",
     () => s.antrieb() ? "230 V AC" : "0 V"
   ), { use: sicher("F5", "Türantrieb A und B") });
-  rdg(-7e-3, by, 2, { test: true, an: () => s.sich.F9 });
-  hull("F9 FI/LS Schachtbeleuchtung", -7e-3, by, ZC + 0.011, 2 * MOD, 0.046, 0.026, inf(
+  rdg(0.021, by, 2, { test: true, an: () => s.sich.F9 });
+  hull("F9 FI/LS Schachtbeleuchtung", 0.021, by, ZC + 0.011, 2 * MOD, 0.046, 0.026, inf(
     "F9 FI/LS-Schalter B10A 30 mA Schachtbeleuchtung",
     "Schachtlicht und Steckdosen. Vor dem Hauptschalter eingespeist!",
     "Blatt 25",
     () => "EIN",
     () => "230 V AC – auch bei Q1 AUS!"
   ));
-  const f21 = rdg(0.028, by, 2, { tog: "mesh", test: true, an: () => s.f21 });
-  hull("F21 Sicherung Fahrkorblicht (EIN/AUS)", 0.028, by, ZC + 0.012, 2 * MOD, 0.046, 0.028, () => ({
+  const f21 = rdg(0.056, by, 2, { tog: "mesh", test: true, an: () => s.f21 });
+  hull("F21 Sicherung Fahrkorblicht (EIN/AUS)", 0.056, by, ZC + 0.012, 2 * MOD, 0.046, 0.028, () => ({
     titel: "F21 FI/LS-Schalter B10A Fahrkorblicht und Schaltschrankleuchte",
     zustand: s.f21 ? "EIN" : "AUS",
     spannung: s.f21 ? "230 V AC am Ausgang" : "0 V",
@@ -4917,26 +5176,26 @@ function buildCabinet(world2, px2, py, pz) {
     s.f21 = !s.f21;
     world2.act.toast(s.f21 ? "F21 EIN: Fahrkorblicht hat Spannung" : "F21 AUS: Fahrkorblicht spannungsfrei");
   } });
-  togs.push([rdg(0.0543, by, 1, { tog: "mesh", an: () => s.sich["F1000.1"] }).tog, by, () => s.sich["F1000.1"]]);
-  tag("-F1000.1", 0.0543, by + 0.017, ZR + 0.0685, 32e-4);
-  hull("F1000.1 Sicherung USV-Eingang", 0.0543, by, ZC + 0.011, MOD, 0.046, 0.026, inf(
+  togs.push([rdg(0.0823, by, 1, { tog: "mesh", an: () => s.sich["F1000.1"] }).tog, by, () => s.sich["F1000.1"]]);
+  tag("-F1000.1", 0.0823, by + 0.017, ZR + 0.0685, 32e-4);
+  hull("F1000.1 Sicherung USV-Eingang", 0.0823, by, ZC + 0.011, MOD, 0.046, 0.026, inf(
     "F1000.1 Leitungsschutzschalter C16A USV-Eingang",
     "Speist die USV. Sitzt hinter dem Hauptschalter: bei Q1 AUS läuft die USV vom Akku. AUS = Netzausfall für die USV (USV-Test).",
     "Blatt 8",
     () => s.sich["F1000.1"] ? "EIN" : "AUS",
     () => s.usvIn() ? "230 V AC" : "0 V"
   ), { use: sicher("F1000.1", "USV-Eingang") });
-  const s21x = 0.0935;
+  const s21x = 0.1215;
   S2(C.devLight, s21x, by, ZC + 6e-3, 0.05, 0.05, 0.012);
   plane(texMat(s21Tex(), 0.5), s21x, by, ZC + 0.0122, 0.05, 0.05);
   Cyl(C.grey, s21x, by, ZC + 0.014, 0.017, 4e-3, "z", 28);
   const s21K = new THREE.Group();
   s21K.position.set(s21x, by, ZC + 0.016);
   cab.add(s21K);
-  const s21Mat = C.knob.clone();
+  const s21Mat = C.devLight.clone();
   const knob2 = real(s21Mat, new THREE.CylinderGeometry(0.012, 0.013, 0.01, 24).rotateX(Math.PI / 2), 0, 0, 5e-3, s21K);
   real(s21Mat, new THREE.BoxGeometry(7e-3, 0.032, 0.012), 0, 0, 0.011, s21K);
-  real(C.white, new THREE.BoxGeometry(16e-4, 0.01, 5e-4), 0, 0.01, 0.0172, s21K);
+  real(C.black, new THREE.BoxGeometry(22e-4, 0.01, 5e-4), 0, 0.01, 0.0172, s21K);
   world2.gliedObj.S21 = knob2;
   const s21Info = () => ({
     titel: "S21 Rückholsteuerung (Drehschalter 1↓ 0 1↑, tastend)",
@@ -4952,22 +5211,22 @@ function buildCabinet(world2, px2, py, pz) {
   hull("S21 Rückholsteuerung AUF (1↑) ► – gedrückt halten", s21x + 0.0125, by, ZC + 0.014, 0.025, 0.05, 0.028, s21Info, { hold: s21Hold("up") });
   const phone = new THREE.CapsuleGeometry(0.022, 0.16, 6, 14);
   phone.scale(1.05, 1, 0.62);
-  put(C.black, phone.translate(-0.158, 1.48, 0.012));
-  Cyl(C.dark, -0.158, 1.468, 0.0255, 9e-3, 2e-3, "z", 20);
-  Cyl(C.black, -0.158, 1.468, 0.0268, 65e-4, 15e-4, "z", 20);
-  S2(C.dark, -0.158, 1.545, 0.0262, 0.012, 25e-4, 1e-3);
-  hull("Telefon Triebwerksraum (B21)", -0.158, 1.48, 0.012, 0.046, 0.205, 0.028, inf("B21 Telefon Triebwerksraum", "Sprechverbindung zur Kabine und zur Notrufzentrale.", "Blatt 23", () => "aufgelegt"));
+  put(C.black, phone.rotateZ(0.16).translate(-0.151, 1.48, 0.012));
+  Cyl(C.dark, -0.149, 1.468, 0.0255, 9e-3, 2e-3, "z", 20);
+  Cyl(C.black, -0.149, 1.468, 0.0268, 65e-4, 15e-4, "z", 20);
+  S2(C.dark, -0.1615, 1.545, 0.0262, 0.012, 25e-4, 1e-3);
+  hull("Telefon Triebwerksraum (B21)", -0.153, 1.46, 0.012, 0.046, 0.16, 0.028, inf("B21 Telefon Triebwerksraum", "Sprechverbindung zur Kabine und zur Notrufzentrale.", "Blatt 23", () => "aufgelegt"));
   {
     const base = new THREE.CatmullRomCurve3([
-      [-0.158, 1.37, 0.01],
-      [-0.165, 1.24, 0.02],
-      [-0.172, 1.05, 0.03],
-      [-0.176, 0.86, 0.034],
-      [-0.172, 0.74, 0.036],
-      [-0.16, 0.715, 0.036],
-      [-0.148, 0.74, 0.03],
-      [-0.15, 0.8, 0.012],
-      [-0.162, 0.84, PZ + 0.04]
+      [-0.134, 1.375, 0.01],
+      [-0.137, 1.24, 0.02],
+      [-0.148, 1.05, 0.03],
+      [-0.142, 0.9, 0.034],
+      [-0.132, 0.82, 0.036],
+      [-0.15, 0.775, 0.036],
+      [-0.171, 0.8, 0.034],
+      [-0.179, 0.87, 0.02],
+      [-0.178, 0.91, PZ + 0.058]
     ].map((v) => new THREE.Vector3(...v)), false, "centripetal");
     const len = base.getLength(), turns = len / 45e-4;
     class Coil extends THREE.Curve {
@@ -4983,25 +5242,23 @@ function buildCabinet(world2, px2, py, pz) {
     }
     put(C.black, new THREE.TubeGeometry(new Coil(), Math.ceil(turns * 10), 17e-4, 5, false));
   }
-  S2(C.frame, 0, 1.162, PZ + 0.015, 0.36, 0.014, 0.03);
-  for (const x of [-0.165, 0.165]) Cyl(C.orange, x, 1.162, PZ + 0.032, 6e-3, 5e-3);
-  ductV(-0.183, -0.153, 0.865, 1.155);
-  const phx = (ox) => 0.0119 + 265e-6 * (ox - 857), phy = (oy) => 1.1437 - 265e-6 * (oy - 350);
-  S2(C.pcb, -0.0496, 1.0085, PZ + 0.0128, 0.1802, 0.281, 16e-4);
+  S2(C.frame, 0.023, 1.162, PZ + 0.015, 0.314, 0.014, 0.03);
+  const phx = (ox) => 0.0319 + 265e-6 * (ox - 857), phy = (oy) => 1.1437 - 265e-6 * (oy - 350);
+  S2(C.pcb, -0.0296, 1.0085, PZ + 0.0128, 0.1802, 0.281, 16e-4);
   const pcbZ = PZ + 0.0136;
-  for (const [x, y] of [[-0.1153, 1.1363], [-0.1142, 1.056], [-0.1124, 0.9815], [0.016, 1.1335], [0.015, 1.06], [0.0144, 0.9925]]) {
+  for (const [x, y] of [[-0.0953, 1.1363], [-0.0942, 1.056], [-0.0924, 0.9815], [0.036, 1.1335], [0.035, 1.06], [0.0344, 0.9925]]) {
     Cyl(C.brass, x, y, PZ + 0.022, 28e-4, 0.016);
     Cyl(C.brass, x, y, PZ + 0.0305, 42e-4, 22e-4);
   }
-  for (const [x, y] of [[-0.0615, 0.8832], [0.014, 0.8774]]) Cyl(C.brass, x, y, pcbZ + 15e-4, 38e-4, 3e-3, "z", 6);
+  for (const [x, y] of [[-0.0415, 0.8832], [0.034, 0.8774]]) Cyl(C.brass, x, y, pcbZ + 15e-4, 38e-4, 3e-3, "z", 6);
   const fstC = document.createElement("canvas");
   fstC.width = 640;
   fstC.height = 880;
   const fstTex = new THREE.CanvasTexture(fstC);
   fstTex.colorSpace = THREE.SRGBColorSpace;
   fstTex.anisotropy = 8;
-  S2(C.blue, -0.044, 1.066, PZ + 0.0285, 0.11, 0.156, 3e-3);
-  const front = plane(new THREE.MeshBasicMaterial({ map: fstTex, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }), -0.04, 1.0625, PZ + 0.0302, 0.12, 0.165);
+  S2(C.blue, -0.024, 1.066, PZ + 0.0285, 0.11, 0.156, 3e-3);
+  const front = plane(new THREE.MeshBasicMaterial({ map: fstTex, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }), -0.02, 1.0625, PZ + 0.0302, 0.12, 0.165);
   world2.ankern("A1", front, "cab");
   world2.hit(front, { label: "FST-2XT Steuerung (bedienen)", use: () => world2.act.openFst(), info: () => ({
     titel: "-A1 Steuerung FST-2XT",
@@ -5010,7 +5267,7 @@ function buildCabinet(world2, px2, py, pz) {
     zweck: "Hauptsteuerung. Display, 11 Tasten, 8 Sicherheitskreis-LEDs (SKZU … FKNH). Kurzanleitung hängt innen an der Tür.",
     blatt: "Blatt 19–21"
   }) });
-  tag("-A1", 6e-3, 1.147, pcbZ + 2e-4, 4e-3);
+  tag("-A1", 0.026, 1.147, pcbZ + 2e-4, 4e-3);
   const A1PIN = /* @__PURE__ */ new Map(), A1ZU = /* @__PURE__ */ new Map();
   const stecker = (id, n, x0, y0, d, dir, was, b, o = {}) => {
     const ab = o.ab ?? 1;
@@ -5057,8 +5314,8 @@ function buildCabinet(world2, px2, py, pz) {
   reihe2("X5", 2, phx(312), phy(941), 3e-3, "Etagenbus Tür A", 0.0119, "Blatt 31");
   reihe2("X6", 2, phx(312), phy(971), 3e-3, "Etagenbus Tür B", 0.0119, "Blatt 31");
   reihe2("X30", 11, phx(318), phy(1132), 24e-4, "Hängekabel Signale", 0.0105, "Blatt 6");
-  S2(C.silver, -0.1055, 1.137, pcbZ + 7e-3, 0.011, 0.0158, 0.014);
-  S2(C.black, -0.1055, 1.133, pcbZ + 0.0142, 7e-3, 6e-3, 1e-3);
+  S2(C.silver, -0.0855, 1.137, pcbZ + 7e-3, 0.011, 0.0158, 0.014);
+  S2(C.black, -0.0855, 1.133, pcbZ + 0.0142, 7e-3, 6e-3, 1e-3);
   stecker("X14", 8, phx(330), phy(1024), 689e-5, "D", "Sicherheitskreis-Abfragen", 0.0125, { blatt: "Blatt 19" });
   stecker("X15", 7, phx(538.6), phy(1024), 681e-5, "D", "Inspektion, N der Abfragen", 0.0125, { blatt: "Blatt 19/32" });
   stecker("X16", 4, phx(385), phy(1093), 424e-5, "D", "Sprechanlage (nicht gesteckt)", 7e-3, { blatt: "Blatt 23" });
@@ -5085,7 +5342,13 @@ function buildCabinet(world2, px2, py, pz) {
   }
   S2(C.silver, phx(893), phy(535), pcbZ + 35e-4, 58e-4, 0.0132, 7e-3);
   S2(C.silver, phx(893), phy(603), pcbZ + 5e-3, 66e-4, 0.012, 0.01);
-  for (let i = 0; i < 4; i++) S2(C.black, phx(892 + i * 14), phy(880), pcbZ + 3e-3, 25e-4, 5e-3, 5e-3);
+  for (let i = 0; i < 4; i++) {
+    const x = phx(892 + i * 14);
+    wire(GE, 13e-4, [x, phy(880) - 25e-4, pcbZ + 4e-3], [x, phy(880) + 25e-4, pcbZ + 4e-3]);
+  }
+  Cyl(C.silver, -0.1085, 0.8785, pcbZ + 3e-3, 35e-4, 12e-4);
+  Cyl(C.silver, -0.1085, 0.8785, pcbZ + 5e-3, 2e-3, 4e-3);
+  wire(GY, R15, [-0.1085, 0.876, pcbZ + 4e-3], [-0.108, 0.87, pcbZ + 8e-3], [-0.107, 0.85, PZ + 0.04]);
   S2(C.black, phx(940), phy(650), pcbZ + 8e-3, 0.0106, 0.0265, 0.016);
   S2(C.silver, phx(940), phy(650), pcbZ + 0.0162, 7e-3, 0.012, 6e-4);
   A1PIN.set("X11", { x: phx(940), y: phy(650), dir: "F", e: 0, cw: 0.0106, ch: 0.0265 });
@@ -5104,60 +5367,74 @@ function buildCabinet(world2, px2, py, pz) {
     S2(C.black, x, phy(1303), pcbZ + 8e-3, 0.0119, 0.0159, 0.016);
     S2(C.white, x, phy(1303) + 4e-3, pcbZ + 0.0161, 7e-3, 3e-3, 4e-4);
   }
-  for (const y of [0.917, 0.894]) S2(C.white, -0.086, y, PZ + 0.046, 0.016, 3e-3, 0.014);
+  for (const y of [0.917, 0.894]) S2(C.white, -0.066, y, PZ + 0.046, 0.016, 3e-3, 0.014);
   hull("-A1 Relaisreihe (Ausgänge)", phx(643), phy(1303), pcbZ + 8e-3, 0.158, 0.016, 0.016, inf("-A1 Relaisreihe", "Schalten die Ausgänge der FST: Freigaben, Bremse, Meldungen.", "Blatt 9/21"));
-  for (let i = 0; i < 40; i++) S2(rnd2() > 0.5 ? C.black : C.dark, -0.126 + rnd2() * 0.02, 0.99 + rnd2() * 0.12, pcbZ + 15e-4, 2e-3 + rnd2() * 4e-3, 2e-3 + rnd2() * 4e-3, 3e-3);
-  hull("-A1 Platine FST-2XT", -0.0496, 1.0085, pcbZ - 5e-4, 0.1802, 0.281, 2e-3, inf("-A1 Platine FST-2XT", "Hauptplatine: links Ein-/Ausgänge und Busse, unter der Front der Sicherheitskreis, rechts Notruf und G2. Jeden Pin anvisieren zeigt, wohin seine Ader geht.", "Blatt 19–21"));
+  for (let i = 0; i < 40; i++) S2(rnd2() > 0.5 ? C.black : C.dark, -0.106 + rnd2() * 0.02, 0.99 + rnd2() * 0.12, pcbZ + 15e-4, 2e-3 + rnd2() * 4e-3, 2e-3 + rnd2() * 4e-3, 3e-3);
+  hull("-A1 Platine FST-2XT", -0.0296, 1.0085, pcbZ - 5e-4, 0.1802, 0.281, 2e-3, inf("-A1 Platine FST-2XT", "Hauptplatine: links Ein-/Ausgänge und Busse, unter der Front der Sicherheitskreis, rechts Notruf und G2. Jeden Pin anvisieren zeigt, wohin seine Ader geht.", "Blatt 19–21"));
   railH(0.06, 0.145, 1.09);
-  leisteH("X29", 0.062, 1.09);
+  leisteH("X29", 0.064, 1.09);
   S2(C.devLight, 0.1135, 1.09, ZR + 0.05, 0.05, 0.13, 0.1);
   plane(texMat(psuTex(), 0.5), 0.1135, 1.09, ZR + 0.1005, 0.05, 0.13);
-  tag("-G1", 0.128, 1.032, ZR + 0.101, 4e-3);
+  tag("-G1", 0.126, 1.082, ZR + 0.101, 4e-3);
+  {
+    const A = new THREE.Vector3(0.099, 1.075, ZR + 0.11), B2 = new THREE.Vector3(0.084, 1.02, ZR + 0.106), D = new THREE.Vector3(0.0705, 0.985, ZR + 0.072), w = [];
+    for (let i = 0; i <= 132; i++) {
+      const t2 = i / 66, q2 = t2 < 1 ? A.clone().lerp(B2, t2) : B2.clone().lerp(D, t2 - 1), a = i * Math.PI / 6;
+      w.push([q2.x + Math.cos(a) * 62e-4, q2.y + Math.sin(a) * 2e-3, q2.z + Math.sin(a) * 62e-4]);
+    }
+    wire(WS, 6e-4, ...w);
+    const kM = texMat(karteTex(), 0.6);
+    kM.side = THREE.DoubleSide;
+    plane(kM, 0.0675, 0.992, PZ + 0.058, 0.03, 0.12, cab, -0.9).userData.noHit = true;
+  }
   hull("-G1 Netzteil 24 V DC", 0.1135, 1.09, ZR + 0.05, 0.05, 0.13, 0.1, inf("G1 Netzteil 24 V DC / 5 A", "Versorgt die FST und alle 24-V-Kreise.", "Blatt 7", () => q1() ? "DC OK" : "aus (keine Steuerspannung)"));
-  rowH(0.065, 1.082, [KG, KG, KB]);
-  tag("-X29", 0.083, 1.082, ZR + 0.036, 4e-3, Math.PI / 2);
   S2(C.devLight, 0.107, 0.9225, PZ + 0.026, 0.064, 0.115, 0.05);
   plane(texMat(hsgTex(), 0.5), 0.107, 0.9225, PZ + 0.0515, 0.064, 0.115);
   S2(C.devLight, 0.107, 0.99, PZ + 0.025, 0.064, 0.02, 0.048);
   S2(C.pcb, 0.107, 0.99, PZ + 0.0495, 0.064, 0.02, 16e-4);
-  S2(C.green, 0.1, 0.99, PZ + 0.0545, 0.04, 8e-3, 8e-3);
-  tag("-G2", 0.123, 0.86, PZ + 0.0515, 4e-3);
+  S2(C.green, 0.103, 0.99, PZ + 0.0545, 0.032, 8e-3, 8e-3);
+  for (let i = 0; i < 6; i++) Cyl(C.silver, 0.09 + i * 52e-4, 0.99, PZ + 0.0587, 15e-4, 6e-4, "z", 10);
+  Cyl(C.black, 0.081, 0.992, PZ + 0.052, 32e-4, 4e-3);
+  S2(C.white, 0.081, 0.992, PZ + 0.0542, 35e-4, 8e-4, 4e-4);
+  S2(C.black, 0.133, 0.99, PZ + 0.053, 6e-3, 6e-3, 6e-3);
+  S2(C.green, 0.084, 0.8695, PZ + 0.056, 0.012, 7e-3, 9e-3);
+  for (const dx of [-3e-3, 3e-3]) Cyl(C.silver, 0.084 + dx, 0.8695, PZ + 0.0607, 17e-4, 6e-4, "z", 10);
+  tag("-G2", 0.129, 0.8715, PZ + 0.0515, 4e-3);
   hull("-G2 24V Hilfsstromgerät", 0.107, 0.9225, PZ + 0.026, 0.064, 0.115, 0.05, inf("G2 Hilfsstromgerät 24 V", "Puffert Notruf, Notlicht und Notbetrieb-Monitor bei Netzausfall.", "Blatt 7/22", () => "Akku geladen, Betrieb"));
-  ductH(-0.18, 0.18, 0.82, 0.865);
-  railH(-0.15, 0.09, 0.79);
+  ductH(DL$1 + 1e-3, 0.18, 0.82, 0.865);
+  railH(DL$1, 0.125, 0.79);
   const ky = 0.79;
-  let gx = -0.142;
-  for (const id of ["X23", "X24", "X25", "X31", "X75", "X76"]) gx = leisteH(id, gx, ky) + 3e-3;
-  for (let i = 0; i < 5; i++) put(C.lan, new THREE.TorusGeometry(0.026 + i * 16e-4, 27e-4, 6, 40).translate(0.112 + (rnd2() - 0.5) * 6e-3, 0.793 + (rnd2() - 0.5) * 6e-3, PZ + 0.012 + i * 55e-4));
-  tag("-V140", 0.152, 0.767, PZ + 0.04, 35e-4);
-  hull("-V140 Netzwerkkabel", 0.112, 0.793, PZ + 0.03, 0.06, 0.06, 0.04, inf("V140 Netzwerkkabel (Fernüberwachung)", "Datenverbindung der FST für Ferndiagnose und Notrufsystem.", void 0, () => "aufgerollt, Stecker lose"));
-  ductH(-0.18, 0.18, 0.715, 0.76);
+  let gx = DL$1 + 1e-3;
+  for (const id of ["X23", "X24", "X25", "X31", "X75", "X76", "OHNE"]) gx = leisteH(id, gx, ky) + 25e-4;
+  for (let i = 0; i < 5; i++) put(C.lan, new THREE.TorusGeometry(0.017 + i * 16e-4, 27e-4, 6, 40).translate(0.151 + (rnd2() - 0.5) * 6e-3, 0.793 + (rnd2() - 0.5) * 6e-3, PZ + 0.012 + i * 55e-4));
+  tag("-V140", 0.151, 0.793, PZ + 2e-3, 45e-4);
+  hull("-V140 Netzwerkkabel", 0.151, 0.793, PZ + 0.03, 0.048, 0.052, 0.04, inf("V140 Netzwerkkabel (Fernüberwachung)", "Datenverbindung der FST für Ferndiagnose und Notrufsystem.", void 0, () => "aufgerollt, Stecker lose"));
+  ductH(DL$1 + 1e-3, 0.18, 0.715, 0.76);
   const ry = 0.668;
-  railH(-0.18, 0.15, ry);
-  contactor(-0.146, ry, "-K1000", { dunkel: true });
-  S2(C.green, -0.118, ry, ZR + 0.03, 9e-3, 0.08, 0.06);
-  hull("-K1000 Notbetrieb-Schütz", -0.146, ry, ZR + 0.036, 0.045, 0.1, 0.072, inf("K1000 Notbetrieb-Schütz", "Zieht mit S1000 an (nur bei Q1 AUS): legt die Steuerung auf die Notbetrieb-USV und gibt die Bremslüftung S140/S141 frei.", "Blatt 7/11", schZust("K1000")));
-  const k61Led = new THREE.MeshStandardMaterial({ color: 2054700, emissive: 3211088, emissiveIntensity: 0 });
-  const k61 = () => q1() && !s.blockiert;
-  const relay = (x, y, led2 = false) => {
-    S2(C.relBase, x, y - 6e-3, ZR + 0.02, 0.0156, 0.078, 0.04);
-    S2(C.blue, x, y + 6e-3, ZR + 0.054, 0.0152, 0.036, 0.026);
+  railH(DL$1, 0.17, ry);
+  contactor(-0.1125, ry, "-K1000", { modul: "gruen" });
+  S2(C.ctDark, -0.14, ry, ZR + 0.077, 0.02, 0.05, 0.03);
+  for (let i = 0; i < 4; i++) for (const sy2 of [1, -1]) S2(C.black, -0.1472 + i * 48e-4, ry + sy2 * 0.017, ZR + 0.0923, 3e-3, 5e-3, 6e-4);
+  hull("-K1000 Notbetrieb-Schütz", -0.1125, ry, ZR + 0.036, 0.045, 0.1, 0.072, inf("K1000 Notbetrieb-Schütz", "Zieht mit S1000 an (nur bei Q1 AUS): legt die Steuerung auf die Notbetrieb-USV und gibt die Bremslüftung S140/S141 frei.", "Blatt 7/11", schZust("K1000")));
+  const relay = (x, y, id, b = 0.0156) => {
+    S2(C.relais, x, y - 6e-3, ZR + 0.02, b, 0.078, 0.04);
+    S2(C.relais, x, y + 6e-3, ZR + 0.054, b - 4e-4, 0.036, 0.026);
     Cyl(C.silver, x, y + 0.03, ZR + 0.041, 25e-4, 2e-3);
     Cyl(C.silver, x, y - 0.038, ZR + 0.041, 25e-4, 2e-3);
-    if (led2) S2(k61Led, x, y - 0.024, ZR + 0.0405, 3e-3, 3e-3, 1e-3);
+    lampe(x, y - 0.024, ZR + 0.0405, () => sch2(id));
   };
   const rel = [
-    ["-K61", -0.1029, "K61 Relais Sammelstörmeldung", "Meldet Störungen potentialfrei weiter (X40 63/64/65).", "Blatt 21"],
-    ["-K90.1", -0.0871, "K90.1 UCM-Testrelais", "Wird für den UCM-A3-Test im Sperrmittelzweig angesteuert.", "Blatt 19/21"],
-    ["-K200", -0.0713, "K200 Relais Fahrtsignal", "Zählt Fahrten (P1) und Betriebsstunden (P2).", "Blatt 21"]
+    ["-K61", -0.0805, "K61 Relais Sammelstörmeldung", "Zieht bei einer Störung oder offenem Sicherheitskreis an und meldet sie potentialfrei weiter (X40 63/64/65).", "Blatt 21"],
+    ["-K90.1", -0.0645, "K90.1 UCM-Testrelais", "Wird für den UCM-A3-Test im Sperrmittelzweig angesteuert.", "Blatt 19/21"],
+    ["-K200", -0.0485, "K200 Relais Fahrtsignal", "Zählt Fahrten (P1) und Betriebsstunden (P2).", "Blatt 21"]
   ];
   for (const [n, x, t2, z, b] of rel) {
-    relay(x, ry, n === "-K61");
+    relay(x, ry, n.slice(1));
     tag(n, x, ry + 0.028, ZR + 0.0675, 34e-4, Math.PI / 2);
-    hull(n, x, ry, ZR + 0.035, 0.0156, 0.08, 0.07, inf(t2, z, b, () => n === "-K200" && s.v !== 0 ? "angezogen (Fahrt)" : n === "-K61" && k61() ? "angezogen (keine Störung)" : "abgefallen"));
+    hull(n, x, ry, ZR + 0.035, 0.0156, 0.08, 0.07, inf(t2, z, b, () => !sch2(n.slice(1)) ? "abgefallen (LED aus)" : `angezogen (LED an${n === "-K61" ? ", Störung gemeldet" : n === "-K200" ? ", Fahrt" : ""})`));
   }
   const cntMat = texMat(counterTex(), 0.4);
-  for (const [n, x] of [["-P1", -0.049], ["-P2", -0.0215]]) {
+  for (const [n, x] of [["-P1", -0.0265], ["-P2", 1e-3]]) {
     S2(C.black, x, ry + 0.015, ZR + 0.03, 0.022, 0.048, 0.06);
     put(cntMat, new THREE.PlaneGeometry(0.022, 0.05).translate(x, ry + 0.015, ZR + 0.0605));
     S2(C.relBase, x, ry - 0.022, ZR + 0.02, 0.022, 0.024, 0.04);
@@ -5170,7 +5447,7 @@ function buildCabinet(world2, px2, py, pz) {
     }));
   }
   const rcMat = texMat(rectTex(), 0.5);
-  for (const [n, x, br] of [["-A7.1", 0.0539, "A"], ["-A7.2", 0.109, "B"]]) {
+  for (const [n, x, br] of [["-A7.1", 0.084, "A"], ["-A7.2", 0.143, "B"]]) {
     for (const dx of [-0.016, 0.016]) S2(C.galv, x + dx, ry + 6e-3, ZR + 6e-3, 6e-3, 0.034, 2e-3);
     S2(C.orange, x, ry - 0.016, ZR + 0.022, 0.047, 0.034, 0.03);
     put(rcMat, new THREE.PlaneGeometry(0.047, 0.034).translate(x, ry - 0.016, ZR + 0.0372));
@@ -5183,20 +5460,20 @@ function buildCabinet(world2, px2, py, pz) {
       () => liveNetze(s).has(br === "A" ? "DC.Y1.1" : "DC.Y1.2") ? "Bremse gelüftet (Halteerregung)" : "aus – Bremse eingefallen"
     ));
   }
-  ductH(-0.18, 0.18, 0.575, 0.62);
+  ductH(DL$1 + 1e-3, 0.18, 0.575, 0.62);
   const zy = 0.53;
-  railH(-0.18, 0.15, zy);
-  S2(C.z1, -0.12, zy + 2e-3, PZ + 0.025, 0.044, 0.07, 0.05);
-  put(texMat(filterTex(), 0.4), new THREE.PlaneGeometry(0.044, 0.07).translate(-0.12, zy + 2e-3, PZ + 0.0502));
-  tag("-Z1", -0.106, zy + 0.041, PZ + 0.0505, 35e-4);
-  hull("-Z1 Netzfilter Steuerung", -0.12, zy, PZ + 0.025, 0.044, 0.07, 0.05, inf("Z1 Netzfilter Steuerung", "Hält Störungen vom Netz von der Steuerung fern.", "Blatt 7"));
-  rdg(-0.081, zy, 1, { button: true });
-  tag("-S101", -0.081, zy + 0.017, ZR + 0.0685, 32e-4);
-  rdg(-0.0635, zy, 1, { button: true });
-  tag("-S143", -0.0635, zy + 0.017, ZR + 0.0685, 32e-4);
+  railH(DL$1, 0.17, zy);
+  S2(C.z1, -0.107, zy + 2e-3, PZ + 0.025, 0.044, 0.07, 0.05);
+  put(texMat(filterTex(), 0.4), new THREE.PlaneGeometry(0.044, 0.07).translate(-0.107, zy + 2e-3, PZ + 0.0502));
+  tag("-Z1", -0.093, zy + 0.041, PZ + 0.0505, 35e-4);
+  hull("-Z1 Netzfilter Steuerung", -0.107, zy, PZ + 0.025, 0.044, 0.07, 0.05, inf("Z1 Netzfilter Steuerung", "Hält Störungen vom Netz von der Steuerung fern.", "Blatt 7"));
+  rdg(-0.066, zy, 1, { button: true });
+  tag("-S101", -0.066, zy + 0.017, ZR + 0.0685, 32e-4);
+  rdg(-0.0485, zy, 1, { button: true });
+  tag("-S143", -0.0485, zy + 0.017, ZR + 0.0685, 32e-4);
   hull(
     "-S101 Taster Fernauslösung GB",
-    -0.081,
+    -0.066,
     zy,
     ZR + 0.036,
     MOD,
@@ -5210,7 +5487,7 @@ function buildCabinet(world2, px2, py, pz) {
   );
   hull(
     "-S143 Taster Bremsprüfung – gedrückt halten",
-    -0.0635,
+    -0.0485,
     zy,
     ZR + 0.036,
     MOD,
@@ -5221,93 +5498,134 @@ function buildCabinet(world2, px2, py, pz) {
       s.s143 = d;
     } }
   );
-  rdg(-0.046, zy, 1, { m: C.black, tog: false });
-  tag("PLUG", -0.046, zy + 0.01, ZR + 0.0685, 34e-4, 0, "#d42a2a", "#ffffff");
-  tag("-F121", -0.046, zy - 0.02, ZR + 0.0685, 32e-4);
-  hull("-F121 Überspannungs-Feinschutz", -0.046, zy, ZR + 0.036, MOD, 0.09, 0.074, inf("F121 Überspannungs-Feinschutz", "Schützt die Steuerspannung vor Überspannung (dritte Stufe nach F120).", "Blatt 7"));
-  contactor(-0.013, zy, "-K7", { varistor: true, dunkel: true });
-  contactor(0.033, zy, "-K7.1", { varistor: true, dunkel: true });
-  for (const [n, x, t2] of [["-K7", -0.013, "K7 Bremsschütz"], ["-K7.1", 0.033, "K7.1 Bremshauptschütz"]]) {
+  rdg(-0.0255, zy, 1, { m: C.black, tog: false });
+  tag("PLUG", -0.0255, zy + 0.01, ZR + 0.0685, 34e-4, 0, "#d42a2a", "#ffffff");
+  tag("-F121", -0.0255, zy - 0.02, ZR + 0.0685, 32e-4);
+  hull("-F121 Überspannungs-Feinschutz", -0.0255, zy, ZR + 0.036, MOD, 0.09, 0.074, inf("F121 Überspannungs-Feinschutz", "Schützt die Steuerspannung vor Überspannung (dritte Stufe nach F120).", "Blatt 7"));
+  contactor(0.0115, zy, "-K7", { modul: "gruen" });
+  contactor(0.057, zy, "-K7.1", { modul: "gruen" });
+  for (const [n, x, t2] of [["-K7", 0.0115, "K7 Bremsschütz"], ["-K7.1", 0.057, "K7.1 Bremshauptschütz"]]) {
     hull(n, x, zy, ZR + 0.036, 0.045, 0.1, 0.072, inf(t2, "Schaltet die Bremsgleichrichter A7.1/A7.2. Fällt bei offenem Sicherheitskreis sofort ab.", "Blatt 9/11", schZust(n.slice(1))));
   }
-  leisteH("XO", 0.058, zy);
-  for (const [n, x, kan] of [["-K1", 0.1255, "A"], ["-K2", 0.142, "B"]]) {
-    relay(x, zy);
-    hull(`${n} Freigabe Umrichter Kanal ${kan}`, x, zy, ZR + 0.035, 0.0156, 0.08, 0.07, inf(`${n.slice(1)} Freigabe Umrichter (STO ${kan})`, `Zieht mit der Freigabe der FST (20.5) an, wenn der Sicherheitskreis zu ist, und schaltet 24 V auf den Eingang STO ${kan} des Umrichters. Fällt es ab, hat der Motor kein Drehmoment.`, "Blatt 9/10", schZust(n.slice(1))));
+  const xo = leisteH("XO", 0.0815, zy);
+  rowH(xo, zy, [KGY]);
+  tag("PE", xo + PITCH / 2, zy + 2e-3, ZR + 0.036, 32e-4, Math.PI / 2);
+  hull("PE-Klemme neben -XO", xo + PITCH / 2, zy, ZR + 0.0175, PITCH - 2e-3, 0.048, 0.035, inf("PE-Klemme neben -XO", "Schutzleiterklemme auf der Tragschiene. Oben grün-gelb, unten eine weiß umwickelte Ader. Wohin sie führt, steht nicht am Schild.", void 0, () => "geerdet über die Tragschiene"));
+  wire(GY, R15, [xo + PITCH / 2, zy + 0.016, ZR + 0.03], [xo + PITCH / 2, zy + 0.03, ZR + 0.034], [xo + PITCH / 2, 0.58, PZ + 0.04]);
+  wire(WS, 2e-3, [xo + PITCH / 2, zy - 0.016, ZR + 0.03], [xo + PITCH / 2, zy - 0.03, ZR + 0.034], [xo + PITCH / 2, 0.475, PZ + 0.04]);
+  for (const [n, x, kan] of [["-K1", 0.1565, "A"], ["-K2", 0.1645, "B"]]) {
+    relay(x, zy, n.slice(1), 72e-4);
+    hull(`${n} Freigabe Umrichter Kanal ${kan}`, x, zy, ZR + 0.035, 45e-4, 0.08, 0.07, inf(`${n.slice(1)} Freigabe Umrichter (STO ${kan})`, `Zieht mit der Freigabe der FST (20.5) an, wenn der Sicherheitskreis zu ist, und schaltet 24 V auf den Eingang STO ${kan} des Umrichters. Fällt es ab, hat der Motor kein Drehmoment.`, "Blatt 9/10", schZust(n.slice(1))));
   }
-  for (const sx2 of [-1, 1]) {
-    S2(C.frame, sx2 * 0.175, 0.56, PZ + 0.015, 0.012, 0.03, 0.03);
-    Cyl(C.orange, sx2 * 0.175, 0.56, PZ + 0.032, 6e-3, 5e-3);
+  for (const sx2 of [-1, 1]) for (const y of [1.15, 0.53]) {
+    S2(C.frame, sx2 * 0.158, y, 0.061, 0.04, 0.042, 2e-3);
+    Cyl(C.black, sx2 * 0.156, y, 0.066, 85e-4, 8e-3, "z", 12);
+    Cyl(C.copper, sx2 * 0.156, y, 0.075, 4e-3, 0.014);
   }
-  ductH(-0.18, 0.18, 0.44, 0.485);
-  ductV(-0.185, -0.145, 0.05, 0.44);
-  ductV(-0.03, 0.03, 0.05, 0.44);
-  ductV(0.145, 0.185, 0.05, 0.44);
-  put(texMat(warnStripTex(), 0.5), new THREE.PlaneGeometry(0.024, 0.34).translate(0, 0.245, PZ + 0.0605));
-  hull("Warnschild Fremdspannung", 0, 0.245, PZ + 0.03, 0.06, 0.39, 0.062, inf("Warnhinweis Fremdspannung", "X1, X5, X70, die Steckdosen und alle orangen Leitungen stehen auch bei Q1 AUS unter Spannung.", void 0, () => "–"));
-  const lx2 = -0.0875;
-  railV(lx2, 0.05, 0.44);
-  const P6 = 62e-4;
-  leisteV("XP", lx2, leisteV("X1", lx2, leisteV("X100", lx2, 0.436) - 4e-3, P6, 0.05) - 3e-3, P6, 0.05);
-  const fy = 0.165, f120Mat = new THREE.MeshStandardMaterial({ color: 9080208, roughness: 0.55 });
-  const f120 = real(f120Mat, new THREE.BoxGeometry(0.035, 0.087, 0.06), lx2, fy, ZR + 0.03);
+  ductH(DL$1 + 1e-3, 0.18, 0.44, 0.485);
+  ductV(-0.026, 0.034, -0.045, 0.44);
+  ductV(0.149, 0.183, -0.045, 0.44);
+  put(texMat(warnStripTex(), 0.5), new THREE.PlaneGeometry(0.03, 0.46).translate(4e-3, 0.2, PZ + 0.0605));
+  hull("Warnschild Fremdspannung", 4e-3, 0.2, PZ + 0.03, 0.03, 0.46, 0.062, inf("Warnhinweis Fremdspannung", "X1, X5, X70, die Steckdosen und alle orangen Leitungen stehen auch bei Q1 AUS unter Spannung.", void 0, () => "–"));
+  const lx2 = -0.081;
+  railV(lx2, -0.045, 0.44);
+  const P11 = 0.011, P6 = 6e-3;
+  const yx = leisteV("X1", lx2, leisteV("X100", lx2, 0.436) - 2e-3, { nr: ["10", "8", "7", "6"], pitch: P11, len: 0.056, tag: false });
+  tag("-X1 / -XP", lx2, yx - 4e-3, ZR + 0.036, 5e-3);
+  const yf = leisteV("XP", lx2, yx - 8e-3, { pitch: P11, len: 0.056, tag: false }) - 1e-3;
+  const FH2 = 0.16, fy = yf - FH2 / 2, f120Mat = new THREE.MeshStandardMaterial({ color: 4869456, roughness: 0.55 });
+  const f120 = real(f120Mat, new THREE.BoxGeometry(0.052, FH2, 0.06), lx2, fy, ZR + 0.03);
   world2.gliedObj.F120 = f120;
-  for (const sx2 of [-1, 1]) S2(C.black, lx2 + sx2 * 0.031, fy, ZR + 0.025, 0.026, 0.093, 0.05);
-  ["L1", "L2", "L3", "N", "PE"].forEach((l, k2) => {
-    const y = fy + 0.034 - k2 * 0.017;
-    S2(C.dark, lx2, y - 85e-4, ZR + 0.0602, 0.035, 8e-4, 4e-4);
-    S2(C.ledG, lx2 + 9e-3, y, ZR + 0.0603, 6e-3, 4e-3, 6e-4);
-    tag(l, lx2 - 0.031, y, ZR + 0.0502, 3e-3, 0, "#19191b", "#ffffff");
+  for (const sx2 of [-1, 1]) S2(C.black, lx2 + sx2 * 0.0385, fy, ZR + 0.024, 0.025, FH2 - 6e-3, 0.048);
+  const F120Y = (i, j) => fy + FH2 / 2 - 0.013 - i * 0.04 - j * 0.017;
+  ["PE", "L1", "L2", "L3"].forEach((l, i) => {
+    for (const j of [0, 1]) Cyl(C.dark, lx2 - 0.0385, F120Y(i, j), ZR + 0.0482, 35e-4, 8e-4, "z", 10);
+    tag(l, lx2 - 0.0385, (F120Y(i, 0) + F120Y(i, 1)) / 2, ZR + 0.0484, 36e-4, 0, "#19191b", "#ffffff");
+    if (i) S2(C.white, lx2 - 0.0385, F120Y(i, 0) + 0.0115, ZR + 0.0482, 0.012, 6e-4, 4e-4);
   });
-  tag("-F120", lx2, fy + 0.0425, ZR + 0.0605, 35e-4);
-  hull("-F120 Überspannungsschutz", lx2, fy, ZR + 0.03, 0.088, 0.093, 0.062, () => ({ ...world2.gliedInfo("F120"), titel: "F120 Überspannungsschutz L1–L3/N/PE – Meldekontakt im Sicherheitskreis" }));
-  S2(C.white, lx2, 0.085, ZR + 0.02, 0.095, 0.064, 0.04);
-  for (const y of [0.105, 0.085, 0.065]) {
-    Cyl(C.grey, lx2, y, ZR + 0.041, 95e-4, 3e-3, "z", 24);
-    Cyl(C.white, lx2, y, ZR + 0.052, 85e-4, 0.02, "z", 24);
-    Cyl(C.devLight, lx2, y, ZR + 0.0625, 65e-4, 1e-3, "z", 20);
+  for (const j of [0, 1]) Cyl(C.dark, lx2 + 0.0385, F120Y(0, j), ZR + 0.0482, 35e-4, 8e-4, "z", 10);
+  tag("N", lx2 + 0.0385, (F120Y(0, 0) + F120Y(0, 1)) / 2, ZR + 0.0484, 36e-4, 0, "#19191b", "#ffffff");
+  let my = fy + FH2 / 2;
+  [0.042, 0.0135, 0.0255, 0.0135, 0.0255, 0.0135, 0.0265].forEach((h, i) => {
+    if (i) S2(C.black, lx2, my, ZR + 0.0602, 0.052, 8e-4, 4e-4);
+    S2(C.ledG, lx2 + 4e-3, my - h / 2, ZR + 0.0603, 35e-4, 55e-4, 6e-4);
+    my -= h;
+  });
+  tag("-F120", lx2, fy + FH2 / 2 - 7e-3, ZR + 0.0605, 45e-4);
+  const F120M = fy - FH2 / 2 + 0.035;
+  S2(C.green, lx2 + 0.054, F120M, ZR + 0.02, 7e-3, 0.018, 0.012);
+  hull("-F120 Überspannungsschutz", lx2, fy, ZR + 0.03, 0.1, FH2 - 3e-3, 0.062, () => ({ ...world2.gliedInfo("F120"), titel: "F120 Überspannungsschutz L1–L3/N/PE – Meldekontakt im Sicherheitskreis" }));
+  const F1H = 0.082, f1y = fy - FH2 / 2 - 1e-3 - F1H / 2, F1Y = [0, 1, 2].map((i) => f1y + (1 - i) * 0.0255);
+  S2(C.white, lx2, f1y, ZR + 0.02, 0.05, F1H, 0.04);
+  for (const sx2 of [-1, 1]) S2(C.white, lx2 + sx2 * 0.0385, f1y, ZR + 0.022, 0.026, F1H + 2e-3, 0.044);
+  for (const y of F1Y) {
+    const st = new THREE.Shape();
+    for (let i = 0; i <= 10; i++) {
+      const a = i * Math.PI / 5 + 0.3, r = i % 2 ? 95e-4 : 0.0138;
+      st[i ? "lineTo" : "moveTo"](Math.cos(a) * r, Math.sin(a) * r);
+    }
+    const kappe = new THREE.ExtrudeGeometry(st, { depth: 0.012, bevelEnabled: false }).translate(lx2, y, ZR + 0.04);
+    put(C.white, kappe.setIndex([...Array(kappe.attributes.position.count).keys()]));
+    Cyl(C.grey, lx2, y, ZR + 0.0522, 42e-4, 8e-4, "z", 14);
   }
-  hull("F1 Hauptsicherung", lx2, 0.085, ZR + 0.035, 0.095, 0.064, 0.07, inf("F1 Hauptsicherung NEOZED 3 × 25 A", "Sichert die ganze Anlage vor dem Hauptschalter.", "Blatt 7", () => "in Ordnung", () => "400 V – vor dem Hauptschalter!"));
-  const rx = 0.0875;
-  railV(rx, 0.05, 0.44);
-  let yy = 0.43;
-  for (const id of ["X5", "X35", "X40"]) yy = leisteV(id, rx, yy) - 2e-3;
-  S2(C.plate, 0, 0.028, -0.02, 0.36, 6e-3, 0.16);
-  S2(C.copper, -0.168, 0.06, 0.03, 0.012, 0.07, 2e-3, 0.5);
-  const UX = 0.315, UY = -0.03, UZ = 0.07, UH2 = 0.43, UD = 0.32;
-  world2.box(cab, C.knob, UX, UY + UH2 / 2, UZ, 0.17, UH2, UD, true);
-  S2(C.dark, UX, UY + UH2 / 2, UZ + UD / 2 + 2e-3, 0.164, UH2 - 6e-3, 4e-3);
-  for (let i = 0; i < 10; i++) S2(C.black, UX, UY + 0.04 + i * 0.012, UZ + UD / 2 + 45e-4, 0.12, 5e-3, 2e-3);
-  S2(C.black, UX, UY + 0.34, UZ + UD / 2 + 42e-4, 0.1, 0.055, 2e-3);
+  hull("F1 Hauptsicherung", lx2, f1y, ZR + 0.022, 0.1, F1H - 3e-3, 0.043, inf("F1 Hauptsicherung NEOZED 3 × 25 A", "Sichert die ganze Anlage vor dem Hauptschalter.", "Blatt 7", () => "in Ordnung", () => "400 V – vor dem Hauptschalter!"));
+  leisteV("X1", lx2, f1y - F1H / 2 - 1e-3, { nr: ["5", "4", "3", "2", "1"], pitch: P6, len: 0.056, tag: false, tief: 0.047 });
+  const rx = 0.0915, x35 = LEISTE.get("X35").k.map((kk) => kk.nr);
+  railV(rx, -0.045, 0.44);
+  let yy = leisteV("X5", rx, 0.436) - 2e-3;
+  yy = leisteV("X35", rx, yy, { nr: x35.filter((n) => +n < 100) });
+  yy = leisteV("X35", rx, yy, { nr: x35.filter((n) => +n >= 140), pitch: 95e-4, len: 0.053, tag: false }) - 2e-3;
+  yy = leisteV("X40", rx, yy) - 2e-3;
+  leisteV("X70", rx, yy, { nr: ["1", "2", "3", "4", "5"] });
+  S2(C.galv, 0, 0.022 - MY, -0.02, 0.36, 6e-3, 0.16);
+  S2(C.galv, 0, 0.034 - MY, 0.061, 0.36, 0.024, 2e-3);
+  S2(C.black, 4e-3, 0.026 - MY, PZ + 0.035, 0.075, 4e-3, 0.05);
+  S2(C.copper, -0.168, 0.06 - MY, 0.03, 0.012, 0.07, 2e-3, 0.5);
+  const UB0 = -0.03 - MY, UX = 0.51, UW2 = 0.34, UH2 = 0.215, UD = 0.145, UY = UB0 + 0.42, UZ = -0.035, VY = UB0 + 0.2, VH2 = 0.165;
+  world2.box(cab, C.knob, UX, UY + UH2 / 2, UZ, UW2, UH2, UD, true);
+  world2.box(cab, C.white, UX, VY + VH2 / 2, UZ, UW2, VH2, UD, true);
+  S2(C.galv, UX - 0.03, UY - 2e-3, UZ + 25e-4, UW2 + 0.08, 4e-3, 0.155);
+  S2(C.galv, UX - 0.01, UY + 8e-3, UZ + 0.079, UW2 + 0.04, 0.024, 2e-3);
+  S2(C.ctGrey, UX - 0.01, VY - 2e-3, UZ + 25e-4, UW2 + 0.04, 4e-3, 0.155);
+  for (const x of [UX - 0.15, UX + 0.13]) {
+    S2(C.galv, x, UY - 0.018, UZ - 0.01, 0.025, 0.028, 0.13);
+    S2(C.ctGrey, x, VY - 0.018, UZ - 0.01, 0.025, 0.028, 0.13);
+  }
+  plane(texMat(usvFrontTex(), 0.6), UX - UW2 / 2 - 1e-3, UY + UH2 / 2, UZ, UD, UH2, cab, -Math.PI / 2);
+  plane(texMat(usvSeiteTex(), 0.6), UX + 0.012, UY + UH2 / 2, UZ + UD / 2 + 1e-3, UW2 - 0.03, UH2);
   const usvC = document.createElement("canvas");
   usvC.width = 256;
-  usvC.height = 128;
+  usvC.height = 160;
   const ug = usvC.getContext("2d"), usvTex = new THREE.CanvasTexture(usvC);
   usvTex.colorSpace = THREE.SRGBColorSpace;
-  plane(new THREE.MeshBasicMaterial({ map: usvTex }), UX, UY + 0.34, UZ + UD / 2 + 55e-4, 0.09, 0.045);
-  const usvLed = [3211088, 16756768, 16719904].map((c, i) => {
-    const m = new THREE.MeshStandardMaterial({ color: 3355443, emissive: c, emissiveIntensity: 0 });
-    real(m, new THREE.CylinderGeometry(3e-3, 3e-3, 3e-3, 12).rotateX(Math.PI / 2), UX - 0.035 + i * 0.014, UY + 0.296, UZ + UD / 2 + 5e-3);
-    return m;
-  });
-  real(C.grey, new THREE.CylinderGeometry(9e-3, 9e-3, 5e-3, 20).rotateX(Math.PI / 2), UX + 0.045, UY + 0.296, UZ + UD / 2 + 5e-3);
-  tag("-A1000 USV", UX, UY + 0.395, UZ + UD / 2 + 45e-4, 0.011);
-  for (const [i, y] of [[0, 0.13], [1, 0.17]]) {
-    const zb = UZ - UD / 2 - 4e-3;
-    wire(GR, 45e-4, [UX + 0.03 - i * 0.03, UY + 0.3, zb + 0.01], [UX + 0.03 - i * 0.03, UY + 0.3, zb - 4e-3], [UX - 0.02, y + 0.04, zb - 2e-3], [0.24, y, -0.06], [0.2, y, -0.045]);
-    Cyl(C.black, 0.204, y, -0.045, 8e-3, 0.012, "x");
+  plane(new THREE.MeshBasicMaterial({ map: usvTex }), UX - UW2 / 2 - 13e-4, UY + 0.099, UZ - 0.0235, 0.068, 0.0425, cab, -Math.PI / 2);
+  for (const dy2 of [0.108, 0.088]) S2(C.ctGrey, UX - UW2 / 2 - 3e-3, UY + dy2, UZ + 0.031, 4e-3, 8e-3, 0.012);
+  for (let i = 0; i < 3; i++) lampe(UX - 0.12 + i * 0.012, VY + 0.13, UZ + UD / 2 + 5e-4, () => s.usv2Out());
+  for (let i = 0; i < 6; i++) S2(C.ctGrey, UX + 0.05, VY + 0.04 + i * 0.012, UZ + UD / 2 + 5e-4, 0.16, 4e-3, 1e-3);
+  tag("-A1000 USV", UX - 0.115, UY + 0.196, UZ + UD / 2 + 2e-3, 0.011);
+  tag("Notbetrieb-USV", UX - 0.1, VY + 0.148, UZ + UD / 2 + 1e-3, 0.011);
+  for (const [i, y] of [UY + 0.05, UY + 0.03, VY + 0.05, VY + 0.03].entries()) {
+    const x = UX + UW2 / 2 + 0.018 + i * 0.011, z = -0.09 + i % 2 * 0.01, yb = UB0 + 0.012;
+    wire(SW, 4e-3, [UX + UW2 / 2 - 0.01, y, UZ - 0.02], [x, y - 0.012, UZ - 0.03], [x, y - 0.07, z], [x, UB0 + 0.05, z], [x - 0.03, yb, z + 0.01], [0.24, yb, z + 0.03], [4e-3 + 0.02, yb, PZ + 0.03 + i * 0.01], [4e-3 + (i - 1.5) * 9e-3, UB0 + 0.05, PZ + 0.03 + i * 6e-3]);
   }
+  hull("Notbetrieb-USV (an -X70)", UX, VY + VH2 / 2, UZ, UW2, VH2, UD, inf(
+    "Notbetrieb-USV",
+    "Ältere, kleine USV an -X70: speist über F1001 nur S1000/K1000 und damit bei Q1 AUS den Notbetrieb. Geladen wird sie hinter Q1. Ein- und ausgeschaltet wird sie hier zusammen mit der USV darüber.",
+    "Blatt 7",
+    () => !s.usvAn ? "AUS" : s.lo() ? `wird geladen, Akku ${Math.round(s.akku2 * 100)} %` : s.usv2Out() ? `AKKUBETRIEB, Akku ${Math.round(s.akku2 * 100)} %` : "Akku leer, Ausgang aus",
+    () => `Ausgang ${s.usv2Out() ? "230 V" : "0 V"}`
+  ));
   hull(
     "A1000 USV (E: EIN/AUS)",
     UX,
     UY + UH2 / 2,
     UZ,
-    0.17,
+    UW2,
     UH2,
     UD,
     inf(
       "A1000 USV 1 kVA (Online-USV)",
-      "Speist dauernd die Steuerung (F1002, Q1 33/34) und bei Netzausfall über K1000.1 den Umrichter für die Evakuierungsfahrt. Eingang über F1000.1 hinter dem Hauptschalter Q1. Die kleine Notbetrieb-USV (-X70, F1001) für S1000/K1000 bei Q1 AUS ist hier mit eingebaut dargestellt.",
+      "Speist dauernd die Steuerung (F1002, Q1 33/34) und bei Netzausfall über K1000.1 den Umrichter für die Evakuierungsfahrt. Eingang über F1000.1 hinter dem Hauptschalter Q1. Für S1000/K1000 bei Q1 AUS steht darunter eine eigene kleine Notbetrieb-USV (-X70, F1001).",
       "Blatt 8",
       () => !s.usvAn ? "AUS" : s.usvIn() ? `Netzbetrieb, Akku ${Math.round(s.akku * 100)} %` : s.usvOut() ? `AKKUBETRIEB, Akku ${Math.round(s.akku * 100)} %` : "Akku leer, Ausgang aus",
       () => `Eingang ${s.usvIn() ? "230 V" : "0 V"}, Ausgang ${s.usvOut() ? "230 V" : "0 V"}`
@@ -5319,48 +5637,54 @@ function buildCabinet(world2, px2, py, pz) {
   );
   let usvKey = "";
   const drawUsv = (t2) => {
-    const blink = Math.sin(t2 * 6) > 0, mode = !s.usvAn ? "AUS" : s.usvIn() ? "NETZ" : s.usvOut() ? "BATT" : "LEER";
-    usvLed[0].emissiveIntensity = mode === "NETZ" ? 1.5 : 0;
-    usvLed[1].emissiveIntensity = mode === "BATT" && blink ? 1.5 : 0;
-    usvLed[2].emissiveIntensity = mode === "LEER" || mode === "BATT" && s.akku < 0.2 && blink ? 1.5 : 0;
-    const pct = Math.round(s.akku * 100), last2 = s.k1000_1() ? 64 : 9, key2 = `${mode}${pct}${last2}`;
+    const mode = !s.usvAn ? "AUS" : s.usvIn() ? "NETZ" : s.usvOut() ? "BATT" : "LEER", blink = mode === "LEER" || mode === "BATT" && Math.sin(t2 * 6) > 0;
+    const pct = Math.round(s.akku * 100), last2 = s.k1000_1() ? 64 : 9, key2 = `${mode}${pct}${last2}${blink}`;
     if (key2 === usvKey) return;
     usvKey = key2;
-    ug.fillStyle = mode === "AUS" ? "#10161a" : "#a9d8f5";
-    ug.fillRect(0, 0, 256, 128);
+    ug.fillStyle = "#23272d";
+    ug.fillRect(0, 0, 256, 160);
     if (mode === "AUS") {
       usvTex.needsUpdate = true;
       return;
     }
-    ug.fillStyle = "#0c2233";
+    ug.fillStyle = ug.strokeStyle = "#7db4ff";
     ug.textBaseline = "middle";
-    ug.font = "bold 44px Arial";
-    ug.fillText(mode === "NETZ" ? "NETZ" : mode === "BATT" ? "BATT" : "LEER", 12, 36);
-    ug.font = "bold 22px Arial";
-    ug.fillText(mode === "NETZ" ? "IN 230V" : "IN  0V", 150, 24);
-    ug.fillText(`LAST ${last2}%`, 150, 52);
-    ug.strokeStyle = "#0c2233";
     ug.lineWidth = 3;
-    ug.strokeRect(12, 78, 150, 36);
-    ug.fillRect(162, 88, 8, 16);
-    for (let i = 0; i < 5; i++) if (pct > i * 20) ug.fillRect(17 + i * 29, 83, 25, 26);
-    ug.fillText(`${pct}%`, 186, 96);
+    ug.strokeRect(12, 26, 30, 122);
+    ug.fillRect(20, 18, 14, 8);
+    for (let i = 0; i < 5; i++) if (pct > i * 20) ug.fillRect(16, 126 - i * 24, 22, 20);
+    ug.font = "bold 62px Consolas, monospace";
+    ug.fillText(mode === "LEER" ? "  0" : "230", 58, 76);
+    ug.font = "bold 22px Arial";
+    ug.fillText("V", 172, 92);
+    ug.fillText(`${pct} %`, 58, 134);
+    ug.fillText(`LAST ${last2}%`, 140, 134);
+    if (mode === "NETZ" || blink) ug.fillText(mode, 58, 26);
     usvTex.needsUpdate = true;
   };
-  const gsmUpdate = buildGsm(world2, cab);
+  const haus = new THREE.Group();
+  haus.position.y = -MY;
+  cab.add(haus);
+  const gsmUpdate = buildGsm(world2, haus);
   const door = new THREE.Group();
-  door.position.set(-0.2, 1, 0.1);
+  door.position.set(-0.2, 1 - MY, 0.1);
   cab.add(door);
   real(C.body, new THREE.BoxGeometry(0.4, 2, 0.02), 0.2, 0, 0, door);
   plane(texMat(doorTex(), 0.55), 0.2, 0, -0.0105, 0.4, 2, door, Math.PI);
   plane(texMat(typeTex(), 0.5), 0.091, 0.857, -0.0115, 0.102, 0.105, door, Math.PI);
   plane(texMat(evakTex(), 0.7), 0.168, 0.04, -0.0115, 0.237, 0.4, door, Math.PI);
   plane(texMat(kurzTex(), 0.7), 0.168, -0.48, -0.0115, 0.25, 0.62, door, Math.PI);
-  real(C.galv, new THREE.CylinderGeometry(6e-3, 6e-3, 1.86, 12), 0.383, 0.02, -0.026, door);
-  for (const y of [0.94, -0.9]) real(C.black, new THREE.BoxGeometry(0.022, 0.034, 0.024), 0.383, y, -0.022, door);
-  for (const [bx, b] of [[0.045, 0.932], [0.301, 0.646], [0.065, 0.638]]) real(C.copper, new THREE.CylinderGeometry(4e-3, 4e-3, 0.028, 10).rotateX(Math.PI / 2), bx, b, -0.024, door);
+  const teil = (m, ...gs) => real(m, mergeGeometries(gs), 0, 0, 0, door);
+  const bolzen2 = [[0.045, 0.932], [0.301, 0.646], [0.065, 0.638]], stab2 = (r, l, x, y, z, quer = false) => {
+    const q2 = new THREE.CylinderGeometry(r, r, l, 12);
+    if (quer) q2.rotateX(Math.PI / 2);
+    return q2.translate(x, y, z);
+  };
+  teil(C.galv, stab2(6e-3, 0.88, 0.383, 0.51, -0.026), stab2(6e-3, 0.88, 0.383, -0.47, -0.026), ...[0.94, -0.9].map((y) => new THREE.BoxGeometry(0.018, 0.05, 4e-3).translate(0.383, y, -0.03)));
+  teil(C.black, new THREE.BoxGeometry(0.03, 0.12, 0.026).translate(0.379, 0.02, -0.023), ...[0.955, -0.915].map((y) => stab2(0.011, 0.012, 0.383, y, -0.038, true)), ...bolzen2.map(([x, y]) => stab2(85e-4, 8e-3, x, y, -0.0155, true)));
+  teil(C.copper, ...bolzen2.map(([x, y]) => stab2(4e-3, 0.028, x, y, -0.024, true)));
   real(C.pocket, new THREE.BoxGeometry(0.28, 0.17, 0.014), 0.168, -0.885, -0.018, door);
-  real(C.white, new THREE.BoxGeometry(0.22, 0.15, 5e-3), 0.168, -0.86, -0.016, door);
+  real(C.lan, new THREE.BoxGeometry(0.225, 0.19, 8e-3), 0.168, -0.85, -0.016, door);
   real(C.black, new THREE.BoxGeometry(0.02, 0.07, 0.014), 0.37, -0.22, 0.017, door);
   door.rotation.y = -1.9;
   world2.cabinetDoor = door;
@@ -5371,24 +5695,21 @@ function buildCabinet(world2, px2, py, pz) {
   });
   {
     const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
-    const HD = [1.6675, 0.8425, 0.7375, 0.5975, 0.4625], XS = { L: -0.178, R: 0.178, M: 0 }, SB = { L: 45e-4, R: 45e-4, M: 0.02 }, RX2 = -0.06;
+    const HD = [1.6675, 0.8425, 0.7375, 0.5975, 0.4625], XS = { L: -0.159, R: 0.166, M: 4e-3 }, SB = { L: 0.018, R: 0.012, M: 0.024 }, RX2 = 4e-3, UNTEN2 = -0.043;
     const pk = (k2, x, p) => v3(x, HD[k2] + p.a * 0.016, PZ + 8e-3 + p.b * 0.042);
-    const ps = (s2, y, p) => v3(XS[s2] + p.a * SB[s2], y, PZ + 0.033 + p.b * 0.023);
+    const ps = (s2, y, p) => v3(XS[s2] + p.a * SB[s2], y, PZ + 0.012 + p.b * 0.034);
     const J = (k2, s2, p, dir) => [pk(k2, XS[s2] + p.a * SB[s2], p), ps(s2, HD[k2] + Math.sign(dir) * 0.03, p)];
     const netz = (A, B2, p) => {
       if ("k" in A && "k" in B2) {
         if (A.k === B2.k) return [pk(A.k, A.x, p), pk(B2.k, B2.x, p)];
-        const s2 = Math.abs(A.x - XS.L) + Math.abs(B2.x - XS.L) <= Math.abs(A.x - XS.R) + Math.abs(B2.x - XS.R) ? "L" : "R";
-        return [pk(A.k, A.x, p), ...J(A.k, s2, p, HD[B2.k] - HD[A.k]), ...J(B2.k, s2, p, HD[A.k] - HD[B2.k]).reverse(), pk(B2.k, B2.x, p)];
+        return [pk(A.k, A.x, p), ...J(A.k, "L", p, HD[B2.k] - HD[A.k]), ...J(B2.k, "L", p, HD[A.k] - HD[B2.k]).reverse(), pk(B2.k, B2.x, p)];
       }
       if ("k" in A) return netz(B2, A, p).reverse();
       const a0 = ps(A.s, A.y, p);
       if (!("k" in B2) && B2.s === A.s) return [a0, ps(B2.s, B2.y, p)];
-      if (A.s === "M") return [a0, ...J(4, "M", p, A.y - HD[4]).reverse(), ...netz({ k: 4, x: XS.M + p.a * SB.M }, B2, p)];
-      if (!("k" in B2) && B2.s === "M") return netz(B2, A, p).reverse();
-      if ("k" in B2) return [a0, ...J(B2.k, A.s, p, A.y - HD[B2.k]).reverse(), pk(B2.k, B2.x, p)];
-      const k2 = HD.reduce((m, y, i) => Math.abs(A.y - y) + Math.abs(B2.y - y) < Math.abs(A.y - HD[m]) + Math.abs(B2.y - HD[m]) ? i : m, 0);
-      return [a0, ...J(k2, A.s, p, A.y - HD[k2]).reverse(), ...J(k2, B2.s, p, B2.y - HD[k2]), ps(B2.s, B2.y, p)];
+      if (A.s !== "L") return [a0, ...J(4, A.s, p, A.y - HD[4]).reverse(), ...netz({ k: 4, x: XS[A.s] + p.a * SB[A.s] }, B2, p)];
+      if (!("k" in B2)) return netz(B2, A, p).reverse();
+      return [a0, ...J(B2.k, "L", p, A.y - HD[B2.k]).reverse(), pk(B2.k, B2.x, p)];
     };
     const box2 = (k2) => {
       const o = world2.anker.get(k2)[0].obj, q2 = o.geometry.parameters;
@@ -5399,78 +5720,75 @@ function buildCabinet(world2, px2, py, pz) {
       (p) => ({ an: { s: rechts, y }, lead: [v3(x + w / 2 - 4e-3, y, ZR + 0.025), v3(x + w / 2 + 6e-3, y + p.a * 2e-3, ZR + 0.03)] })
     ];
     const geraet = (b, j, m) => {
-      const x = b.x + (m > 1 ? (j - (m - 1) / 2) * Math.min(55e-4, b.w * 0.75 / (m - 1)) : 0), s2 = b.x < 0 ? "L" : "R";
+      const x = b.x + (m > 1 ? (j - (m - 1) / 2) * Math.min(55e-4, b.w * 0.75 / (m - 1)) : 0);
       const zt = Math.min(b.z + b.d / 2 - 0.01, ZR + 0.04), top = b.y + b.h / 2, bot = b.y - b.h / 2;
       if (b.y > 1.17 && b.y < 1.5) {
         const yo = b.y + 0.05;
-        return [(p) => ({ an: { s: s2, y: yo + p.a * 3e-3 }, lead: [v3(x, b.y + 0.036, ZR + 0.036), v3(x, b.y + 0.044, ZR + 0.036), v3(x, yo, ZR + 0.022 + p.b * 0.01), v3(x + Math.sign(XS[s2]) * 6e-3, yo + p.a * 3e-3, PZ + 0.02 + p.b * 0.01)] })];
+        return [(p) => ({ an: { s: "L", y: yo + p.a * 3e-3 }, lead: [v3(x, b.y + 0.036, ZR + 0.036), v3(x, b.y + 0.044, ZR + 0.036), v3(x, yo, ZR + 0.022 + p.b * 0.01), v3(x - 6e-3, yo + p.a * 3e-3, PZ + 0.02 + p.b * 0.01)] })];
       }
       if (b.y < 0.44) return seitlich(b.x, b.w, top - 4e-3 - j * (m > 1 ? Math.min(PITCH, (b.h - 8e-3) / (m - 1)) : 0), b.x < 0 ? "L" : "M", b.x < 0 ? "M" : "R");
       const o = [];
       const hoch = HD.findIndex((y) => y - 0.0225 >= top - 6e-3 && y - 0.0225 - top < 0.06), tief = HD.findIndex((y) => y + 0.0225 <= bot + 6e-3 && bot - y - 0.0225 < 0.06);
       if (hoch >= 0) o.push(() => ({ an: { k: hoch, x }, lead: [v3(x, top - 8e-3, zt), v3(x, top + 4e-3, zt + 3e-3), v3(x, Math.max(top + 0.01, HD[hoch] - 0.0185), PZ + 0.042)] }));
       if (tief >= 0) o.push(() => ({ an: { k: tief, x }, lead: [v3(x, bot + 8e-3, zt), v3(x, bot - 4e-3, zt + 3e-3), v3(x, Math.min(bot - 0.01, HD[tief] + 0.0185), PZ + 0.042)] }));
-      if (!o.length) o.push(() => ({ an: { s: s2, y: bot - 0.012 }, lead: [v3(x, bot + 6e-3, b.z + b.d / 2 - 0.03), v3(x, bot - 8e-3, b.z + b.d / 2 - 0.04), v3(XS[s2] - Math.sign(XS[s2]) * 0.012, bot - 0.012, PZ + 0.045)] }));
+      if (!o.length) o.push((p) => ({ an: { k: 1, x: 0.068 + p.a * 3e-3 }, lead: [v3(x, bot + 6e-3, b.z + b.d / 2 - 0.03), v3(x, bot - 8e-3, b.z + b.d / 2 - 0.04), v3(0.069 + p.a * 3e-3, bot - 0.014, PZ + 0.045), v3(0.068 + p.a * 3e-3, 0.88, PZ + 0.045)] }));
       return o;
     };
     const platz = /* @__PURE__ */ new Map();
     const ende = (k2, id, feld2 = false, pin) => {
       const a = platz.get(k2) ?? [id], j = a.indexOf(id), m = a.length;
-      if (k2 === "raus") return [(p) => {
-        const x = RX2 + p.a * 6e-3, z = PZ + 0.035 + (p.b - 0.5) * 0.012;
-        return { an: { k: 0, x }, lead: [v3(x, 2.004, z), v3(x, 1.7, z)] };
-      }];
+      if (/^(raus|A1000|B60|X600)$/.test(k2)) return ["M", "L"].map((s2) => (p) => {
+        const x = RX2 + p.a * 0.02, z = PZ + 0.035 + (p.b - 0.5) * 0.02;
+        return { an: { s: s2, y: UNTEN2 }, lead: [v3(x, -0.01 - MY, z), v3(x, UNTEN2 - 6e-3, z), ...s2 === "L" ? [v3(XS.L + p.a * SB.L, UNTEN2 - 6e-3, z)] : []] };
+      });
       const kp = KPOS.get(k2);
       if (kp) {
-        const o = geraet({ x: kp.x, y: kp.y, z: ZR + 0.0175, w: kp.w, h: kp.h, d: 0.035 }, 0, 1), sd = LEISTE.get(k2.slice(0, k2.indexOf("."))).feld;
+        const o = geraet({ x: kp.x, y: kp.y, z: ZR + 0.0175, w: kp.w, h: kp.h, d: 0.035 }, 0, 1), kl = klemme$1(k2), sd = kl.k.feld ?? kl.l.feld;
         return sd && o.length > 1 ? [o[(sd === "R" || sd === "U") === feld2 ? 1 : 0]] : o;
       }
       if (k2 === "F120") {
         const sk = id.startsWith("SK");
-        return [seitlich(lx2, 0.08, sk ? fy + (id === "SK.12" ? 0.01 : -0.01) : fy + 0.034 - (id.startsWith("PE") ? 4 : id === "NETZ.N" ? 3 : +id[1] - 1) * 0.017, "L", "M")[sk ? 1 : 0]];
+        return [(p) => seitlich(lx2, sk ? 0.115 : 0.102, sk ? F120M + (id === "SK.12" ? 4e-3 : -4e-3) : F120Y(/^(PE|NETZ)/.test(id) ? 0 : +id[1], p.a > 0 ? 0 : 1), "L", "M")[sk || id === "NETZ.N" ? 1 : 0](p)];
       }
       if (k2 === "F1") {
         const nz = id.startsWith("NETZ");
-        return [seitlich(lx2, 0.088, [0.105, 0.085, 0.065][+id[nz ? 6 : 1] - 1], "L", "M")[nz ? 0 : 1]];
+        return [seitlich(lx2, 0.102, F1Y[+id[nz ? 6 : 1] - 1], "L", "M")[nz ? 1 : 0]];
       }
-      if (k2 === "HV") return [(p) => ({ an: { s: "L", y: 0.06 }, lead: [v3(-0.168 + p.a * 6e-3, -0.03, PZ + 0.03 + p.b * 0.01), v3(XS.L + p.a * SB.L, 0.02, PZ + 0.04)] })];
-      if (k2 === "PLATTE") return [(p) => ({ an: { s: "R", y: 0.08 }, lead: [v3(0.17, 0.06, PZ + 6e-3), v3(0.172 + p.a * 3e-3, 0.072, PZ + 0.03)] })];
+      if (k2 === "HV") return [(p) => ({ an: { s: "L", y: UNTEN2 + 0.01 }, lead: [v3(-0.165 + p.a * 6e-3, -0.03 - MY, PZ + 0.03 + p.b * 0.01), v3(XS.L + p.a * SB.L, UNTEN2 - 6e-3, PZ + 0.03)] })];
+      if (k2 === "PLATTE") return [(p) => ({ an: { s: "R", y: 0 }, lead: [v3(0.17, 0.045 - MY, PZ + 6e-3), v3(0.168 + p.a * 3e-3, -0.015, PZ + 0.03)] })];
       if (k2 === "TUER") {
         const t2 = world2.anker.get("TUER")[0].obj;
         t2.updateWorldMatrix(true, false);
         const T2 = cab.worldToLocal(t2.getWorldPosition(v3(0, 0, 0)));
         return [() => ({ an: { s: "L", y: T2.y }, lead: [T2, v3(-0.181, T2.y, 0.06), v3(-0.18, T2.y, PZ + 0.045)] })];
       }
-      if (k2 === "A1000") {
-        const y = /USV/.test(id) ? 0.17 : 0.13;
-        return [(p) => ({ an: { s: "R", y }, lead: [v3(0.192, y + p.a * 3e-3, -0.045), v3(0.183, y + p.a * 3e-3, -0.05)] })];
-      }
-      if (k2 === "B60" || k2 === "X600") {
-        const y = k2 === "B60" ? 1.29 : 1.24;
-        return [(p) => ({ an: { s: "L", y }, lead: [v3(-0.192, y + p.a * 3e-3, -0.045), v3(-0.183, y + p.a * 3e-3, -0.05)] })];
-      }
       if (k2 === "H71") return [(p) => {
-        const x = -0.1 + p.a * 4e-3;
-        return { an: { k: 0, x }, lead: [v3(-0.135 + j * 6e-3, 1.955, -0.012), v3(x, 1.93, -0.045), v3(x, 1.7, PZ + 0.042)] };
+        const x = -0.075 + p.a * 4e-3;
+        return { an: { k: 0, x }, lead: [v3(-0.135 + j * 6e-3, 1.955 - MY, -0.012), v3(x, 1.93 - MY, -0.045), v3(x, 1.7, PZ + 0.042)] };
+      }];
+      if (k2 === "G1") return [(p) => {
+        const [dx, dy2] = id === "DC.G1" ? [0, p.a > 0 ? 0.0565 : 0.0515] : id === "PE.G1" ? [0, 0.0465] : id === "GND.G1" ? [0, p.a > 0 ? 0.0415 : 0.0365] : id === "L1.F4" ? [-0.0135, -0.036] : id === "N.F4" ? [-0.0135, -0.044] : [0, p.a > 0 ? 0.024 : 0.021];
+        const x = 0.1055 + dx, y = 1.09 + dy2, b = p.a * 3e-3, e = p.b * 4e-3;
+        return { an: { k: 1, x: 0.068 + b }, lead: [v3(x, y, ZR + 0.099), v3(x - 1e-3, y - 2e-3, ZR + 0.108), ...dy2 > 0 ? [v3(0.099 + b, 1.075, ZR + 0.108 + e)] : [], v3(0.084 + b, 1.02, ZR + 0.104 + e), v3(0.0705 + b, 0.985, ZR + 0.07 + e), v3(0.068 + b, 0.9, PZ + 0.045 + e)] };
       }];
       if (k2 !== "A1") return geraet(box2(k2), j, m);
       const q2 = A1PIN.get(pin ?? ""), zb = pcbZ + 5e-3 + ((q2 == null ? void 0 : q2.z) ?? 0);
-      if (!q2) return [() => ({ an: { s: "L", y: 1 }, lead: [v3(-0.12, 1, pcbZ + 0.01), v3(-0.15, 1, PZ + 0.035)] })];
+      if (!q2) return [() => ({ an: { s: "L", y: 1 }, lead: [v3(-0.1, 1, pcbZ + 0.01), v3(DL$1, 1, PZ + 0.035)] })];
       if (pin === "X11") return [(p) => {
-        const x = 0.05 + p.a * 3e-3;
+        const x = 0.068 + p.a * 3e-3;
         return { an: { k: 1, x }, lead: [v3(q2.x, q2.y - 0.012, pcbZ + 0.01), v3(q2.x + 4e-3, q2.y - 0.03, PZ + 0.034), v3(x, 0.995, PZ + 0.04), v3(x, 0.88, PZ + 0.045)] };
       }];
-      if (q2.dir === "L") return [(p) => ({ an: { s: "L", y: q2.y }, lead: [v3(q2.e + 3e-3, q2.y, zb), v3(q2.e - 3e-3, q2.y, zb + 1e-3), v3(-0.152, q2.y + p.a * 1e-3, PZ + 0.026 + p.b * 0.01)] })];
+      if (q2.dir === "L") return [(p) => ({ an: { s: "L", y: q2.y }, lead: [v3(q2.e + 3e-3, q2.y, zb), v3(q2.e - 3e-3, q2.y, zb + 1e-3), v3(DL$1 + 1e-3, q2.y + p.a * 1e-3, PZ + 0.026 + p.b * 0.01)] })];
       if (q2.dir === "R") return [(p) => {
-        const x = 0.05 + p.a * 4e-3;
+        const x = 0.0665 + p.a * 3e-3;
         return { an: { k: 1, x }, lead: [v3(q2.e - 3e-3, q2.y, zb), v3(q2.e + 3e-3, q2.y, zb + 1e-3), v3(x, q2.y - 6e-3, PZ + 0.028 + p.b * 8e-3), v3(x, 0.88, PZ + 0.03 + p.b * 0.01)] };
       }];
       if (/^X1[45]\./.test(pin)) return [(p) => {
         const y = 0.9535 + p.a * 25e-4;
-        return { an: { s: "L", y }, lead: [v3(q2.x, q2.e + 3e-3, zb), v3(q2.x, q2.e - 3e-3, zb + 2e-3), v3(q2.x - 3e-3, y, PZ + 0.033 + p.b * 4e-3), v3(-0.152, y, PZ + 0.032)] };
+        return { an: { s: "L", y }, lead: [v3(q2.x, q2.e + 3e-3, zb), v3(q2.x, q2.e - 3e-3, zb + 2e-3), v3(q2.x - 3e-3, y, PZ + 0.033 + p.b * 4e-3), v3(DL$1 + 1e-3, y, PZ + 0.032)] };
       }];
       if (q2.dir === "D") return [(p) => {
-        const x = -0.086 + p.a * 5e-3;
+        const x = -0.066 + p.a * 5e-3;
         return { an: { k: 1, x }, lead: [v3(q2.x, q2.e + 3e-3, zb), v3(q2.x, q2.e - 3e-3, zb + 2e-3), v3(q2.x + (x - q2.x) * 0.3, q2.e - 0.012, PZ + 0.04), v3(x, 0.905, PZ + 0.045 + p.b * 6e-3), v3(x, 0.88, PZ + 0.045)] };
       }];
       return [(p) => {
@@ -5646,7 +5964,7 @@ function buildCabinet(world2, px2, py, pz) {
         if (a1.some(([, t2]) => t2 === "raus")) ks = ks.filter((k2) => k2 !== "X31");
         for (const [, t2] of a1) if (!ks.includes(t2)) ks.push(t2);
       }
-      if (ks.length > 1) jobs.push({ id: n.id, c: farbe(n.id), r: quer(n.id, n.art), ks, plan: true, a1 });
+      if (ks.length > 1) jobs.push({ id: n.id, c: /^L\d\.(F1|Q1|FU)$/.test(n.id) ? SW : farbe(n.id), r: quer(n.id, n.art), ks, plan: true, a1 });
     }
     const BUNT = [RS, WS, RS, VI, WS, RS, RT, RS, WS, VI];
     FELD.forEach((f2, i) => {
@@ -5656,7 +5974,7 @@ function buildCabinet(world2, px2, py, pz) {
         ks: [f2.key, f2.ziel],
         plan: !!f2.netz,
         feld: true,
-        c: f2.kk.art === "PE" || ((_a3 = NETZE.get(f2.netz ?? "")) == null ? void 0 : _a3.art) === "PE" ? GY : f2.kk.art === "N" ? HB : f2.kk.art === "L" ? f2.l.id === "X1" ? SW : FARBE.SK : /^X(40|O)$/.test(f2.l.id) ? SW : /^(DC|GND)\./.test(f2.netz ?? "") ? farbe(f2.netz) : BUNT[i % BUNT.length],
+        c: f2.kk.c ?? (f2.kk.art === "PE" || ((_a3 = NETZE.get(f2.netz ?? "")) == null ? void 0 : _a3.art) === "PE" ? GY : /^X(31|100)$/.test(f2.l.id) ? SW : f2.kk.art === "N" ? HB : f2.kk.art === "L" ? f2.l.id === "X1" ? SW : FARBE.SK : /^X(40|O)$/.test(f2.l.id) ? SW : /^(DC|GND)\./.test(f2.netz ?? "") ? farbe(f2.netz) : BUNT[i % BUNT.length]),
         r: f2.kk.art === "S" ? R075 : f2.l.id === "X1" ? quer(f2.netz, "") : R15
       });
     });
@@ -5665,21 +5983,24 @@ function buildCabinet(world2, px2, py, pz) {
       const n = nn ?? nNetz(a, b);
       jobs.push({ id: n ?? `neben${i}`, c, r: pin === "X11" ? 32e-4 : R075, ks: [a, b], plan: !!n, pin });
     });
+    const PINC = { "X32.7": SW, "X32.8": SW, "X32.9": SW, "X30.1": BR, "X30.10": BR, "X30.11": BR, "X30.12": BR, "X30.22": BR, "X30.2": GR, "X30.14": RS };
     for (const j of jobs) for (const k2 of j.ks) {
       let a = platz.get(k2);
       if (!a) platz.set(k2, a = []);
       a.push(j.id);
     }
-    const ref = (k2) => k2 === "raus" ? v3(RX2, 2, 0) : KPOS.has(k2) ? v3(KPOS.get(k2).x, KPOS.get(k2).y, 0) : k2 === "TUER" ? v3(-0.19, 0.1, 0) : world2.anker.get(k2)[0].obj.position;
+    const ref = (k2) => k2 === "raus" ? v3(RX2, -MY, 0) : KPOS.has(k2) ? v3(KPOS.get(k2).x, KPOS.get(k2).y, 0) : k2 === "TUER" ? v3(-0.19, 0.1, 0) : world2.anker.get(k2)[0].obj.position;
     const belege = (t2, was) => {
       const b = world2.schrank.belegt;
       b.set(t2, [...b.get(t2) ?? [], was]);
     };
     const lang = (p) => p.reduce((l, v, i) => l + (i ? v.distanceTo(p[i - 1]) : 0), 0);
     const frac = (x) => x - Math.floor(x);
+    const PLAN = { K1000: "X23.2", K61: "X24.5" };
+    const daneben = (a, b) => !!PLAN[a] && b !== PLAN[a] && KPOS.has(b) && wurzel(b) === wurzel(PLAN[a]);
     jobs.forEach((job, ji) => {
       const P = job.ks.map(ref), ri = job.ks.indexOf("raus"), a1 = job.ks.indexOf("A1"), drin = [], kanten2 = [];
-      const dist = (i, k2) => Math.abs(P[i].x - P[k2].x) + Math.abs(P[i].y - P[k2].y);
+      const dist = (i, k2) => Math.abs(P[i].x - P[k2].x) + Math.abs(P[i].y - P[k2].y) + (daneben(job.ks[i], job.ks[k2]) || daneben(job.ks[k2], job.ks[i]) ? 1 : 0);
       const rein = (k2) => job.ks.forEach((t2, i) => {
         if (wurzel(t2) === wurzel(job.ks[k2]) && !drin.includes(i)) drin.push(i);
       });
@@ -5724,10 +6045,10 @@ function buildCabinet(world2, px2, py, pz) {
           a.push(pts);
         }
         for (const t2 of [job.ks[i], job.ks[k2]]) if (KPOS.has(t2)) belege(t2, job.feld ? "feld" : "innen");
-        draehte.push({ netz: job.plan ? job.id : void 0, c: job.c, r: job.r, pts, a: job.ks[i], b: job.ks[k2], art: job.feld ? "feld" : "ader", pin });
+        draehte.push({ netz: job.plan ? job.id : void 0, c: PINC[pin ?? ""] ?? job.c, r: job.r, pts, a: job.ks[i], b: job.ks[k2], art: job.feld ? "feld" : "ader", pin });
         if (pin) {
           const z = job.ks[i] === "A1" ? job.ks[k2] : job.ks[i];
-          A1ZU.set(pin, [...A1ZU.get(pin) ?? [], z === "raus" ? "draußen (Dachverschraubung → Hängekabel/Schacht)" : z === "NBM" ? "Notbetrieb-Monitor im Tableau" : `-${z}`]);
+          A1ZU.set(pin, [...A1ZU.get(pin) ?? [], z === "raus" ? "draußen (Kabeleinführung unten → Hängekabel/Schacht)" : z === "NBM" ? "Notbetrieb-Monitor im Tableau" : `-${z}`]);
           if (job.plan) A1NZ.set(pin, job.id);
         }
       });
@@ -5738,9 +6059,14 @@ function buildCabinet(world2, px2, py, pz) {
       wire(a.startsWith("X1.") ? RT : FARBE.SK, R075, vor(P, -3e-3, z), vor(P, 3e-3, z + 1e-3), [(A[0] + B2[0]) / 2, (A[1] + B2[1]) / 2, z + 7e-3], vor(Q, 3e-3, z + 1e-3), vor(Q, -3e-3, z));
       for (const [k2, l] of [[a, b], [b, a]]) A1ZU.set(k2, [...A1ZU.get(k2) ?? [], `-A1 ${l} (Drahtbrücke)`]);
     }
-    for (const [a, b] of [["X35.22", "X35.23"], ["X35.25", "X35.26"], ["X5.13", "X5.14"]]) {
-      const A = KPOS.get(a), B2 = KPOS.get(b);
-      Cyl(C.blue, A.x - A.w / 2 - 4e-3, (A.y + B2.y) / 2, ZR + 0.036, 4e-3, 3e-3);
+    for (const [a, b, hoch] of [["X35.22", "X35.23"], ["X35.25", "X35.26"], ["X5.13", "X5.14"], ["X76.4", "X76.5"], ["X76.5", "X76.5a"], ["X76.4", "X76.5a", 1]]) {
+      const A = KPOS.get(a), B2 = KPOS.get(b), quer2 = A.y === B2.y;
+      Cyl(C.blue, (A.x + B2.x) / 2 + (quer2 ? 0 : 0.012), (A.y + B2.y) / 2 + (quer2 ? 0.017 + (hoch ? 7e-3 : 0) : 0), ZR + (quer2 ? 0.039 : 0.037), quer2 ? 25e-4 : 4e-3, 3e-3);
+    }
+    for (const l of LEISTEN) for (const kk of l.k) if (kk.leer) belege(`${l.id}.${kk.nr}`, "leer");
+    for (const [t2, farb] of [["X76.4", 14257522], ["X76.5", 15260826], ["OHNE.1", WS], ["OHNE.2", HB]]) {
+      const q2 = KPOS.get(t2);
+      wire(farb, R075, [q2.x, q2.y - 0.016, ZR + 0.03], [q2.x, q2.y - 0.03, ZR + 0.034], [q2.x, q2.y - 0.055, PZ + 0.04]);
     }
     for (const [key2, q2] of A1PIN) {
       const zu = A1ZU.get(key2), g = A1SK[key2];
@@ -5789,8 +6115,8 @@ function buildCabinet(world2, px2, py, pz) {
         pts = kammLage(obj, A, Bk);
         draehte.push({ netz: n, c: 12591642, r: 0, pts, a: `${l.id}.${a}`, b: `${l.id}.${b}`, art: "kamm", obj });
       } else {
-        const x = A.x + (A.w / 2 - 7e-3), dy2 = Math.abs(A.y - Bk.y), my = (A.y + Bk.y) / 2;
-        pts = [v3(x, A.y, z - 3e-3), v3(x + 2e-3, A.y, z + 4e-3), v3(x + (6e-3 + dy2 * 0.7), my, z + 0.012), v3(x + 2e-3, Bk.y, z + 4e-3), v3(x, Bk.y, z - 3e-3)];
+        const x = A.x + (A.w / 2 - 7e-3), dy2 = Math.abs(A.y - Bk.y), my2 = (A.y + Bk.y) / 2;
+        pts = [v3(x, A.y, z - 3e-3), v3(x + 2e-3, A.y, z + 4e-3), v3(x + (6e-3 + dy2 * 0.7), my2, z + 0.012), v3(x + 2e-3, Bk.y, z + 4e-3), v3(x, Bk.y, z - 3e-3)];
         draehte.push({ netz: n, c: kk.art === "PE" ? GY : kk.art === "N" ? HB : FARBE.SK, r: R15, pts, a: `${l.id}.${a}`, b: `${l.id}.${b}`, art: "bruecke" });
       }
       if (n) {
@@ -5856,10 +6182,20 @@ function buildCabinet(world2, px2, py, pz) {
       huelsen.geometry = hs.length ? mergeGeometries(hs) : new THREE.BufferGeometry();
     };
     world2.schrank.neu(draehte);
-    Cyl(C.black, RX2, 1.999, PZ + 0.035, 0.013, 0.024, "y");
-    world2.schrank.raus = [v3(RX2, 2.01, PZ + 0.035), v3(RX2, 2.07, PZ + 0.035), v3(RX2, 2.1, -0.075), v3(RX2, 2.1, -0.14)];
-    wire(GR, 9e-3, ...world2.schrank.raus.map((v) => [v.x, v.y, v.z]));
+    const WX = -0.236, WZ = -0.08, UB = -0.015 - MY, OB = 2.031 - MY;
+    S2(C.duct, WX, OB / 2 + (-0.03 - MY) / 2 + 0.015, WZ, 0.06, OB + 0.03 + MY + 0.03, 0.07);
+    S2(C.duct, (WX + 0.03) / 2, OB, WZ, 0.03 - WX + 0.06, 0.06, 0.07);
+    world2.schrank.raus = [v3(RX2, -0.01 - MY, PZ + 0.035), v3(RX2 - 0.03, UB, PZ + 0.03), v3(WX, UB, WZ), v3(WX, OB, WZ), v3(0, OB, WZ), v3(0, 2.1 - MY, WZ), v3(0, 2.1 - MY, -0.14)];
+    for (const [i, [c, r]] of [[GR, 7e-3], [SW, 5e-3], [WS, 5e-3]].entries()) wire(c, r, ...world2.schrank.raus.slice(0, 3).map((v) => [v.x + (i - 1) * 0.013, v.y, v.z + (i - 1) * 0.013]));
   }
+  const LED_AN = new THREE.Color(5111664), LED_AUS = new THREE.Color(2050602);
+  const ledMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(3e-3, 3e-3, 1e-3), new THREE.MeshBasicMaterial(), lampen2.length);
+  lampen2.forEach(([x, y, z], i) => {
+    ledMesh.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, y, z));
+    ledMesh.setColorAt(i, LED_AUS);
+  });
+  ledMesh.userData.noHit = true;
+  cab.add(ledMesh);
   const still2 = (o) => {
     o.userData.noHit = true;
     o.raycast = () => {
@@ -5885,7 +6221,7 @@ function buildCabinet(world2, px2, py, pz) {
   };
   cab.add(im);
   atlasTex.needsUpdate = true;
-  drawMon();
+  drawMon(0);
   let monT = -1;
   return {
     fstCanvas: fstC,
@@ -5899,7 +6235,8 @@ function buildCabinet(world2, px2, py, pz) {
       s140btn.position.z = ZR + 0.0701 - (s.s140 ? 2e-3 : 0);
       s141btn.position.z = ZR + 0.0701 - (s.s141 ? 2e-3 : 0);
       const sz = s.schuetze();
-      k61Led.emissiveIntensity = k61() ? 1.2 : 0;
+      lampen2.forEach(([, , , an], i) => ledMesh.setColorAt(i, an() ? LED_AN : LED_AUS));
+      ledMesh.instanceColor.needsUpdate = true;
       for (const [id, c] of schuetz2) {
         const an = !!sz[id];
         c.mat.color.setHex(an ? 2277450 : 13901856);
@@ -5912,9 +6249,9 @@ function buildCabinet(world2, px2, py, pz) {
       for (const c of covers) c.userData.noHit = world2.brille;
       lamp.intensity = s.f21 ? LAMP : 0;
       tubeMat.emissiveIntensity = s.f21 ? 1.6 : 0;
-      if (t2 - monT > 0.2) {
+      if (t2 - monT > (Math.abs(s.v) > 0.01 ? 0.08 : 0.2)) {
         monT = t2;
-        drawMon();
+        drawMon(t2);
       }
       drawUsv(t2);
       gsmUpdate(t2);
@@ -6003,8 +6340,8 @@ function buildMechanik(w, m) {
   }
   const zahn = new THREE.Shape(), Z = 12;
   for (let i = 0; i < Z; i++) {
-    const a2 = i / Z * Math.PI * 2, st = Math.PI * 2 / Z;
-    const p = [kreis(0.072, a2), kreis(0.082, a2 + st * 0.86), kreis(0.072, a2 + st * 0.87)];
+    const a2 = i / Z * Math.PI * 2, st2 = Math.PI * 2 / Z;
+    const p = [kreis(0.072, a2), kreis(0.082, a2 + st2 * 0.86), kreis(0.072, a2 + st2 * 0.87)];
     p.forEach((q, j) => i || j ? zahn.lineTo(q.x, q.y) : zahn.moveTo(q.x, q.y));
   }
   zahn.holes.push(new THREE.Path().absarc(0, 0, 0.064, 0, Math.PI * 2, true));
@@ -6034,7 +6371,7 @@ function buildMechanik(w, m) {
   [[0.13, -0.118], [0.13, -0.07], [0.042, 0.05], [-0.042, 0.05], [-0.13, -0.07], [-0.13, -0.118]].forEach(([zz, y], i) => i ? bock.lineTo(-zz, y) : bock.moveTo(-zz, y));
   bock.holes.push(new THREE.Path().absarc(0, 0, 95e-4, 0, Math.PI * 2, true));
   for (const x of [0.03, -0.036]) {
-    const b = new THREE.Mesh(platte(bock, 6e-3), M$2.black);
+    const b = new THREE.Mesh(platte(bock, 6e-3), M$2.dark);
     b.position.x = x;
     G2.add(b);
   }
@@ -6065,29 +6402,50 @@ function buildMechanik(w, m) {
     cyl(G2, M$2.galv, 0.0372, -0.108, zz, 7e-3, 16e-4, "x", 12);
     cyl(G2, M$2.galv, 0.0398, -0.108, zz, 55e-4, 4e-3, "x", 6);
   }
+  const rueck = group(G2, 0, 0, 0);
+  {
+    const a2 = [[0.117, -0.01], [0.119, 0.05], [0.075, 0.105], [0, 0.123], [-0.075, 0.105], [-0.119, 0.05], [-0.117, -0.01]];
+    for (let i = 1; i < a2.length; i++) {
+      const [z02, y0] = a2[i - 1], [z1, y1] = a2[i], b = box(rueck, M$2.black, 0, (y0 + y1) / 2, (z02 + z1) / 2, 0.034, 3e-3, Math.hypot(z1 - z02, y1 - y0) + 2e-3);
+      b.rotation.x = -Math.atan2(y1 - y0, z1 - z02);
+    }
+  }
+  const nocken = group(sheave, 0, 0, 0);
+  for (let i = 0; i < 8; i++) {
+    const a2 = i * Math.PI / 4, b = box(nocken, M$2.yellow, -0.0185, Math.sin(a2) * 0.088, Math.cos(a2) * 0.088, 0.011, 0.024, 0.036);
+    b.rotation.x = -a2 + 0.25;
+  }
+  verschmelzen(nocken);
+  const arm = std$2(7215644, 0.5);
+  box(rueck, arm, -0.028, -0.06, 0.05, 7e-3, 0.022, 0.08).rotation.x = 0.35;
+  box(rueck, arm, -0.028, -0.084, 0.012, 7e-3, 0.034, 0.014);
+  box(rueck, M$2.dark, -0.045, -0.035, 0.075, 4e-3, 0.13, 0.09);
+  for (const y of [-0.08, -0.06, 0.012]) for (const zz of [0.045, 0.1]) cyl(rueck, M$2.black, -0.0473, y, zz, 4e-3, 8e-4, "x", 8);
+  verschmelzen(rueck);
   const kl = group(G2, 0.012, -0.09, -0.058);
   box(kl, M$2.klinke, 0, 5e-3, 0.026, 8e-3, 0.012, 0.052).rotation.x = -0.12;
   box(kl, M$2.klinke, 0, 0.011, 0.05, 8e-3, 0.01, 0.01);
   cyl(kl, M$2.galv, 0, 0, 0, 5e-3, 0.02, "x", 10);
   const y101 = group(G2, 0.02, -0.03, -0.168);
   box(y101, M$2.galv, 0, 0, 0, 0.036, 0.04, 0.036);
-  box(y101, M$2.black, 0, 0.034, 0, 0.028, 0.028, 0.03);
-  cyl(y101, M$2.galv, 0, 0.0485, 0, 4e-3, 2e-3, "y", 10);
-  box(y101, M$2.black, 0, 0.034, -0.02, 0.016, 0.016, 0.012);
+  cyl(y101, M$2.galv, 0, 0.026, 0, 5e-3, 0.014, "y", 10);
+  cyl(y101, M$2.galv, 0, 0.025, 0, 9e-3, 6e-3, "y", 6);
+  box(y101, M$2.black, 0, 2e-3, -0.031, 0.028, 0.03, 0.026);
+  box(y101, M$2.black, 0, 2e-3, -0.05, 0.016, 0.016, 0.012);
   box(y101, M$2.galv, 0, 0, 0.026, 0.03, 0.02, 0.016);
-  const stoessel = cyl(G2, M$2.galv, 0.02, -0.062, -0.168, 55e-4, 0.022, "y", 12);
-  box(G2, M$2.galv, 0.02, -0.077, -0.16, 0.03, 2e-3, 0.04);
-  box(G2, M$2.galv, 0.02, -0.068, -0.141, 0.03, 0.02, 2e-3);
+  const stoessel = cyl(G2, M$2.galv, 0.02, -0.062, -0.168, 9e-3, 0.022, "y", 12);
+  box(G2, M$2.dark, 0.02, -0.077, -0.16, 0.03, 3e-3, 0.04);
+  box(G2, M$2.dark, 0.02, -0.068, -0.141, 0.03, 0.02, 3e-3);
   cyl(G2, M$2.galv, 0.02, -0.0755, -0.152, 55e-4, 4e-3, "y", 6);
-  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, 4e-3, -0.196), new THREE.Vector3(0.02, -0.02, -0.215), new THREE.Vector3(-0.04, -0.11, -0.2), new THREE.Vector3(-0.32, -0.14, -0.18)]), 16, 35e-4, 6), M$2.grey));
-  const s31Box = box(G2, std$2(13224904, 0.5), 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
+  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, -0.028, -0.222), new THREE.Vector3(0.02, -0.04, -0.232), new THREE.Vector3(-0.04, -0.11, -0.2), new THREE.Vector3(-0.32, -0.14, -0.18)]), 16, 35e-4, 6), M$2.grey));
+  const s31Box = box(G2, M$2.black, 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
   box(s31Box, M$2.dark, 0.0172, 0.016, 0, 1e-3, 2e-3, 0.03);
   w.label(s31Box, ["S3.1"], 0.0175, -6e-3, 0, 0.02, 9e-3, Math.PI / 2, "#f4f4f4", "#111", 30).scale.x = -1;
   box(G2, M$2.galv, 0.02, -0.03, 0.146, 0.026, 0.03, 0.014);
-  cyl(G2, std$2(15658730, 0.5), 0.02, -0.06, 0.168, 65e-4, 0.012, "y", 12);
-  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, -0.066, 0.168), new THREE.Vector3(0.015, -0.1, 0.175), new THREE.Vector3(-0.05, -0.13, 0.17), new THREE.Vector3(-0.32, -0.14, 0.16)]), 16, 32e-4, 6), M$2.grey));
-  const s31Stift = cyl(G2, M$2.klinke, 0.02, 8e-3, 0.168, 4e-3, 0.016);
-  const s31Feder = feder$1(G2, 65e-4, 11e-4, 4, 0.02, -5e-3, 0.168);
+  cyl(G2, std$2(15658730, 0.5), 0.02, 5e-3, 0.177, 65e-4, 0.014, "y", 12);
+  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, 0.01, 0.177), new THREE.Vector3(0.012, 0.045, 0.182), new THREE.Vector3(-0.02, 0.05, 0.195), new THREE.Vector3(-0.045, -0.02, 0.2), new THREE.Vector3(-0.07, -0.13, 0.185), new THREE.Vector3(-0.32, -0.14, 0.16)]), 16, 32e-4, 6), M$2.grey));
+  const s31Stift = cyl(G2, M$2.klinke, 0.02, 8e-3, 0.159, 4e-3, 0.016);
+  const s31Feder = feder$1(G2, 65e-4, 11e-4, 4, 0.02, -5e-3, 0.159);
   w.hit(G2, { label: "Geschwindigkeitsbegrenzer (Scheibe, Fliehgewichte, Klinke)", info: () => ({
     ...w.gliedInfo("S3.1"),
     zustand: `${s31() ? "S3.1 GESCHLOSSEN" : "S3.1 OFFEN, Klinke greift"} · v = ${Math.abs(s.v).toFixed(2)} m/s (löst bei ${VMAX$1} m/s aus)${s.y101T > 0 ? " · Y101 zieht" : ""}`,
@@ -6097,23 +6455,36 @@ function buildMechanik(w, m) {
   w.hit(s31Box, { label: "S3.1 Begrenzerschalter", info: () => w.gliedInfo("S3.1") });
   w.anker.set("S3.1", [{ obj: s31Box, zone: "schacht" }]);
   s31Box.userData.anker = "S3.1";
-  const teile = [];
+  const teile = [], braun = std$2(3877408, 0.45, 0.4), weiss = std$2(15658730, 0.5), litze = std$2(5592405, 0.5, 0.7), sensor = std$2(9076072, 0.7);
   const aufh = (H, orte, federn2, sockel, name, zweck) => {
     orte.forEach(([x, z], k2) => {
-      box(H, M$2.galv, x, sockel, z, 0.012, 0.07, 9e-3);
+      const keil = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 7e-3, 0.1, 4).rotateY(Math.PI / 4), M$2.galv);
+      keil.position.set(x, sockel + 0.015, z);
+      H.add(keil);
+      cyl(H, M$2.black, x, sockel + 0.05, z, 4e-3, 0.024, "x", 8);
       cyl(H, M$2.galv, x, (sockel + 0.14) / 2, z, 4e-3, 0.14 - sockel);
-      cyl(H, std$2(5592405, 0.5, 0.7), x + 6e-3, sockel - 0.085, z, 28e-4, 0.1);
-      box(H, M$2.brass, x + 6e-3, sockel - 0.105, z, 0.011, 0.012, 9e-3);
+      cyl(H, litze, x + 6e-3, sockel - 0.085, z, 28e-4, 0.1);
+      const yk = sockel - 0.07 - k2 % 3 * 0.018;
+      box(H, M$2.brass, x + 3e-3, yk, z, 0.018, 0.012, 0.011);
+      cyl(H, M$2.black, x + 3e-3, yk - 0.022, z, 65e-4, 0.014, "y", 8);
+      box(H, weiss, x + 3e-3, sockel - 0.128, z, 0.014, 4e-3, 9e-3);
       if (federn2) {
-        const f2 = feder$1(H, 0.017, 32e-4, 8, x, 0, z);
+        const f2 = feder$1(H, 0.0185, 42e-4, 11, x, 0, z);
+        f2.material = braun;
+        cyl(H, M$2.galv, x, 2e-3, z, 0.022, 4e-3);
         const top = group(H, x, 0.1, z);
-        cyl(top, M$2.galv, 0, 0, 0, 0.019, 4e-3);
-        cyl(top, M$2.galv, 0, 7e-3, 0, 8e-3, 7e-3, "y", 6);
-        box(top, M$2.galv, 0, 0.014, 0, 2e-3, 8e-3, 0.012);
+        cyl(top, M$2.galv, 0, 0, 0, 0.022, 5e-3);
+        for (const y of [7e-3, 0.015]) cyl(top, M$2.galv, 0, y, 0, 9e-3, 7e-3, "y", 6);
+        cyl(top, M$2.galv, 0, 0.016, 0, 5e-3, 0.034);
+        cyl(top, M$2.galv, 0, 0.027, 0, 13e-4, 0.024, "x", 6);
         teile.push({ f: f2, top, k: k2 });
       } else {
-        cyl(H, M$2.galv, x, 0.14, z, 8e-3, 0.012, "y", 6);
-        box(H, std$2(9076072, 0.7), x - 0.012, sockel - 0.14 - k2 % 2 * 0.05, z, 0.02, 0.09, 0.018);
+        for (const y of [0.034, 0.043]) cyl(H, M$2.galv, x, y, z, 9e-3, 7e-3, "y", 6);
+        const ys = sockel - 0.19 - k2 % 2 * 0.05;
+        box(H, sensor, x - 0.0155, ys, z, 0.022, 0.13, 0.024);
+        box(H, M$2.galv, x - 0.012, ys + 0.03, z, 0.034, 0.014, 0.0245);
+        box(H, weiss, x - 0.0268, ys - 0.025, z, 4e-4, 0.05, 0.016);
+        cyl(H, M$2.grey, x - 0.02, ys + 0.1, z, 2e-3, 0.08);
       }
     });
     const ring = [];
@@ -6122,6 +6493,21 @@ function buildMechanik(w, m) {
       ring.push(new THREE.Vector3(Math.cos(b) * 0.055, sockel + 0.02 + Math.sin(b) * 4e-3, Math.sin(b) * 0.09));
     }
     H.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring, true), 48, 11e-4, 5, true), M$2.galv));
+    if (!federn2) {
+      ring.length = 0;
+      for (const [x, z] of orte) ring.push(new THREE.Vector3(x + 4e-3, 0.13, z));
+      H.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring), 24, 9e-4, 4), std$2(12088122, 0.4, 0.7)));
+      box(H, M$2.blue, 0, sockel - 0.35, 0, 0.06, 8e-3, 0.23);
+      box(H, std$2(12819043, 0.8), 0, sockel - 0.325, 0, 0.052, 0.042, 0.18);
+      for (const z of [-0.103, 0.103]) cyl(H, M$2.galv, 0, sockel - 0.342, z, 9e-3, 0.01, "y", 6);
+    }
+    for (const t2 of federn2 ? teile : []) {
+      t2.f.userData.einzeln = true;
+      t2.top.traverse((o) => {
+        o.userData.einzeln = true;
+      });
+    }
+    verschmelzen(H);
     w.hit(H, { label: name, info: () => ({ titel: `${name} (2:1-Festpunkt)`, zustand: `≈ ${(kraft(federn2) / 1e3).toFixed(2)} kN je Seil`, zweck }) });
   };
   aufh(
@@ -6140,6 +6526,33 @@ function buildMechanik(w, m) {
     "Seilaufhängung Kabinenseite (Lastsensoren)",
     "Jedes der 7 Seile endet in einem Keilschloss. Unter jedem sitzt ein Lastsensor, der die Seilkraft für die Überlastmessung meldet."
   );
+  const lm = group(sc, SX0, m.TOP - 0.86, 0.35), grau = std$2(13948627, 0.6), glas = new THREE.MeshStandardMaterial({ color: 2764852, roughness: 0.1, transparent: true, opacity: 0.35 });
+  box(lm, grau, 0.035, 0, 0, 0.07, 0.245, 0.21);
+  box(lm, grau, 0.0925, 0.105, 0, 0.045, 0.035, 0.21);
+  box(lm, grau, 0.0925, -0.105, 0, 0.045, 0.035, 0.21);
+  for (const z of [-0.0975, 0.0975]) box(lm, grau, 0.0925, 0, z, 0.045, 0.175, 0.015);
+  box(lm, M$2.dark, 0.0705, 0, 0, 1e-3, 0.175, 0.18);
+  box(lm, weiss, 0.085, 0, 0, 0.03, 0.09, 0.105);
+  box(lm, std$2(1848456, 0.5), 0.1005, 0.012, 0, 1e-3, 0.05, 0.1);
+  const rot = new THREE.MeshStandardMaterial({ color: 3804170, emissive: 16722448, emissiveIntensity: 1.6 });
+  box(lm, rot, 0.1012, 0.018, 0.025, 5e-4, 3e-3, 0.012);
+  for (const y of [0.028, 0.014, 0]) cyl(lm, std$2(5903376, 0.4), 0.1012, y, -0.03, 2e-3, 1e-3, "x", 8);
+  for (const z of [-0.025, 0, 0.025]) box(lm, M$2.black, 0.1012, -0.024, z, 2e-3, 8e-3, 0.012);
+  for (const y of [-0.05, 0.05]) box(lm, std$2(3050319, 0.5), 0.08, y, 0, 0.018, 0.012, 0.1);
+  for (let i = 0; i < 5; i++) cyl(lm, M$2.grey, 0.03, 0.18, -0.06 + i * 0.03, 35e-4, 0.12);
+  verschmelzen(lm);
+  box(lm, glas, 0.113, 0, 0, 3e-3, 0.17, 0.175).userData.noHit = true;
+  w.label(lm, ["Lastmessung", "Alarm 1  2  3"], 0.1012, -0.036, 0, 0.09, 0.013, Math.PI / 2, "#eeeeea", "#111", 26).userData.noHit = true;
+  w.hit(lm, { label: "Auswertegerät Lastmessung", info: () => ({
+    titel: "Lastmessung, Auswertegerät im Schachtkopf",
+    zustand: s.on() ? `Last ${Math.round(675 * s.last)} kg (${Math.round(100 * s.last)} %)` : "ohne Spannung",
+    spannung: "24 V DC aus der FST (Klemme X76)",
+    zweck: "Rechnet die Kräfte der sieben Seilsensoren zur Last im Fahrkorb zusammen und meldet Überlast und Volllast an die FST.",
+    blatt: "Blatt 20"
+  }) });
+  const lmP = w.punkt(lm, 0.1, 0, 0);
+  w.anker.set("B24", [{ obj: lmP, zone: "schacht" }]);
+  lmP.userData.anker = "B24";
   let a = 0, vAlt = s.v;
   const kraft = (ggw2) => (ggw2 ? (600 + 337.5) * (9.81 - a) : (600 + 675 * s.last) * (9.81 + a)) / 14;
   const fx = m.x1 + 0.105, fy = -0.3, z0 = 0.05, zs = m.GB_Z - 0.1 - z0, xs = m.GB_X - fx;
@@ -6180,22 +6593,35 @@ function buildMechanik(w, m) {
   let fh2 = 0;
   const piv = w.spannArm, sp = w.gliedObj["S10.1"];
   let armW = 0;
-  const RY2 = 2.3, rx = m.x0 - 0.115, ES_Z = 0.78;
-  box(car, M$2.galv, m.x0 - 0.02, 2.25, ES_Z, 0.02, 0.12, 0.05);
-  const s61 = box(car, std$2(9343382), m.x0 - 0.05, 2.25, ES_Z, 0.04, 0.07, 0.04);
-  const esH = group(car, m.x0 - 0.07, 2.27, ES_Z);
-  const rp = new THREE.Vector3(rx - (m.x0 - 0.07), RY2 - 2.27, 0);
-  spanne(stab(esH, M$2.black, 3e-3), new THREE.Vector3(), rp);
-  const esRolle = cyl(esH, M$2.rubber, rp.x, rp.y, 0, 0.012, 0.012, "z");
+  const RY2 = 2.45, rx = m.x0 - 0.115, ES_Z = 0.212, BZ2 = 0.172, RR2 = 0.025;
+  const s61 = box(car, std$2(4540492, 0.7), m.x0 - 0.0425, RY2, BZ2, 0.075, 0.035, 0.035), st = group(s61, 0, 0, 0);
+  box(st, M$2.dark, -0.05, -8e-3, 0, 0.026, 0.05, 0.034);
+  cyl(st, std$2(15658730, 0.5), 0.0465, 0, 0, 0.011, 0.018, "x", 12);
+  box(st, M$2.dark, 0, -1e-3, 0.0185, 0.066, 0.03, 3e-3);
+  w.label(s61, ["S6.1"], 8e-3, 0, 0.0203, 0.03, 0.013, 0, "#e8e8e4", "#111", 40).userData.noHit = true;
+  box(st, M$2.galv, 1e-3, 0.019, 0, 0.118, 25e-4, 0.045);
+  for (const x of [-0.036, 0.04]) box(st, M$2.black, x, 0.0204, 0.012, 0.03, 5e-4, 5e-3);
+  verschmelzen(st);
+  const esH = group(car, m.x0 - 0.095, RY2 - 0.035, ES_Z - 0.014);
+  cyl(esH, M$2.dark, 0, 0, -6e-3, 9e-3, 0.016, "z");
+  cyl(esH, M$2.galv, 0, 0, 4e-3, 5e-3, 6e-3, "z", 6);
+  const rp = new THREE.Vector3(rx - (m.x0 - 0.095), 0.035, 0);
+  spanne(stab(esH, M$2.brass, 4e-3), new THREE.Vector3(), rp);
+  const esRolle = group(esH, rp.x, rp.y, 0.014);
+  cyl(esRolle, M$2.rubber, 0, 0, 0, RR2, 0.012, "z", 28);
+  cyl(esRolle, M$2.grey, 0, 0, 0, 0.019, 0.0124, "z", 24);
+  cyl(esRolle, M$2.brass, 0, 0, 0, 4e-3, 0.015, "z", 10);
+  for (let i = 0; i < 4; i++) box(esRolle, M$2.rubber, 0, 0, 0, 0.038, 2e-3, 0.0135).rotation.z = i * Math.PI / 4;
+  verschmelzen(esRolle);
   w.hit(s61, { label: "S6.1 Notendschalter (Rollenhebel)", info: () => w.gliedInfo("S6.1") });
   w.anker.set("S6.1", [{ obj: s61, zone: "korb" }]);
   s61.userData.anker = "S6.1";
   w.gliedObj["S6.1"] = s61;
-  const kurveX = rx - 0.012 - 4e-3, kurve = (y0, dir) => {
+  const kurveX = rx - RR2 - 4e-3, kurve = (y0, dir) => {
     const yA = y0 + dir * 0.04, yB = y0 + dir * 0.12, yEnd = dir > 0 ? m.TOP - 0.25 : yB - 1;
-    const rampe = box(sc, M$2.galv, kurveX + 6e-3, (yA + yB) / 2, ES_Z, 6e-3, Math.abs(yB - yA) + 0.01, 0.04);
+    const rampe = box(sc, M$2.dark, kurveX + 6e-3, (yA + yB) / 2, ES_Z, 6e-3, Math.abs(yB - yA) + 0.01, 0.04);
     rampe.rotation.z = -dir * Math.atan2(0.012, 0.08);
-    const schiene = box(sc, M$2.galv, kurveX + 0.012, (yB + yEnd) / 2, ES_Z, 6e-3, Math.abs(yEnd - yB), 0.04);
+    const schiene = box(sc, M$2.dark, kurveX + 0.012, (yB + yEnd) / 2, ES_Z, 6e-3, Math.abs(yEnd - yB), 0.04);
     for (const yy of [yB + (yEnd - yB) * 0.2, yB + (yEnd - yB) * 0.8]) box(sc, M$2.galv, (kurveX + SX0) / 2, yy, ES_Z, kurveX - SX0, 0.03, 0.03);
     for (const o of [rampe, schiene]) w.hit(o, { label: `Schaltkurve Notendschalter ${dir > 0 ? "oben" : "unten"}`, info: info(
       `Schaltkurve S6.1 ${dir > 0 ? "oben" : "unten"}`,
@@ -6247,7 +6673,7 @@ function buildMechanik(w, m) {
       sp.rotation.x = sheave.rotation.x;
       es2 += ((s.glied("S6.1").closed ? 0 : 1) - es2) * k2;
       esH.rotation.z = -12 * es2 * rad;
-      if (es2 > 0.05) esRolle.rotation.z = -weg2 / 0.012;
+      if (es2 > 0.05) esRolle.rotation.z = -weg2 / RR2;
     }
   };
 }
@@ -6860,7 +7286,7 @@ const DEVS = [
   { id: "TUER", name: "Erdungsband Schranktür", zone: "cab", kind: "pe-punkt", x: 1446, y: 560, w: 10, h: 10, o: ["PE.Tuer"], u: [], zweck: "Schutzleiter zur Schranktür (Tür ist Metall)." },
   { id: "MP", name: "PE Montageplatte", zone: "cab", kind: "pe-punkt", x: 903, y: 560, w: 10, h: 10, o: ["PE.Platte"], u: [], zweck: "Schutzleiter zur verzinkten Montageplatte." },
   // Klemmen
-  klemme("X76", 950, ["DC.X24"], ["DC.X24"], "-X76 Klemmen Lastmessung 24 V", "1: +24 V Schacht aus der FST (4.1), 2: 0 V. Versorgt die Lastmessung im Schacht."),
+  klemme("X76", 950, ["DC.X24"], ["DC.X24"], "-X76 Klemmen Lastmessung 24 V", "1: +24 V Schacht aus der FST (4.1), 2: 0 V. Versorgt die Lastmessung im Schacht. Die Klemmen 3 bis 5a sind nicht beschriftet (vermutlich Telefonleitung mit Varistoren)."),
   klemme("X30", 972, ["DC.G1", "GND.G1", "SIG.BUS"], ["DC.X30", "GND.X30", "SIG.BUS"], "-X30 Hängekabel Signale", "24 V und Bus zum Inspektionskasten."),
   klemme(
     "X31",
@@ -8348,7 +8774,9 @@ const JUMPER = [
   ["JT", 0.527, false],
   ["J5", 0.58, false],
   ["J31", 0.622, true],
-  ["J21", 0.652, true]
+  ["J21", 0.652, true],
+  ["J25", 0.262, false, 0.68],
+  ["J112", 0.42, true, 0.68]
 ];
 const LED_POS = [
   // id, Aufdruck, bu, bv, Farbe
@@ -8413,7 +8841,7 @@ const PINS = {
     "Bündig B",
     "+24 V"
   ],
-  X31: ["N", "L1 Türantriebe", "L2", "L3", "N Fahrkorblicht", "L Fahrkorblicht", "L Schachtlicht-Taster", "L Schachtlicht", "PE (liegt auf Klemme PE)"],
+  X31: ["N", "L1 Türantriebe", "L2", "L3", "N Fahrkorblicht", "L Fahrkorblicht", "L Schachtlicht-Taster", "L Schachtlicht", "PE (dazu eine grün-gelbe Ader auf der Platinenschraube)"],
   X32: [
     "Tür A, zurück zur FST",
     "Tür B, Abgriff",
@@ -8465,10 +8893,11 @@ const ZWECK = {
   X2: "Fangschalter S7.1 an 6/4, dann Notendschalter S6.1 an 3/1. Beide sind Öffner. Die Rückholung überbrückt sie zusammen (X32.8 → X32.4).",
   X3: "Türkontakte der Kabinentüren. Erst Tür B (4–6), dann Tür A (1–3); dazwischen geht ein Abgriff zur FST (X32.2).",
   X30: "24 V und Datenbus von der FST über das Hängekabel. Ohne 24 V ist das Modul aus.",
-  X31: "230 V vom Schaltschrank: Türantriebe (F5) und Fahrkorblicht (F21). Der Schutzleiter der Ader 9 liegt auf der PE-Klemme der Hutschiene.",
+  X31: "230 V vom Schaltschrank: Türantriebe (F5) und Fahrkorblicht (F21). Der Schutzleiter kommt zweimal: schwarz auf Pin 9 und grün-gelb mit Ringöse auf der hinteren rechten Platinenschraube.",
   X18: "Reicht die Netzspannung der Türantriebe an die Hutschiene weiter: L an 34/36 und 41/43, N an 35/37 und 42/44.",
   X19: "Fahrkorblicht: K10 schaltet L zur Lichtdecke. Pin 7 und 9 versorgen das Netzteil.",
   X27: "Endschalter für die Inspektionsfahrt und Klappgeländer, alles 230 V. Hier nicht eingebaut, deshalb Drahtbrücken 1–2–4 und 5–6.",
+  X14: "Zonenschalter S27 (Tür A) und S28 (Tür B) auf der Gegengewichtsseite des Dachs. Sie melden der FST über X30.7 und X30.19, dass die Kabine in der Türzone steht. In dieser Anlage prüft damit die UCM-Überwachung, ob sich die Kabine mit offener Tür bewegt.",
   X24: "Freie Ein- und Ausgänge. Port 73 schaltet K5 (Tür ganz offen), über K5 und die Klemmen 181–184 bekommen die Lichtgitter die Türstellung."
 };
 const NETZ_AN = {
@@ -8521,7 +8950,7 @@ const NETZ_AN = {
   "X31.7": "L.S72",
   "X26.3": "L.S72",
   "TS.13": "L.S72",
-  ...Object.fromEntries(["X4.1", "X5.1", "X6.1", "X6.3", "X6.5", "X6.7", "X10.1", "X10.3", "X10.5", "X10.7", "X11.1", "X22.1", "X24.9", "K5.A1", "K.39", "K.46"].map((p) => [p, "DC.X30"])),
+  ...Object.fromEntries(["X4.1", "X5.1", "X14.1", "X14.4", "X6.1", "X6.3", "X6.5", "X6.7", "X10.1", "X10.3", "X10.5", "X10.7", "X11.1", "X22.1", "X24.9", "K5.A1", "K.39", "K.46"].map((p) => [p, "DC.X30"])),
   ...Object.fromEntries(["X4.4", "X5.5", "X6.9", "X10.9", "X11.5", "X14.3", "X24.1"].map((p) => [p, "GND.X30"])),
   "X30.1": "DC.X30",
   "X30.22": "DC.X30",
@@ -8530,6 +8959,8 @@ const NETZ_AN = {
   "X30.11": "GND.X30",
   "X30.12": "GND.X30",
   "X31.1": "N.X31",
+  "X31.9": "PE.X31",
+  "BP": "PE.X31",
   "X31.2": "L.F5",
   "X31.5": "N.F21",
   "X31.6": "L.F21",
@@ -8558,7 +8989,6 @@ const NETZ_AN = {
   "K10.14": "L.K10",
   "NT.L": "L.F21",
   "NT.N": "N.F21",
-  "NT.PE": "PE.X31",
   "PE.B": "PE.X31"
 };
 const netzAn = (pin) => NETZ_AN[pin.replace(/^(K\.[^LR]+)[LR]$/, "$1")];
@@ -8595,9 +9025,9 @@ const KL_TEXT = {
   "36": "Lichtgitter A L",
   "35": "Türantrieb A N",
   "34": "Türantrieb A L",
-  PE1: "PE vom Hängekabel, Erdung Deckel",
-  PE2: "PE Türantrieb A und Platine",
-  PE3: "PE Türantrieb B und Netzteil",
+  PE1: "PE der Hutschiene (über das Gehäuse)",
+  PE2: "PE Türantrieb A",
+  PE3: "PE Türantrieb B",
   "12": "0 V vom Netzteil",
   "11": "0 V",
   "2": "+24 V",
@@ -8730,17 +9160,25 @@ const joch = (x, r) => {
   const m = Math.max(6e-3, r * 1.15), zf = 0.15 + r + m, yj = 2.541 + r + m;
   return [V$1(x, yR(r), -zf - 0.02), V$1(x, yR(r), -zf), V$1(x, yj, -zf), V$1(x, yj, zf), V$1(x, yR(r), zf), V$1(x, yR(r), zf + 0.02)];
 };
-const S15 = V$1(0.25, 2.8, 0.3), S9 = V$1(0.2, 2.75, 0.28), S775 = V$1(0.13, 2.8, 0.3), TASTER = V$1(0.2, 2.65, 0.29), DOSE = V$1(0.2, 2.7, 0.42);
-const inBirne = (k2, gl) => [k2, V$1(gl.x, 2.66, 0.27), gl.clone().setY(2.6)];
-const GL15 = V$1(0.27, 2.594, 0.25), GL775 = V$1(0.292, 2.594, 0.25);
+const BIRNE = [V$1(-0.36, LY + 0.0625, 0.19), V$1(0.25, 2.543, 0.42)];
+const S15 = V$1(0, 0.03, 0.14), S9 = V$1(0.01, 0.01, -0.01), S775 = V$1(-0.01, 0.01, -0.01), TASTER = V$1(0, 0.02, 0.07), DOSE = V$1(0, 0.01, -0.15), GEH = V$1(0, -0.03, 0.1);
+const KABEL = V$1(0.13, yR(55e-4), 0.57), SCHLAUFE = Array.from({ length: 21 }, (_, i) => {
+  const a = 0.5 - i / 20 * 2 * Math.PI;
+  return V$1(-0.025 + 0.12 * Math.cos(a), 2.466 + i * 6e-4, 0.525 + 0.095 * Math.sin(a));
+});
+const FREI$1 = [
+  [KABEL, V$1(0.13, 2.445, 0.54), ...SCHLAUFE.slice(0, 13), V$1(-0.2, 2.5, 0.5), V$1(-0.31, 2.62, 0.54), V$1(-0.355, 2.75, 0.53), V$1(-0.36, BIRNE[0].y + 5e-3, 0.48), V$1(-0.36, BIRNE[0].y, 0.425)],
+  [KABEL, V$1(0.13, 2.445, 0.54), ...SCHLAUFE, V$1(0.12, 2.475, 0.57), V$1(0.17, 2.51, 0.68), V$1(0.225, 2.54, 0.72), V$1(0.25, 2.543, 0.69), V$1(0.25, 2.543, 0.655)]
+];
 const E10 = [V$1(-0.05, 2.21, 0), V$1(-0.19, 2.26, 0.38)], TABLEAU = [V$1(-0.55, 2.24, 0.42), V$1(-0.16, 2.26, 0.41)];
 function kabelListe() {
   const hk = [
-    ...Array.from({ length: 22 }, (_, i) => ad(`X30.${i + 1}`, "bn")),
-    ...Array.from({ length: 8 }, (_, i) => ad(`X31.${i + 1}`, "sw")),
-    ad("K.PE1L", "gnye"),
-    // schwarz nummeriert (Foto)
-    ...Array.from({ length: 9 }, (_, i) => ad(`X32.${i + 1}`, "bn"))
+    ..."bn gr ws ge bu sw gr ws ws bn bn bn bn rs bn gn rt vi rt bn ge bn".split(" ").map((f2, i) => ad(`X30.${i + 1}`, f2)),
+    // zweifarbige Adern (7, 8, 9, 19, 20, 21) in der Grundfarbe
+    ...Array.from({ length: 9 }, (_, i) => ad(`X31.${i + 1}`, "sw")),
+    ad("BP", "gnye"),
+    // schwarz nummeriert, die grün-gelbe Ader auf der Platinenschraube (Foto)
+    ...Array.from({ length: 9 }, (_, i) => ad(`X32.${i + 1}`, i < 6 ? "bn" : "sw"))
   ];
   const liste = [
     {
@@ -8786,10 +9224,10 @@ function kabelListe() {
       r: 3e-3,
       xe: -0.459,
       zl: -0.685,
-      kopf: [V$1(-0.725, 2.286, 0.78), V$1(-0.725, 2.42, 0.75), V$1(-0.69, yR(3e-3), 0.685)],
+      kopf: [V$1(-0.664, 2.45, 0.172), V$1(-0.657, 2.447, 0.178), V$1(-0.655, 2.43, 0.2), V$1(-0.655, yR(3e-3), 0.24), V$1(-0.655, yR(3e-3), 0.685)],
       innen: [V$1(-0.459, yF(3e-3), ZD), V$1(-0.459, yF(3e-3), -0.05), V$1(-0.255, yF(3e-3), -0.05)],
-      adern: [ad("X2.3", "sw"), ad("X2.1", "sw"), ad("X2.2", "gnye")],
-      zu: [V$1(-0.725, 2.25, 0.78)]
+      adern: [ad("X2.3", "sw"), ad("X2.1", "sw")],
+      zu: [V$1(-0.72, 2.45, 0.172)]
     },
     {
       id: "W15",
@@ -8799,19 +9237,19 @@ function kabelListe() {
       xe: -0.0785,
       xf: -0.1335,
       zl: -0.5755,
-      kopf: [GL15, V$1(0.27, yR(55e-4), 0.25), V$1(0.325, yR(55e-4), 0.265), V$1(0.325, yR(55e-4), 0.5755)],
+      kopf: [KABEL, V$1(0.1, yR(55e-4), 0.5755)],
       innen: [V$1(-0.0785, yF(55e-4), ZD), V$1(-0.0785, yF(55e-4), -0.135)],
       adern: [
-        ad("X21.1", "sw", inBirne(TASTER, GL15)),
-        ad("X21.2", "sw", inBirne(TASTER, GL15)),
-        ad("X21.3", "sw", inBirne(S15, GL15)),
-        ad("X21.4", "sw", inBirne(S15, GL15)),
-        ad("X21.5", "sw", inBirne(S15, GL15)),
-        ad("X21.6", "sw", inBirne(S9, GL15)),
-        ad("X21.7", "sw", inBirne(DOSE, GL15)),
-        ad("X21.8", "gnye", inBirne(V$1(0.2, 2.7, 0.25), GL15)),
-        ad("X21.9", "sw", inBirne(DOSE, GL15)),
-        ad("X22.1", "sw", inBirne(TASTER, GL15)),
+        ad("X21.1", "sw", [TASTER]),
+        ad("X21.2", "sw", [TASTER]),
+        ad("X21.3", "sw", [S15]),
+        ad("X21.4", "sw", [S15]),
+        ad("X21.5", "sw", [S15]),
+        ad("X21.6", "sw", [S9]),
+        ad("X21.7", "sw", [DOSE]),
+        ad("X21.8", "gnye", [GEH]),
+        ad("X21.9", "sw", [DOSE]),
+        ad("X22.1", "sw", [TASTER]),
         ad("X22.2", "sw"),
         ad("X22.3", "sw"),
         ad("X22.4", "sw"),
@@ -8826,10 +9264,10 @@ function kabelListe() {
       xe: -0.089,
       xf: -0.144,
       zl: -0.565,
-      kopf: [GL775, V$1(0.292, yR(4e-3), 0.25), V$1(0.335, yR(4e-3), 0.25), V$1(0.335, yR(4e-3), 0.565)],
+      kopf: [KABEL, V$1(0.1, yR(4e-3), 0.565)],
       innen: [V$1(-0.089, yF(4e-3), ZD), V$1(-0.089, yF(4e-3), -0.041), V$1(-0.17, yF(4e-3), -0.041)],
       adern: [ad("X1.3", "sw"), ad("X1.1", "sw"), ad("X1.2", "gnye")],
-      zu: inBirne(S775, GL775)
+      zu: [S775]
     },
     {
       id: "W192",
@@ -8851,7 +9289,7 @@ function kabelListe() {
       r: 35e-4,
       xe: 0.069,
       zl: -0.524,
-      kopf: [V$1(-0.44, 2.5, -0.7695), V$1(-0.44, 2.5, -0.755), V$1(-0.44, yR(35e-4), -0.72), V$1(-0.487, yR(35e-4), -0.68), ...joch(-0.487, 35e-4), V$1(-0.487, yR(35e-4), 0.524)],
+      kopf: [V$1(-0.277, 2.5, -0.7695), V$1(-0.277, 2.5, -0.755), V$1(-0.277, yR(35e-4), -0.7), V$1(-0.487, yR(35e-4), -0.7), V$1(-0.487, yR(35e-4), -0.66), ...joch(-0.487, 35e-4), V$1(-0.487, yR(35e-4), 0.524)],
       innen: [V$1(0.069, yF(35e-4), ZD), V$1(0.069, yF(35e-4), -0.262)],
       adern: [ad("K.43R", "sw"), ad("K.44R", "sw"), ad("K.45R", "gnye"), ad("K.46R", "sw"), ad("K.47R", "sw"), ad("K.181R", "sw"), ad("K.182R", "sw")]
     },
@@ -8891,13 +9329,13 @@ function kabelListe() {
     {
       id: "W25",
       name: "Leitung Positionsgeber (Sub-D)",
-      mantel: "sw",
+      mantel: "dgr",
       r: 3e-3,
       xe: -0.415,
       xf: -0.425,
       zl: -0.6175,
       ohneFall: true,
-      kopf: [V$1(-0.712, 2.311, 0.1), V$1(-0.724, 2.34, 0.105), V$1(-0.724, 2.425, 0.13), V$1(-0.66, yR(3e-3), 0.13), V$1(-0.51, yR(3e-3), 0.13), V$1(-0.51, yR(3e-3), 0.6175)],
+      kopf: [V$1(-0.8, 2.385, -0.472), V$1(-0.8, 2.4, -0.472), V$1(-0.8, 2.43, -0.47), V$1(-0.775, 2.455, -0.46), V$1(-0.7, 2.44, -0.45), V$1(-0.655, yR(3e-3), -0.44), V$1(-0.51, yR(3e-3), -0.44), ...joch(-0.51, 3e-3), V$1(-0.51, yR(3e-3), 0.6175)],
       innen: [V$1(-0.4, YF + 0.16, -0.3), V$1(-0.27, YF + 0.15, -0.225), V$1(-0.2124, YF + 0.1, -0.185), V$1(-0.2124, YF + 0.0385, -0.1726)],
       adern: []
     },
@@ -8911,7 +9349,7 @@ function kabelListe() {
       zl: -0.585,
       kopf: [V$1(0.6, -0.375, 0.14), V$1(0.585, -0.34, 0.178), V$1(0.585, 2.435, 0.178), V$1(0.578, 2.43, 0.13), V$1(0.54, yR(3e-3), 0.13), V$1(0.4085, yR(3e-3), 0.13), V$1(0.4085, yR(3e-3), 0.585)],
       innen: [V$1(-0.067, yF(3e-3), ZD), V$1(-0.067, yF(3e-3), -0.032), V$1(-0.195, yF(3e-3), -0.032)],
-      adern: [ad("X2.6", "sw"), ad("X2.4", "sw"), ad("X2.5", "gnye")],
+      adern: [ad("X2.6", "sw"), ad("X2.4", "sw")],
       zu: [V$1(0.605, -0.375, 0.14)]
     },
     {
@@ -8923,7 +9361,7 @@ function kabelListe() {
       zl: -0.6405,
       kopf: [V$1(-0.54, 2.4, 0.84), V$1(-0.515, 2.41, 0.84), V$1(-0.5025, 2.425, 0.832), V$1(-0.5025, yR(3e-3), 0.8), V$1(-0.5025, yR(3e-3), 0.6405)],
       innen: [V$1(-0.4655, yF(3e-3), ZD), V$1(-0.4655, yF(3e-3), -0.042), V$1(-0.3, yF(3e-3), -0.042)],
-      adern: [ad("X3.1", "bn"), ad("X3.3", "sw"), ad("X3.2", "gnye")],
+      adern: [ad("X3.1", "sw"), ad("X3.3", "sw"), ad("X3.2", "gnye")],
       zu: [V$1(-0.57, 2.4, 0.84)]
     },
     {
@@ -8935,7 +9373,7 @@ function kabelListe() {
       zl: -0.6245,
       kopf: [V$1(-0.54, 2.4, -0.84), V$1(-0.515, 2.41, -0.84), V$1(-0.5025, 2.425, -0.832), V$1(-0.5025, yR(3e-3), -0.8), ...joch(-0.5025, 3e-3), V$1(-0.5025, yR(3e-3), 0.6245)],
       innen: [V$1(-0.472, yF(3e-3), ZD), V$1(-0.472, yF(3e-3), -0.034), V$1(-0.29, yF(3e-3), -0.034)],
-      adern: [ad("X3.4", "bn"), ad("X3.6", "sw"), ad("X3.5", "gnye")],
+      adern: [ad("X3.4", "sw"), ad("X3.6", "sw"), ad("X3.5", "gnye")],
       zu: [V$1(-0.57, 2.4, -0.84)]
     },
     {
@@ -8946,7 +9384,7 @@ function kabelListe() {
       xe: -0.29,
       xf: -0.265,
       zl: -0.61,
-      kopf: [V$1(-0.18, 2.432, -0.49), V$1(-0.18, 2.422, -0.48), V$1(-0.2, yR(35e-4), -0.46), V$1(-0.2, yR(35e-4), -0.36), V$1(-0.495, yR(35e-4), -0.36), ...joch(-0.495, 35e-4), V$1(-0.495, yR(35e-4), 0.61)],
+      kopf: [V$1(-0.4875, 2.513, -0.755), V$1(-0.4875, 2.49, -0.75), V$1(-0.4875, 2.45, -0.72), V$1(-0.495, yR(35e-4), -0.69), V$1(-0.495, yR(35e-4), -0.6), ...joch(-0.495, 35e-4), V$1(-0.495, yR(35e-4), 0.61)],
       innen: [V$1(-0.29, YF + 0.045, ZD), V$1(-0.29, YF + 0.045, -0.3)],
       adern: [ad("X13.1", "gn"), ad("X13.2", "ge"), ad("X13.3", "bn"), ad("X13.4", "ws"), ad("X17.4", "sw"), ad("X17.3", "sw")]
     },
@@ -8967,8 +9405,8 @@ function kabelListe() {
     },
     {
       id: "WE10",
-      name: "Leitung Lichtdecke und Lüfter",
-      mantel: "hell",
+      name: "Leitung Lichtdecke",
+      mantel: "sw",
       r: 35e-4,
       xe: -0.21,
       xf: -0.21,
@@ -8976,19 +9414,45 @@ function kabelListe() {
       gland: false,
       kopf: [V$1(-0.19, 2.3, 0.408), V$1(-0.19, 2.43, 0.408)],
       innen: [V$1(-0.21, yF(35e-4), ZD), V$1(-0.21, yF(35e-4), -0.3), V$1(-0.108, yF(35e-4), -0.3), V$1(-0.108, yF(35e-4), -0.19)],
-      adern: [ad("X19.1", "bn"), ad("X19.3", "bu"), ad("X19.2", "gnye"), ad("X19.4", "sw"), ad("X19.6", "bu")],
+      adern: [ad("X19.1", "bn"), ad("X19.3", "bu")],
       zu: E10
+    },
+    {
+      id: "WE11",
+      name: "Leitung Lüfter",
+      mantel: "gr",
+      r: 35e-4,
+      xe: -0.23,
+      xf: -0.225,
+      zl: null,
+      gland: false,
+      kopf: [V$1(-0.175, 2.3, 0.408), V$1(-0.175, 2.43, 0.408)],
+      innen: [V$1(-0.23, yF(35e-4), ZD), V$1(-0.23, yF(35e-4), -0.29), V$1(-0.1, yF(35e-4), -0.29), V$1(-0.1, yF(35e-4), -0.2)],
+      adern: [ad("X19.4", "sw"), ad("X19.5", "gnye"), ad("X19.6", "sw")]
+    },
+    {
+      id: "WZ",
+      name: "Leitung Zonenschalter S27/S28",
+      mantel: "hell",
+      r: 3e-3,
+      xe: -0.106,
+      xf: -0.161,
+      zl: -0.65,
+      kopf: [V$1(0.622, 2.665, 0.036), V$1(0.6, 2.66, 0.045), V$1(0.575, 2.63, 0.06), V$1(0.548, 2.57, 0.08), V$1(0.53, 2.5455, 0.09), V$1(0.42, 2.5455, 0.09), V$1(0.42, 2.5455, 0.172), V$1(0.42, yR(3e-3), 0.172), V$1(0.42, yR(3e-3), 0.65)],
+      innen: [V$1(-0.106, YF + 0.05, ZD), V$1(-0.15, YF + 0.055, -0.33), V$1(-0.24, YF + 0.05, -0.3)],
+      adern: [ad("X14.1", "ws"), ad("X14.2", "bn"), ad("X14.4", "ge"), ad("X14.5", "gn")],
+      zu: [V$1(0.638, 2.665, 0.045)]
     }
   ];
   return liste.map((k2) => {
     var _a3;
-    return { ...k2, kopf: k2.kopf.map(G), zu: (_a3 = k2.zu) == null ? void 0 : _a3.map(G), adern: k2.adern.map((a) => {
+    return { ...k2, kopf: k2.kopf.map(G), zu: k2.id === "W77.5" ? k2.zu : (_a3 = k2.zu) == null ? void 0 : _a3.map(G), adern: k2.adern.map((a) => {
       var _a4;
-      return { ...a, zu: (_a4 = a.zu) == null ? void 0 : _a4.map(G) };
+      return { ...a, zu: k2.id === "W15" ? a.zu : (_a4 = a.zu) == null ? void 0 : _a4.map(G) };
     }) };
   });
 }
-function buildInspektion(w, c) {
+function buildInspektion(w, c, birne) {
   const std2 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
   const gnge = new THREE.MeshStandardMaterial({ roughness: 0.45, map: leinwand$1(4, 64, (g) => {
     g.fillStyle = "#e3c01c";
@@ -9026,7 +9490,7 @@ function buildInspektion(w, c) {
     gelbKnopf: std2(15909376, 0.35),
     gruenKnopf: std2(3123279, 0.35)
   };
-  const MANTEL = { hk: std2(1052688, 0.65), sw: std2(1842204, 0.55), gr: std2(9277588, 0.6), vi: std2(8015770, 0.55), hell: std2(14080212, 0.6) };
+  const MANTEL = { hk: std2(1052688, 0.65), sw: std2(1842204, 0.55), dgr: std2(4935250, 0.6), gr: std2(9277588, 0.6), vi: std2(8015770, 0.55), hell: std2(14080212, 0.6) };
   const ADER = {
     sw: std2(1776411, 0.45),
     bn: std2(6962463, 0.5),
@@ -9107,6 +9571,8 @@ function buildInspektion(w, c) {
     tK.box(M2.galv, x, 2.5425, 0.125, 0.035, 3e-3, 0.03);
     tK.cyl(M2.zinn, x, 2.5455, 0.13, 4e-3, 3e-3, "y", 6);
   }
+  for (let i = 0; i < 8; i++) for (const s of [-1, 1]) for (const [d, rr2] of [[2e-3, 0.0125], [45e-4, 0.0105], [-45e-4, 0.0115]])
+    tK.cyl(M2.weiss, s < 0 ? X0$1 - d : X1 + d, Y1 - 0.055, Z0 + 0.075 + i * 0.05, rr2, 3e-3, "x", 16);
   const TX = [-0.1195, -0.1695], TY = Y0 + 0.09;
   tK.box(M2.gelb, -0.1445, Y0 + 0.098, Z1 + 1e-3, 0.11, 0.075, 2e-3);
   TX.forEach((x, i) => {
@@ -9119,19 +9585,14 @@ function buildInspektion(w, c) {
   tD.box(M2.blau, xm, 1e-3, LD / 2, LW, 2e-3, LD);
   tD.box(M2.blau, xm, -0.013, LD - 75e-5, LW, 0.028, 15e-4);
   for (const x of [X0$1 - 225e-5, X1 + 225e-5]) tD.box(M2.blau, x, -0.013, LD / 2 + 2e-3, 15e-4, 0.028, LD - 4e-3);
-  tD.box(M2.galv, xm, 25e-4, 7e-3, LW - 0.04, 1e-3, 0.012);
-  tK.cyl(M2.galv, xm, LY, LZ, 35e-4, LW - 0.04, "x", 10);
-  for (const x of [X0$1 + 0.07, X1 - 0.07]) {
-    tD.cyl(M2.schwarz, x, -0.012, LD + 4e-3, 9e-3, 8e-3, "z", 16);
-    tD.box(M2.galv, x, -0.012, LD + 85e-4, 6e-3, 2e-3, 1e-3);
-  }
-  const lidStud = V$1(X1 - 0.02, -8e-3, 0.07);
+  for (const [x, s] of [[X0$1 - 3e-3, -1], [X1 + 3e-3, 1]]) tD.cyl(M2.schwarz, x + s * 4e-3, -0.013, LD / 2, 0.01, 8e-3, "x", 16);
+  const lidStud = V$1(X0$1 + 0.05, -8e-3, 0.05);
   tD.cyl(M2.galv, lidStud.x, -4e-3, lidStud.z, 28e-4, 8e-3);
   tD.cyl(M2.zinn, lidStud.x, -75e-4, lidStud.z, 45e-4, 2e-3, "y", 6);
   schild(deckel2, ["A20  Inspektionskasten", "Fahrkorbsteuermodul FSM-2"], xm + 0.12, 22e-4, 0.3, 0.17, 0.045, "#f4f4f0", "#111", 18);
   schild(deckel2, ["Vorsicht 230 V"], xm - 0.16, 22e-4, 0.4, 0.09, 0.025, "#f2c200", "#111", 22);
   const schildMat = new THREE.MeshStandardMaterial({ color: 15909376, roughness: 0.7 });
-  const plan = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.3).rotateX(Math.PI / 2), schildMat);
+  const plan = new THREE.Mesh(new THREE.PlaneGeometry(0.53, 0.37).rotateX(Math.PI / 2), schildMat);
   plan.position.set(xm, -6e-4, LD / 2 + 0.02);
   plan.userData.noHit = true;
   plan.raycast = () => {
@@ -9149,10 +9610,11 @@ function buildInspektion(w, c) {
     tI.cyl(M2.galv, p.x, YF + 4e-3, p.z, 32e-4, 8e-3, "y", 6);
     tI.cyl(M2.zinn, p.x, BY + 8e-4, p.z, 28e-4, 16e-4);
   }
+  pins.set("BP", { p: B(0.985, 0.025, 16e-4), o: UP.clone() });
   const dirV = (d) => d === "x-" ? V$1(-1, 0, 0) : d === "x+" ? V$1(1, 0, 0) : d === "z-" ? V$1(0, 0, -1) : d === "z+" ? V$1(0, 0, 1) : UP.clone();
   for (const s of ST) {
     const k0 = B(s.bu, s.bv), m = stMass(s), A = m.ax === "x" ? EX$1.clone() : V$1(0, 0, 1), Q = m.ax === "x" ? V$1(0, 0, 1) : EX$1.clone();
-    const mat = s.art === "orange" ? M2.orange : s.art === "hebel" ? M2.grauKl : s.art === "header" ? M2.schwarz : M2.gruenKl;
+    const mat = s.art === "orange" ? M2.orange : s.art === "hebel" ? M2.grauKl : s.art === "header" || s.id === "X12" ? M2.weiss : M2.gruenKl;
     tI.box(mat, k0.x, BY + m.H / 2, k0.z, m.w, m.H, m.d);
     if (s.art !== "header") tI.box(M2.schwarz, k0.x, BY + 15e-4, k0.z, m.w + 1e-3, 3e-3, m.d + 1e-3);
     for (let k2 = 1; k2 <= s.n; k2++) {
@@ -9183,7 +9645,7 @@ function buildInspektion(w, c) {
   {
     const p = B(0.68, 0.336);
     tI.box(M2.zinn, p.x, BY + 3e-3, p.z, 0.031, 6e-3, 0.0125);
-    tI.box(M2.grauKl, p.x, BY + 0.017, p.z, 0.033, 0.022, 0.016);
+    tI.box(M2.schwarz, p.x, BY + 0.017, p.z, 0.033, 0.022, 0.016);
     for (const dx of [-0.019, 0.019]) tI.cyl(M2.zinn, p.x + dx, BY + 0.012, p.z, 22e-4, 0.012, "y", 6);
   }
   {
@@ -9194,6 +9656,12 @@ function buildInspektion(w, c) {
     const p = B(bu, bv), [rw, rh, rd] = quer ? [0.0102, 0.0115, 0.02] : [0.029, 0.0157, 0.0127];
     tI.box(M2.relais, p.x, BY + rh / 2, p.z, rw, rh, rd);
     tI.box(M2.druck, p.x, BY + rh + 5e-5, p.z, rw * 0.6, 1e-4, rd * 0.45);
+    if (!quer && bu < 0.5) {
+      tI.box(M2.schwarz, p.x, BY + rh + 8e-4, p.z, 4e-3, 16e-4, rd + 1e-3);
+      tI.box(M2.relaisBlau, p.x + rw / 2 + 15e-4, BY + 45e-4, p.z, 3e-3, 9e-3, rd);
+      tI.box(M2.weiss, p.x + rw / 2 + 55e-4, BY + 6e-4, p.z - 3e-3, 16e-4, 12e-4, 8e-4);
+      tI.cyl(M2.chip, p.x + rw / 2 + 55e-4, BY + 9e-4, p.z + 2e-3, 8e-4, 35e-4, "x", 6);
+    }
     if (id === "K10") {
       pins.set("K10.11", { p: B(bu - 0.04, bv, 1e-3), o: UP.clone() });
       pins.set("K10.14", { p: B(bu + 0.04, bv, 1e-3), o: UP.clone() });
@@ -9221,11 +9689,11 @@ function buildInspektion(w, c) {
     const p = B(0.41, 0.46);
     tI.box(M2.zinn, p.x, BY + 18e-4, p.z, 0.011, 36e-4, 45e-4);
   }
-  for (const [, bv, steckt] of JUMPER) {
-    const p = B(0.25, bv);
-    tI.box(M2.schwarz, p.x, BY + 125e-5, p.z, 5e-3, 25e-4, 25e-4);
-    if (steckt !== false) tI.box(M2.gelb, p.x - (steckt ? 0 : 25e-4), BY + 4e-3, p.z, 46e-4, 3e-3, 28e-4);
-    if (!steckt) for (const dx of [-127e-5, 127e-5]) tI.box(M2.gold, p.x + dx, BY + 45e-4, p.z, 6e-4, 4e-3, 6e-4);
+  for (const [id, bv, steckt, bu = 0.25] of JUMPER) {
+    const p = B(bu, bv);
+    tI.box(M2.schwarz, p.x, BY + 125e-5, p.z, steckt ? 76e-4 : 5e-3, 25e-4, 25e-4);
+    for (const dx of steckt ? [-254e-5, 0, 254e-5] : [-127e-5, 127e-5]) tI.box(M2.gold, p.x + dx, BY + 45e-4, p.z, 6e-4, 4e-3, 6e-4);
+    if (steckt !== false) tI.box(M2.gelb, p.x + (steckt ? id === "J112" ? 127e-5 : -127e-5 : -25e-4), BY + 4e-3, p.z, 46e-4, 52e-4, 28e-4);
   }
   const leds = /* @__PURE__ */ new Map();
   const led2 = (id, farbe2, p, gr = [3e-3, 16e-4, 15e-4]) => {
@@ -9281,19 +9749,15 @@ function buildInspektion(w, c) {
   mark.raycast = () => {
   };
   innen.add(mark);
-  const NX0 = -0.3055, NX1 = -0.1889, NZ0 = -0.0163, NZ1 = 0.0531, NH = 0.035;
+  const NX0 = -0.3155, NX1 = -0.1855, NZ0 = -0.0163, NZ1 = 0.0437, NH = 0.035;
   tI.box(M2.netzteil, (NX0 + NX1) / 2, YF + NH / 2, (NZ0 + NZ1) / 2, NX1 - NX0, NH, NZ1 - NZ0);
-  for (let i = 0; i < 9; i++) tI.box(M2.loch, NX0 + 0.012 + i * 7e-3, YF + NH + 1e-4, NZ0 + 0.017, 3e-3, 2e-4, 0.024);
-  for (const x of [NX0 - 4e-3, NX1 + 2e-3]) tI.box(M2.galv, x, YF + 1e-3, (NZ0 + NZ1) / 2, 8e-3, 2e-3, 0.03);
-  tI.box(M2.schwarz, NX1 + 6e-3, YF + 9e-3, 0.0184, 0.012, 0.018, 0.05);
-  ["NT.L", "NT.N", "NT.PE", "NT.P", "NT.M"].forEach((nm, k2) => {
-    const z = 0.0184 + (k2 - 2) * 95e-4;
-    tI.cyl(M2.zinn, NX1 + 6e-3, YF + 0.0182, z, 18e-4, 8e-4, "y", 8);
-    tI.box(M2.loch, NX1 + 0.0121, YF + 8e-3, z, 3e-4, 4e-3, 4e-3);
-    pins.set(nm, { p: V$1(NX1 + 0.012, YF + 8e-3, z), o: EX$1.clone() });
-  });
-  led2("nt", 3133519, V$1(NX1 - 8e-3, YF + NH, NZ1 - 8e-3));
-  schild(innen, ["Netzteil 24 V DC  50 W", "Eingang 100–240 V AC"], (NX0 + NX1) / 2 - 8e-3, YF + NH + 6e-4, NZ0 + 0.045, 0.085, 0.022, "#1a1a1a", "#e6e6e6", 15);
+  for (const [s, x, z, rr2, na, nb] of [[-1, NX0, 0.03, 2e-3, "NT.P", "NT.M"], [1, NX1, 0.0184, 4e-3, "NT.L", "NT.N"]]) {
+    tI.cyl(M2.gummi, x + s * 7e-3, YF + 0.013, z, rr2 + 25e-4, 0.014, "x", 10);
+    tI.cyl(M2.schwarz, x + s * 0.016, YF + 0.013, z, rr2, 0.016, "x", 10);
+    for (const [nm, dz] of [[na, -14e-4], [nb, 14e-4]]) pins.set(nm, { p: V$1(x + s * 0.024, YF + 0.013, z + dz), o: V$1(s, 0, 0) });
+  }
+  led2("nt", 3133519, V$1(NX0 + 0.01, YF + NH, NZ1 - 8e-3));
+  schild(innen, ["Netzteil 24 V DC  50 W", "Eingang 100–240 V AC"], (NX0 + NX1) / 2 + 0.012, YF + NH + 6e-4, (NZ0 + NZ1) / 2, 0.085, 0.045, "#f4f4f0", "#111", 15);
   TX.forEach((x, i) => {
     const zc = Z1 - T - 0.015;
     tI.box(M2.schwarz, x, TY, zc, 0.019, 0.034, 0.03);
@@ -9304,10 +9768,24 @@ function buildInspektion(w, c) {
       pins.set(`${i ? "TS" : "TN"}.${k2}`, { p: V$1(x, TY + dy2, Z1 - T - 0.03), o: V$1(0, 0, -1) });
     }
   });
-  const peB = V$1(X1 - T - 0.016, Y1 - 0.035, -0.31);
-  tI.cyl(M2.galv, X1 - T - 8e-3, peB.y, peB.z, 25e-4, 0.016, "x", 8);
-  tI.cyl(M2.zinn, X1 - T - 4e-3, peB.y, peB.z, 45e-4, 3e-3, "x", 6);
-  pins.set("PE.B", { p: peB.clone(), o: V$1(-1, 0, 0) });
+  const peB = V$1(-0.4265, YF + 0.016, -0.328);
+  tI.cyl(M2.kupfer, peB.x, YF + 9e-3, peB.z, 3e-3, 0.018, "y", 10);
+  tI.cyl(M2.kupfer, peB.x, YF + 4e-3, peB.z, 45e-4, 3e-3, "y", 6);
+  {
+    const m = new THREE.Mesh(new THREE.CircleGeometry(85e-4, 20).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ roughness: 0.6, map: leinwand$1(64, 64, (g) => {
+      g.fillStyle = "#f4f4f0";
+      g.fillRect(0, 0, 64, 64);
+      g.fillStyle = "#111";
+      g.fillRect(30, 10, 4, 22);
+      [[16, 32], [21, 40], [26, 48]].forEach(([x, y]) => g.fillRect(x, y, 64 - 2 * x, 4));
+    }) }));
+    m.position.set(-0.404, YF + 6e-4, peB.z);
+    m.userData.noHit = true;
+    m.raycast = () => {
+    };
+    innen.add(m);
+  }
+  pins.set("PE.B", { p: peB.clone(), o: UP.clone() });
   const ANF = { X21: [8e-3, 0.014], X22: [8e-3, 0.014] };
   const anfahrt = (id) => {
     const q = pin(id), [lang, hoch] = ANF[id.split(".")[0]] ?? [0.02, 0.012];
@@ -9343,6 +9821,15 @@ function buildInspektion(w, c) {
     huelse(b);
     ader2(einNetz(a, b), pts);
   };
+  const freiW = [];
+  const birnenAder = (n, k2, k22) => {
+    const lagen = BIRNE.map((b, i) => [b.clone().add(k2), ...k22 ? [b.clone().add(k22)] : [b.clone().add(V$1(0, 0, 0.19)), ...duenn([...FREI$1[i]].reverse())]]);
+    const arr = [...lagen[0]];
+    let a = adern.get(n);
+    if (!a) adern.set(n, a = []);
+    a.push(arr);
+    freiW.push({ arr, lagen });
+  };
   const kab = kabelListe(), pfade = [];
   for (const k2 of kab) {
     const xf = k2.xf ?? k2.xe, fall = [...k2.xf === void 0 ? [] : [V$1(xf, 2.52, zW(k2.r)), V$1(k2.xe, EIN - 0.04, zW(k2.r))], V$1(k2.xe, EIN, zW(k2.r))];
@@ -9361,6 +9848,7 @@ function buildInspektion(w, c) {
       const g0 = pts[0], g1 = pts[3];
       tK.stab(M2.schwarz, g0, g0.clone().lerp(g1, 0.6), r + 3e-3, 12);
     }
+    if (k2.id === "W25") tI.stab(M2.weiss, rein[Math.floor(rein.length * 0.55)], rein[Math.floor(rein.length * 0.55) + 4], r + 6e-4, 10);
     if (k2.id === "W1") {
       tI.add(M2.kupfer, new THREE.TorusGeometry(r - 3e-4, 17e-4, 6, 18).rotateX(Math.PI / 2).translate(E.x, E.y, E.z));
       tI.rohr(M2.kupfer, [E.clone().add(V$1(0.011, 2e-3, 0)), V$1(-0.165, YF + 0.118, -0.345), V$1(-0.15, YF + 0.13, -0.3355)], 16e-4, 6);
@@ -9383,7 +9871,7 @@ function buildInspektion(w, c) {
     k2.adern.forEach((a, i) => {
       const A = anfahrt(a.an), w0 = wege[i], last2 = w0[w0.length - 1], via = [];
       if (a.an.startsWith("X32")) via.push(V$1(-0.178, YF + 0.065, -0.135).add(last2.clone().sub(k2.kern.at(-1)).multiplyScalar(0.8)));
-      else if (a.an === "K.PE1L") via.push(V$1(-0.1, YF + 0.05, -0.16));
+      else if (a.an === "BP") via.push(V$1(-0.145, YF + 0.06, -0.2));
       else if (!k2.kern) {
         const m = last2.clone().lerp(A.a2, 0.5);
         m.y = Math.max(m.y, YF + 0.035, A.a2.y + 6e-3);
@@ -9392,15 +9880,15 @@ function buildInspektion(w, c) {
       const core = [...w0, ...via, A.a2, A.a1, A.end];
       tI.rohr(ADER[a.f], core, k2.kern ? 11e-4 : 12e-4, 5);
       huelse(a.an);
-      const nz = netzAn(a.an);
-      if (nz) ader2(nz, [...a.zu ?? k2.zu ?? [], ...pts, ...core]);
+      const nz = netzAn(a.an), zu = a.zu ?? k2.zu ?? [], frei2 = k2.id === "W15" || k2.id === "W77.5";
+      if (nz) ader2(nz, [...frei2 ? [] : zu, ...pts, ...core]);
+      if (nz && frei2 && zu.length) birnenAder(nz, zu[0]);
     });
   });
   draht("X18.4", "K.34L", "bn");
   draht("X18.4", "K.41L", "bn", 0.04);
   draht("X18.5", "K.35L", "bu");
   draht("X18.5", "K.42L", "bu", 0.04);
-  draht("X18.1", "K.PE2L", "gnye");
   draht("X6.7", "K.39L", "rt", 0.05);
   draht("X6.8", "K.40L", "rs", 0.053);
   draht("X10.7", "K.46L", "rt", 0.05);
@@ -9417,14 +9905,13 @@ function buildInspektion(w, c) {
   const zumNt = (d) => [V$1(-0.105 + d, YF + 0.034, -0.08), V$1(-0.125 + d, YF + 0.034, 5e-3)];
   draht("X19.7", "NT.L", "sw", 0, zumNt(0));
   draht("X19.9", "NT.N", "bu", 0, zumNt(4e-3));
-  draht("K.PE3L", "NT.PE", "gnye", 0.025);
-  draht("NT.P", "K.1L", "sw", 0.025);
-  draht("NT.M", "K.12L", "sw", 0.025);
+  const vorn2 = (d) => [V$1(-0.355, YF + 0.013, 0.05), V$1(-0.33, YF + 4e-3 + d, 0.058 + d), V$1(-0.1, YF + 4e-3 + d, 0.058 + d), V$1(-0.065, YF + 0.012 + d, 0.02)];
+  draht("NT.P", "K.1L", "sw", 0, vorn2(0));
+  draht("NT.M", "K.12L", "sw", 0, vorn2(3e-3));
   draht("X26.1", "TN.13", "dbu", 0.055);
   draht("X26.2", "TN.14", "dbu", 0.058);
   draht("X26.3", "TS.13", "rt", 0.061);
   draht("X26.4", "TS.14", "rt", 0.064);
-  draht("K.PE1R", "PE.B", "gnye", 0, [V$1(0.05, YF + 0.04, -0.15), V$1(0.06, YF + 0.12, -0.28)]);
   bruecke("X1.4", "X1.6");
   bruecke("X20.1", "X20.2");
   bruecke("X27.1", "X27.2", "bn");
@@ -9477,6 +9964,8 @@ function buildInspektion(w, c) {
     ["X30.14", "X12.2"],
     ["X18.1", "X19.2"],
     ["X18.1", "X21.8"],
+    ["X31.9", "X21.8"],
+    ["BP", "X18.1"],
     ["X19.2", "X19.5"],
     ["X19.5", "X19.8"]
   ];
@@ -9489,16 +9978,18 @@ function buildInspektion(w, c) {
     if (n && pins.has(`K.${id}L`)) ader2(n, [pin(`K.${id}L`).p, pin(`K.${id}R`).p]);
   }
   for (const [a, b] of [...KAMM, ["45", "38"], ["38", "PE1"], ["PE1", "PE2"], ["PE2", "PE3"]]) ader2(einNetz(`K.${a}`, `K.${b}`), [V$1(RX$1, RY + 0.012, klZ.get(a)), V$1(RX$1, RY + 0.012, klZ.get(b))]);
-  ader2("SK.4", [S15, V$1(0.25, 2.75, 0.29), S9].map(G));
+  ader2("PE.X31", [pin("BP").p, V$1(pin("BP").p.x, YF, -0.33), peB]);
+  ader2("PE.X31", [V$1(pin("BP").p.x, YF, -0.33), V$1(RX$1, YF, -0.28), V$1(RX$1, YF, klZ.get("PE1")), V$1(RX$1, RY + 0.012, klZ.get("PE1"))]);
+  birnenAder("SK.4", S15, S9);
+  for (const [i, x] of [-0.3, -0.27].entries()) tW.add(MANTEL.hk, new THREE.TorusGeometry(0.075, 6e-3, 6, 28).rotateX(Math.PI / 2).translate(x, -0.21 - i * 0.013, 0.55));
+  for (const z of [0.475, 0.625]) tW.box(M2.weiss, -0.285, -0.216, z, 4e-3, 0.032, 0.02);
   tW.box(M2.galv, 0.25, -0.395, -0.618, 0.045, 0.09, 4e-3);
   tW.box(M2.galv, 0.25, -0.352, -0.6, 0.045, 4e-3, 0.04);
   tW.add(M2.schwarz, new THREE.TorusGeometry(0.0125, 3e-3, 6, 20).rotateX(Math.PI / 2).translate(0.25, -0.43, -0.6));
   tW.box(M2.galv, 0.25, -0.43, -0.612, 8e-3, 8e-3, 0.012);
-  tW.add(M2.schwarz, new THREE.TorusGeometry(0.0125, 3e-3, 6, 20).rotateY(Math.PI / 2).translate(0.47, -0.363, -0.6));
-  tW.box(M2.galv, 0.47, -0.3555, -0.6, 0.01, 0.011, 0.03);
-  for (const x of [-0.24, -0.21]) {
-    tK.add(M2.gummi, new THREE.TorusGeometry(75e-4, 3e-3, 6, 16).rotateX(Math.PI / 2).translate(x, ROOF + 15e-4, -0.4085));
-    tK.cyl(M2.loch, x, ROOF + 2e-4, -0.4085, 65e-4, 4e-4, "y", 14);
+  for (const x of [-0.24, -0.225, -0.21]) {
+    tK.add(M2.gummi, new THREE.TorusGeometry(55e-4, 19e-4, 6, 16).rotateX(Math.PI / 2).translate(x, ROOF + 15e-4, -0.4085));
+    tK.cyl(M2.loch, x, ROOF + 2e-4, -0.4085, 5e-3, 4e-4, "y", 14);
   }
   const s192 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.042, 0.035), std2(9343382, 0.5));
   s192.position.set(0.44, 2.541 + 0.021, 0);
@@ -9514,12 +10005,26 @@ function buildInspektion(w, c) {
     g.closed = !g.closed;
     w.act.toast(g.closed ? "Stütze eingeklappt: S192 geschlossen" : "Stütze ausgeklappt: S192 offen");
   }, info: () => w.gliedInfo("S192") });
-  tW.box(M2.schwarz, -0.712, 2.26, 0.1, 0.025, 0.1, 0.035);
-  tW.box(M2.galv, -0.6875, 2.26, 0.1, 0.025, 0.04, 3e-3);
-  ziel(c, -0.712, 2.26, 0.1, 0.03, 0.105, 0.04, { label: "Positionsgeber (Magnetband)", info: () => ({
+  const GX = -0.8, GZ = -0.485;
+  for (const s of [-1, 1]) {
+    tW.box(M2.zinn, GX + s * 775e-5, 2.24, GZ, 0.0115, 0.247, 0.054);
+    tW.box(M2.galv, GX + s * 0.0136, 2.24, GZ, 5e-4, 0.241, 3e-3);
+  }
+  tW.box(M2.zinn, GX, 2.24, GZ + 0.013, 45e-4, 0.247, 0.028);
+  for (const y of [2.116, 2.364]) {
+    for (const s of [-1, 1]) {
+      tW.box(M2.gelb, GX + s * 3e-3, y, GZ - 0.015, 2e-3, 4e-3, 0.02);
+      for (const z of [GZ - 0.023, GZ + 0.023]) tW.cyl(M2.schwarz, GX + s * 95e-4, y + (y > 2.2 ? 5e-4 : -5e-4), z, 22e-4, 2e-3, "y", 8);
+    }
+  }
+  tW.cyl(M2.zinn, GX, 2.372, GZ + 0.013, 75e-4, 0.016, "y", 12);
+  tW.box(M2.weiss, GX + 0.0141, 2.29, GZ + 3e-3, 4e-4, 0.09, 0.034);
+  tW.box(M2.galv, GX + 0.076, 2.3, GZ + 0.0285, 0.125, 0.06, 3e-3);
+  for (const y of [2.288, 2.312]) tW.box(M2.loch, GX + 0.09, y, GZ + 0.0302, 0.07, 7e-3, 4e-4);
+  ziel(c, GX, 2.24, GZ, 0.034, 0.25, 0.058, { label: "Positionsgeber (Magnetband)", info: () => ({
     titel: "Positionsgeber am Magnetband",
     zustand: sim2.on() ? `liest die Position: ${sim2.carY.toFixed(3)} m` : "ohne Spannung",
-    zweck: "Liest das Magnetband an der linken Schiene und meldet der Steuerung, wo die Kabine steht. Die Leitung geht an X25 im Inspektionskasten."
+    zweck: "Das Magnetband hängt an der freien Wand zwischen Schachtlicht und Tür B und läuft durch den Schlitz. Der Geber liest es und meldet der Steuerung, wo die Kabine steht. Die Leitung geht an X25 im Inspektionskasten."
   }) });
   ziel(
     c,
@@ -9536,7 +10041,7 @@ function buildInspektion(w, c) {
     return {
       titel: "Hängekabel W1, 40 Adern mit Schirm",
       zustand: `24 V: ${v("DC.X30")}<br>Türantriebe: ${v("L.F5")}<br>Licht: ${v("L.F21")}`,
-      zweck: "Kommt vom Schaltschrank über die Steigleitung, hängt in einer Schlaufe zum Fahrkorb, ist unter dem Boden zugentlastet und läuft am Fahrkorb hoch zum Inspektionskasten. Adern X30 (24 V, Bus), X31 (230 V), X32 (Sicherheitskreis), Ader 31.9 = PE.",
+      zweck: "Kommt vom Schaltschrank über die Steigleitung, hängt in einer Schlaufe zum Fahrkorb, ist unter dem Boden zugentlastet und läuft am Fahrkorb hoch zum Inspektionskasten. Adern X30 (24 V, Bus), X31 (230 V), X32 (Sicherheitskreis), Ader 31.9 und die grün-gelbe Ader = PE.",
       blatt: "Blatt 17"
     };
   }
@@ -9591,7 +10096,7 @@ function buildInspektion(w, c) {
     ziel(innen, p.x, BY + 0.016, p.z, 0.036, 0.03, 0.02, { label: "X25 Positionsgeber (Sub-D)", info: () => ({
       titel: "X25 Positionsgeber",
       zustand: sim2.on() ? "Daten vom Magnetband kommen an" : "aus",
-      zweck: "Sub-D-Stecker mit der Leitung zum Positionsgeber am Magnetband (links am Fahrkorb)."
+      zweck: "Sub-D-Stecker mit der Leitung zum Positionsgeber am Magnetband (links am Fahrkorb). Sechs Adern in der Haube: 8 rosa und 4 grau (Daten), 7 gelb und 2 grün (Takt), 6 braun (+24 V), 3 weiß (0 V). Weiter über X30.3/15 und X30.4/16 zur FST."
     }) });
   }
   for (const [id, bu, bv, quer] of RELAIS) {
@@ -9671,18 +10176,41 @@ function buildInspektion(w, c) {
   tI.fertig(innen);
   tD.fertig(deckel2);
   innen.visible = false;
+  tW.box(M2.schwarz, 0.122, KABEL.y, 0.57, 0.03, 0.012, 0.022);
+  tW.fertig(c);
+  const kabelB = FREI$1.map((p) => {
+    const g = new THREE.Group(), t2 = new Teile(), cu = new THREE.CatmullRomCurve3(p, false, "centripetal"), L0 = cu.getLength();
+    c.add(g);
+    t2.rohr(MANTEL.gr, p, 55e-4, 8, 0.012);
+    for (let i = 0; i < 10; i++) {
+      const u = 1 - i * 9e-3 / L0, a = cu.getPointAt(u);
+      t2.stab(M2.gummi, a, cu.getPointAt(u - 6e-3 / L0), 0.0105, 10);
+    }
+    t2.fertig(g);
+    return g;
+  });
+  let lage2 = 0;
+  const birneLage = (weg2) => {
+    lage2 = weg2;
+    birne.position.copy(BIRNE[weg2]);
+    kabelB.forEach((g, i) => {
+      g.visible = i === weg2;
+    });
+    for (const { arr, lagen } of freiW) arr.splice(0, arr.length, ...lagen[weg2]);
+  };
+  birneLage(0);
   const band = new THREE.Mesh(new THREE.BufferGeometry(), gnge);
   band.userData.noHit = true;
   band.raycast = () => {
   };
   dreh.add(band);
   const bandNeu = () => {
-    const a = peB.clone().add(V$1(-4e-3, 0, 0)), b = lidStud.clone().applyAxisAngle(EX$1, -ang).add(deckel2.position), d = a.distanceTo(b);
+    const a = peB.clone(), b = lidStud.clone().applyAxisAngle(EX$1, -ang).add(deckel2.position), d = a.distanceTo(b);
     const m = a.clone().lerp(b, 0.5);
-    m.x -= 0.01;
+    m.z -= 4e-3;
     m.y -= Math.max(0, 0.17 - d) * 0.45;
     band.geometry.dispose();
-    band.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([a, a.clone().add(V$1(-0.012, 0, 0)), m, b]), 20, 22e-4, 6, false);
+    band.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([a, a.clone().add(V$1(0, 0.012, 0)), m, b]), 20, 22e-4, 6, false);
   };
   bandNeu();
   function ladeTexturen() {
@@ -9717,6 +10245,7 @@ function buildInspektion(w, c) {
   }
   function umschalten2() {
     zielW = zielW ? 0 : AUF;
+    if (zielW || !ang) birneLage(zielW ? 1 : 0);
     if (zielW && !texturen) {
       texturen = true;
       ladeTexturen();
@@ -9725,6 +10254,8 @@ function buildInspektion(w, c) {
   return {
     adern,
     kabel: pfade,
+    frei: FREI$1,
+    lage: () => lage2,
     offen(o) {
       if (o !== void 0 && (o ? !zielW : zielW)) umschalten2();
       return !!zielW;
@@ -9735,6 +10266,7 @@ function buildInspektion(w, c) {
       if (ang !== zielW) {
         ang += (zielW - ang) * Math.min(1, dt * 4.5);
         if (Math.abs(zielW - ang) < 3e-3) ang = zielW;
+        if (!ang) birneLage(0);
         deckel2.rotation.x = -ang;
         bandNeu();
       }
@@ -9798,7 +10330,7 @@ function platineTex() {
       g.fillText(id, px2(bu) + (quer ? -40 : ww / 2 + 22), py(bv));
     }
     g.font = "bold 18px Arial";
-    for (const [id, bv] of JUMPER) g.fillText(id, px2(0.25) - 34, py(bv));
+    for (const [id, bv, , bu = 0.25] of JUMPER) g.fillText(id, px2(bu) - 40, py(bv));
     for (const [, txt2, bu, bv] of LED_POS) g.fillText(txt2, px2(bu), py(bv) - 18);
     g.font = "bold 40px Arial";
     g.fillText("Alhamdan", px2(0.345), py(0.71));
@@ -9816,6 +10348,10 @@ function platineTex() {
     g.fillRect(px2(0.53) - 52, py(0.585) - 17, 104, 34);
     g.fillStyle = "#fff";
     g.fillText("AOI geprüft", px2(0.53), py(0.585));
+    g.fillStyle = "#f7f7f2";
+    g.fillRect(px2(0.545) - 30, py(0.816) - 30, 60, 60);
+    g.fillStyle = "#111";
+    for (let i = 0; i < 100; i++) if (rnd2() < 0.5) g.fillRect(px2(0.545) - 25 + i % 10 * 5, py(0.816) - 25 + Math.floor(i / 10) * 5, 5, 5);
     for (const [x, y] of [[24, 24], [W - 24, 24], [24, H - 24], [W - 24, H - 24]]) {
       g.fillStyle = "#d9b44a";
       g.beginPath();
@@ -9866,7 +10402,7 @@ function schildTex() {
       "Türkreis: X32.3 → X3.6 → S120.2 → X3.4 → X3.3 → S120.1 → X3.1 → X32.1",
       "",
       "Hängekabel: X30 = 24 V und Bus, X31 = 230 V, X32 = Sicherheitskreis,",
-      "Ader 31.9 (grün-gelb) auf Klemme PE.",
+      "PE: Ader 31.9 schwarz am Stecker, dazu grün-gelb auf der Platinenschraube.",
       "",
       "Vor Arbeiten im Kasten: Hauptschalter und F21 aus."
     ].forEach((t2, i) => g.fillText(t2, 900, 130 + i * 34));
@@ -10055,9 +10591,10 @@ function schachttuer(w, s, y, sgn) {
     f22.blech(wagen, [[-0.258, 0], [0.258, 0], [0.258, 0.146], [-0.258, 0.146]], a0, a0 + 4e-3, lochbild);
     f22.box(einstell, -0.071, 0.045, a0 - 3e-4, 0.088, 0.048, 4e-4);
     for (const u of [-0.2, 0.2]) {
-      f22.cyl(rolle, u, 0.094, a0 + 0.0125, 0.032, 0.012, "z", 28);
-      f22.cyl(M$1.galv, u, 0.094, a0 + 0.0125, 0.013, 0.014, "z", 18);
-      f22.cyl(rolle, u, 1e-3, a0 + 0.0125, 0.011, 0.012, "z", 14);
+      for (const d of [-42e-4, 42e-4]) f22.cyl(M$1.galv, u, 0.094, a0 + 0.0125 + d, 0.032, 36e-4, "z", 28);
+      f22.cyl(M$1.galv, u, 0.094, a0 + 0.0125, 0.0285, 48e-4, "z", 28);
+      f22.cyl(M$1.dark, u, 0.094, a0 + 0.0125, 0.013, 0.014, "z", 18);
+      f22.cyl(M$1.galv, u, 1e-3, a0 + 0.0125, 0.011, 0.012, "z", 14);
       f22.schraube(u, 0.094, a0, 65e-4);
       f22.schraube(u, 4e-3, a0, 5e-3);
     }
@@ -10353,14 +10890,14 @@ function schwert(w, hg, sgn) {
     fest.f.schraube(UC, v, 0.877, 4e-3);
   }
   for (const v of [0.045, 0.215]) fest.f.schraube(UC, v, 0.875, 45e-4);
-  {
-    const UR = sgn > 0 ? 0.3 : 0.12;
-    const du = UR - UC, dv = 0.338 - VW3[1], arm = fest.f.box(M$1.galv, UC + du / 2, VW3[1] + dv / 2, 0.868, Math.hypot(du, dv), 0.018, 4e-3);
-    arm.rotation.z = Math.atan2(dv, -du);
-    fest.f.box(M$1.galv, UR, 0.338, 0.86, 0.042, 0.022, 0.012);
-    for (const u of [UR - 0.012, UR + 0.012]) fest.f.schraube(u, 0.338, 0.854, 3e-3);
-  }
   verschmelzen(fest.g);
+  const UR = sgn > 0 ? 0.3 : 0.12, dvA = 0.338 - VW3[1], arm = teil(), schloss = teil();
+  arm.f.box(M$1.galv, 0, 0, 0.868, 1, 0.022, 4e-3);
+  schloss.f.box(M$1.galv, 0, 0.338, 0.86, 0.042, 0.022, 0.012);
+  for (const u of [-0.012, 0.012]) schloss.f.schraube(u, 0.338, 0.854, 3e-3);
+  schloss.f.cyl(M$1.dark, 0, 0.352, 0.8705, 0.012, 8e-3);
+  schloss.f.schraube(0, 0.352, 0.8755, 4e-3);
+  verschmelzen(schloss.g);
   const wippen = VW3.map((v) => {
     const t2 = teil();
     t2.g.position.set(-UC, v, 0);
@@ -10372,6 +10909,7 @@ function schwert(w, hg, sgn) {
   const schienen = [-1, 1].map((d) => {
     const t2 = teil();
     t2.f.box(alu, 0, 0, 0.876, 4e-3, 0.19, 0.012);
+    t2.f.box(alu, -d * 7e-3, 0, 0.8705, 0.012, 0.19, 15e-4);
     for (const e of [-1, 1]) {
       const spitze = t2.f.box(alu, -d * 65e-4, e * 0.114, 0.876, 4e-3, 0.042, 0.012);
       spitze.rotation.z = -d * e * 0.33;
@@ -10388,6 +10926,11 @@ function schwert(w, hg, sgn) {
     schienen[0].position.set(-(UC - c), 0.125 - dv, 0);
     schienen[1].position.set(-(UC + c), 0.125 + dv, 0);
     for (const g of wippen) g.rotation.z = -b;
+    const u = UR + 0.07 * (1 - r), du = u - UC;
+    schloss.g.position.x = -u;
+    arm.g.position.set(-(UC + du / 2), VW3[1] + dvA / 2, 0);
+    arm.g.rotation.z = Math.atan2(dvA, -du);
+    arm.g.scale.x = Math.hypot(du, dvA);
     const ax = -(UC - c * 0.7), ay = VW3[0] - H * Math.sin(b) * 0.7, bx = -(UC + c * 0.7), by = VW3[1] + H * Math.sin(b) * 0.7;
     feder2.position.x = ax;
     feder2.position.y = ay;
@@ -10406,11 +10949,31 @@ const DOOR_W = 1, DOOR_H = 2.1;
 const GB_X = 0.64, GB_Z = 0.27, GB_Y = TOP - 0.25;
 const FEDERN = [[-0.042, -0.025], [-0.042, 0.025], [0, -0.05], [0, 0], [0, 0.05], [0.042, -0.025], [0.042, 0.025]];
 const HK_Y = (floorY(0) + floorY(N - 1)) / 2 + 1;
-const LTG = { yt: floorY(N - 1) + 2.55, xr: CX - 0.72, xw: SX1 - 8e-3, xd: 0.86, xs: 1.75, zk: SZ + WALL + 0.04, zh: -0.6 };
-const FLACH = new THREE.Shape([new THREE.Vector2(-4e-3, -0.025), new THREE.Vector2(4e-3, -0.025), new THREE.Vector2(4e-3, 0.025), new THREE.Vector2(-4e-3, 0.025)]);
+const LTG = { yt: floorY(N - 1) + 2.55, yq: TOP - 0.6, xk: SX0 + 0.03, zd: SZ - 0.03, xd: 0.86, xs: 1.75, zk: SZ + WALL + 0.04 };
+const V3 = (x, y, z) => new THREE.Vector3(x, y, z), EX = V3(1, 0, 0), EY = V3(0, 1, 0), EZ = V3(0, 0, 1);
+const HK_X = SX0 + 0.035, HK_XF = CX - 0.5, HK_Z = 0.55;
+const HK_FEST = [V3(LTG.xk, 2, 0.89), V3(HK_X, 1.97, 0.78), V3(HK_X, 2.1, 0.69), V3(HK_X, 3, 0.69), V3(HK_X, HK_Y - 0.03, 0.69), V3(HK_X, HK_Y + 0.12, 0.685), V3(HK_X, HK_Y + 0.19, 0.62), V3(HK_X, HK_Y + 0.13, 0.555), V3(HK_X, HK_Y, HK_Z)];
+const HK_KORB = [V3(HK_XF, -0.46, HK_Z), V3(HK_XF, -0.385, HK_Z), V3(HK_XF + 0.035, -0.35, HK_Z), V3(HK_XF + 0.07, -0.385, HK_Z), V3(HK_XF + 0.07, -0.56, HK_Z), V3(-0.42, -0.612, 0.46), V3(-0.3, -0.612, 0.1), V3(-0.28, -0.612, -0.12), V3(0.18, -0.612, -0.5), V3(0.24, -0.575, -0.585), V3(0.25, -0.5, -0.6)];
 function haengekabel$1(carY) {
-  const yl = (HK_Y + carY - 0.5 - 9.7) / 2, V2 = (x, y) => new THREE.Vector3(x, y, -0.6);
-  return [V2(0.7, HK_Y), V2(0.61, yl + 0.4), V2(0.61, yl + 0.14), V2(0.47, yl), V2(0.33, yl + 0.14), V2(0.32, yl + 0.4), V2(CX + 0.3, carY - 0.5)];
+  const yl = (HK_Y + carY - 0.5 - 9.7) / 2, V2 = (x, y) => V3(x, y, HK_Z), xm = (HK_X + HK_XF) / 2, r = xm - HK_X;
+  return [V2(HK_X, HK_Y), V2(HK_X, yl + r), V2(xm - r * 0.707, yl + r * 0.293), V2(xm, yl), V2(xm + r * 0.707, yl + r * 0.293), V2(HK_XF, yl + r), V2(HK_XF, carY - 0.46)];
+}
+function flachkabel(pts, n, breite) {
+  const c = new THREE.CatmullRomCurve3(pts), pos = [], P = [];
+  for (let i = 0; i <= n; i++) {
+    const p = c.getPoint(i / n), T2 = c.getTangent(i / n), b = breite(i / n).clone().addScaledVector(T2, -breite(i / n).dot(T2)).normalize(), d = T2.cross(b).multiplyScalar(4e-3);
+    b.multiplyScalar(0.025);
+    P.push([[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([u, v]) => p.clone().addScaledVector(b, u).addScaledVector(d, v)));
+  }
+  for (let i = 0; i < n; i++) for (let k2 = 0; k2 < 4; k2++) {
+    const a = P[i][k2], b = P[i][(k2 + 1) % 4], e = P[i + 1][k2], f2 = P[i + 1][(k2 + 1) % 4];
+    for (const q of [a, b, f2, a, f2, e]) pos.push(q.x, q.y, q.z);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3 * 2), 2));
+  g.computeVertexNormals();
+  return g;
 }
 const ROPE_L = CX - 0.66, ROPE_R = 0.59, CAR_PR = 0.1, CAR_RZ = -0.22;
 const SHEAVE_R = 0.12, SH_Y = TOP - 0.3, SH_X = ROPE_R + SHEAVE_R, CW_X = 0.78, CW_PR = 0.12, CW_PY = 2.93, CW_PZ = 0;
@@ -10437,7 +11000,6 @@ class Bogen extends THREE.Curve {
     return o.copy(this.c).addScaledVector(this.u, this.r * Math.cos(a)).addScaledVector(this.v, this.r * Math.sin(a));
   }
 }
-const V3 = (x, y, z) => new THREE.Vector3(x, y, z), EX = V3(1, 0, 0), EY = V3(0, 1, 0), EZ = V3(0, 0, 1);
 const _a$2 = V3(0, 0, 0), _b$1 = V3(0, 0, 0), _d = V3(0, 0, 0), _s = V3(1, 1, 1), _q = new THREE.Quaternion(), _m = new THREE.Matrix4();
 const seilTube = (c, n) => new THREE.TubeGeometry(c, n, 35e-4, 6, false);
 function verschmelzen(g) {
@@ -10688,6 +11250,10 @@ const M$1 = {
   blueCable: new THREE.MeshStandardMaterial({ color: 3108816, roughness: 0.6 }),
   dark: new THREE.MeshStandardMaterial({ color: 3816512, roughness: 0.7 }),
   black: new THREE.MeshStandardMaterial({ color: 1381653, roughness: 0.6 }),
+  kanal: new THREE.MeshStandardMaterial({ color: 9343380, roughness: 0.6 }),
+  // Kabelkanäle im Schacht
+  puffer: new THREE.MeshStandardMaterial({ color: 15128972, roughness: 0.55 }),
+  // blassgelber Kunststoff, auch die Ölschwämme
   grey: new THREE.MeshStandardMaterial({ color: 14211284, roughness: 0.6 }),
   bordeaux: new THREE.MeshStandardMaterial({ color: 5902368, roughness: 0.4 }),
   green: new THREE.MeshStandardMaterial({ color: 3116858, roughness: 0.5 }),
@@ -10757,8 +11323,8 @@ class World {
     __publicField(this, "s77Head");
     __publicField(this, "roofStopHead");
     __publicField(this, "inspHandle");
-    __publicField(this, "seile");
-    // gerade Seilstücke, 4 je Seil (siehe update)
+    __publicField(this, "seile", []);
+    // gerade Seilstücke: je Strang (siehe update) ein Satz, damit seine Textur eigens läuft
     __publicField(this, "dirt", []);
     __publicField(this, "stones", []);
     /** Türstopper je Etage und Platz: der Gummiklotz und der gelbe Platz, der leuchtet, solange man ihn in der Hand hat */
@@ -10812,6 +11378,7 @@ class World {
     __publicField(this, "schrank");
     // neu: Adern nach Abziehen/Umstecken neu zeichnen; tot: Klemmen ohne Spannung (abgetrennt)
     __publicField(this, "klemmeUse");
+    __publicField(this, "dreh", new THREE.Quaternion());
     this.sim = sim2;
     this.act = act;
     this.scene.background = new THREE.Color(1118740);
@@ -10896,15 +11463,16 @@ class World {
     (_a3 = obj.userData).anker ?? (_a3.anker = key2);
     return obj;
   }
-  /** gerades Seilstück i (Instanz) von a nach b */
-  seil(i, ax, ay, az, bx, by, bz) {
+  /** gerades Stück von Seil k im Strang von a nach b; die Drehung um die Achse versetzt die Marken von Seil zu Seil. Gibt die Länge zurück */
+  seil(strang, k2, ax, ay, az, bx, by, bz) {
     _a$2.set(ax, ay, az);
     _b$1.set(bx, by, bz);
     _d.subVectors(_b$1, _a$2);
     const l = Math.max(1e-3, _d.length());
-    _q.setFromUnitVectors(EY, _d.divideScalar(l));
+    _q.setFromUnitVectors(EY, _d.divideScalar(l)).multiply(this.dreh.setFromAxisAngle(EY, k2 * 2.4));
     _m.compose(_a$2.add(_b$1).multiplyScalar(0.5), _q, _s.set(1, l, 1));
-    this.seile.setMatrixAt(i, _m);
+    this.seile[strang].setMatrixAt(k2, _m);
+    return l;
   }
   punkt(parent, x, y, z) {
     const o = new THREE.Object3D();
@@ -11090,14 +11658,15 @@ class World {
     }
     const railH = TOP - 0.3, rg = new THREE.Group();
     s.add(rg);
+    const trapez = (f2, d) => new THREE.ExtrudeGeometry(new THREE.Shape([[-0.02, -0.0175], [0.02, -0.0175], [0.0275, -8e-3], [0.0275, 8e-3], [0.02, 0.0175], [-0.02, 0.0175], [-0.0275, 8e-3], [-0.0275, -8e-3]].map(([a, b]) => new THREE.Vector2(a * f2, b * f2))), { depth: d, bevelEnabled: false });
+    const kg = trapez(1, 0.01), kr = trapez(0.72, 0.012);
     const klemme2 = (x, y, z, ax, aus) => {
-      if (ax === "x") {
-        this.box(rg, M$1.galv, x, y, z, 0.018, 0.04, 0.03);
-        this.cyl(rg, M$1.galv, x + aus * 0.012, y, z + Math.sign(z) * 6e-3, 9e-3, 8e-3, "x", 6);
-      } else {
-        this.box(rg, M$1.galv, x, y, z, 0.03, 0.04, 0.018);
-        this.cyl(rg, M$1.galv, x + Math.sign(x - 0.78) * 6e-3, y, z + aus * 0.012, 9e-3, 8e-3, "z", 6);
-      }
+      const k2 = new THREE.Group();
+      k2.position.set(x, y, z);
+      k2.rotation.y = ax === "x" ? aus * Math.PI / 2 : aus > 0 ? 0 : Math.PI;
+      k2.scale.setScalar(ax === "x" ? 1 : 0.62);
+      rg.add(k2);
+      k2.add(new THREE.Mesh(kg, M$1.galv), new THREE.Mesh(kr, M$1.motorAlu));
     };
     const kab = [];
     for (const [xm, inn] of [[CX - 0.72, 1], [CX + 0.69, -1]]) {
@@ -11118,43 +11687,156 @@ class World {
       this.box(rg, M$1.railBlank, 0.78, cwH / 2, z + (z < 0 ? 0.03 : -0.03), 55e-4, cwH, 0.02);
     }
     const [fbL] = kab[0], [fbR] = kab[1];
-    for (let y = 1.2; y < TOP - 0.5; y += 2.5) {
-      this.box(rg, M$1.blue, SX0 + 4e-3, y, 0, 8e-3, 0.16, 0.16);
-      for (const z of [-0.05, 0.05]) this.cyl(rg, M$1.galv, SX0 + 0.012, y, z, 0.012, 0.01, "x", 6);
-      const xa = SX0 + 8e-3, xb = fbL - 8e-3, la = xb - xa;
-      this.box(rg, M$1.blue, (xa + xb) / 2, y, 0.035, la, 0.1, 6e-3);
-      for (const dy2 of [-0.047, 0.047]) this.box(rg, M$1.blue, (xa + xb) / 2, y + dy2, 0.017, la, 6e-3, 0.042);
-      this.box(rg, M$1.dark, (xa + xb) / 2, y, 0.0385, la * 0.6, 0.014, 1e-3);
-      for (const x of [xa + la * 0.35, xa + la * 0.65]) this.cyl(rg, M$1.galv, x, y, 0.042, 9e-3, 8e-3, "z", 6);
-      this.box(rg, M$1.blue, fbL - 4e-3, y, 0, 8e-3, 0.12, 0.16);
-      for (const z of [-0.055, 0.055]) klemme2(fbL + 9e-3, y, z, "x", 1);
+    for (let y = 0.15, i = 0; y < TOP - 0.5; y = 1.2 + 2.5 * i++) {
+      for (const x of [SX0 + 1e-3, SX1 - 1e-3]) this.box(rg, M$1.dark, x, y, 0, 2e-3, 0.03, 1);
+      const xa = SX0 + 2e-3, xb = fbL - 8e-3;
+      for (const sz of [-1, 1]) {
+        this.box(rg, M$1.blue, xa + 4e-3, y, sz * 0.12, 8e-3, 0.1, 0.08);
+        this.cyl(rg, M$1.galv, xa + 95e-4, y, sz * 0.125, 0.02, 3e-3, "x", 20);
+        this.cyl(rg, M$1.galv, xa + 0.016, y, sz * 0.125, 0.0115, 0.01, "x", 6);
+        this.cyl(rg, M$1.galv, xa + 0.03, y, sz * 0.125, 6e-3, 0.02, "x", 8);
+        this.box(rg, M$1.blue, (xa + xb) / 2, y, sz * 0.082, xb - xa, 0.1, 7e-3);
+        klemme2(fbL + 4e-3, y, sz * 0.055, "x", 1);
+      }
+      this.box(rg, M$1.blue, fbL - 4e-3, y, 0, 8e-3, 0.12, 0.171);
       for (const z of [-0.4325, 0.4325]) {
         this.box(rg, M$1.blue, (fbR + SX1) / 2, y, z, SX1 - fbR, 0.08, 0.02);
         this.box(rg, M$1.blue, SX1 - 4e-3, y, z + Math.sign(z) * 0.03, 8e-3, 0.14, 0.08);
         this.cyl(rg, M$1.galv, SX1 - 0.012, y, z + Math.sign(z) * 0.045, 0.012, 0.01, "x", 6);
-        for (const x of [0.745, 0.815]) klemme2(x, y, z - Math.sign(z) * 0.019, "z", -Math.sign(z));
+        for (const x of [0.745, 0.815]) klemme2(x, y, z - Math.sign(z) * 0.012, "z", -Math.sign(z));
       }
       this.box(rg, M$1.blue, fbR + 6e-3, y, 0, 0.012, 0.12, 0.885);
-      for (const z of [-0.055, 0.055]) klemme2(fbR - 9e-3, y, z, "x", -1);
+      for (const z of [-0.3, -0.17, 0.17, 0.3]) this.box(rg, M$1.dark, fbR - 5e-4, y, z, 1e-3, 0.014, 0.05);
+      for (const z of [-0.055, 0.055]) klemme2(fbR - 4e-3, y, z, "x", -1);
     }
     verschmelzen(rg);
+    const lg = new THREE.Group(), lz = -0.4;
+    s.add(lg);
     for (let y = 2.5; y < TOP; y += 3) {
-      this.ankern("E72", this.cyl(s, this.schachtLicht, SX0 + 0.04, y, -0.4, 0.035, 1.2));
-      this.cyl(s, M$1.grey, SX0 + 0.04, y, -0.4, 0.045, 0.06).position.y = y + 0.62;
+      this.box(lg, M$1.grey, SX0 + 0.018, y, lz, 0.036, 1.27, 0.09);
+      const w = new THREE.Mesh(new RoundedBoxGeometry(0.056, 1.25, 0.1, 2, 0.026), this.schachtLicht);
+      w.position.set(SX0 + 0.062, y, lz);
+      lg.add(w);
+      for (const d of [-0.633, 0.633]) this.box(lg, M$1.grey, SX0 + 0.045, y + d, lz, 0.07, 0.024, 0.07);
+      this.ankern("E72", this.punkt(s, SX0 + 0.062, y, lz));
+      if (y + 3 > TOP) continue;
+      this.cyl(lg, M$1.white, SX0 + 0.012, y + 1.5, lz, 4e-3, 1.74, "y", 6);
+      this.box(lg, M$1.white, SX0 + 0.02, y + 1.2, lz, 0.032, 0.09, 0.036);
+      for (const d of [0.9, 1.6, 2.1]) this.box(lg, M$1.grey, SX0 + 9e-3, y + d, lz, 0.018, 0.012, 0.022);
     }
+    verschmelzen(lg);
+    lg.traverse((o) => {
+      o.userData.anker = "E72";
+    });
     for (const y of [2.5, 9, 15.5]) {
       const l = new THREE.PointLight(16774368, 14, 12, 1.5);
-      l.position.set(SX0 + 0.14, y, -0.12);
+      l.position.set(SX0 + 0.16, y, lz);
       s.add(l);
       this.schachtLampen.push(l);
     }
-    this.box(s, M$1.black, CX - 0.68, railH / 2, 0.1, 2e-3, railH, 0.01);
-    for (const y of [floorY(0) + 0.3, floorY(N - 1) + 1.2]) this.ankern("B24", this.punkt(s, CX - 0.66, y, 0.12));
+    const bg = new THREE.Group(), bx = CX - 0.75, bz = -0.5;
+    s.add(bg);
+    this.box(bg, M$1.black, bx, (0.31 + TOP - 0.06) / 2, bz, 2e-3, TOP - 0.37, 0.01);
+    for (const [y, u] of [[TOP - 15e-4, -1], [15e-4, 1]]) {
+      this.box(bg, M$1.galv, bx + 0.065, y, bz, 0.13, 3e-3, 0.04);
+      this.box(bg, M$1.dark, bx + 0.075, y + u * 18e-4, bz, 0.075, 8e-4, 0.01);
+      this.cyl(bg, M$1.galv, bx + 0.075, y + u * 3e-3, bz, 0.011, 2e-3, "y", 18);
+      this.cyl(bg, M$1.galv, bx + 0.075, y + u * 7e-3, bz, 7e-3, 6e-3, "y", 6);
+      this.box(bg, M$1.galv, bx, y + u * 0.024, bz, 3e-3, 0.048, 0.04);
+    }
+    this.box(bg, M$1.galv, bx, TOP - 0.055, bz, 0.012, 0.022, 0.016);
+    this.cyl(bg, M$1.feder, bx, 0.105, bz, 0.012, 0.12, "y", 14);
+    this.box(bg, M$1.galv, bx, 0.24, bz, 2e-3, 0.15, 0.018);
+    this.box(bg, M$1.dark, bx, 0.27, bz, 24e-4, 0.03, 6e-3);
+    this.box(bg, M$1.white, bx, 0.306, bz, 7e-3, 6e-3, 0.016);
+    verschmelzen(bg);
+    bg.traverse((o) => {
+      o.userData.noHit = true;
+    });
+    for (const y of [floorY(0) + 0.3, floorY(N - 1) + 1.2]) this.ankern("B24", this.punkt(s, bx, y, bz));
     this.ankern("E123", this.punkt(s, CX - 0.74, 0.35, 0.06));
   }
   // ---------- Etagen (Flure) ----------
   buildFloors() {
-    const s = this.scene;
+    const s = this.scene, PB = 0.15, PS = 0.17;
+    const bild2 = (w, h, draw) => new THREE.MeshStandardMaterial({ map: canvas$1(w, h, draw), transparent: true, roughness: 0.5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
+    const kopfe = (g, w, h) => {
+      g.fillStyle = "#6d6f70";
+      for (const x of [14, w - 14]) for (const y of [14, h - 14]) {
+        g.beginPath();
+        g.arc(x, y, 5, 0, 7);
+        g.fill();
+      }
+    };
+    const rufBild = [true, false].map((brand) => bild2(200, 530, (g) => {
+      kopfe(g, 200, 530);
+      g.fillStyle = "#f4f4f0";
+      g.beginPath();
+      g.arc(100, 75, 42, 0, 7);
+      g.fill();
+      g.fillStyle = "#1a1a1a";
+      g.fillRect(74, 56, 26, 40);
+      g.fillStyle = "#f4f4f0";
+      g.fillRect(86, 58, 2, 36);
+      g.fillStyle = "#c8102e";
+      g.beginPath();
+      g.moveTo(118, 50);
+      g.quadraticCurveTo(136, 74, 126, 92);
+      g.quadraticCurveTo(118, 100, 110, 92);
+      g.quadraticCurveTo(102, 76, 118, 50);
+      g.fill();
+      g.strokeStyle = "#c8102e";
+      g.lineWidth = 9;
+      g.beginPath();
+      g.arc(100, 75, 42, 0, 7);
+      g.moveTo(70, 45);
+      g.lineTo(130, 105);
+      g.stroke();
+      g.textAlign = "center";
+      g.fillStyle = brand ? "#c8102e" : "#333";
+      g.font = "bold 20px Arial";
+      g.fillText(brand ? "Brandfall" : "Aufzug", 100, 212);
+      g.font = "18px Arial";
+      g.fillText("Aus     Ein", 100, 236);
+      g.fillStyle = "#a9a498";
+      g.beginPath();
+      g.arc(100, 268, 20, 0, 7);
+      g.fill();
+      g.fillRect(90, 280, 20, 38);
+      g.fillStyle = "#222";
+      g.fillRect(97, 256, 6, 24);
+    }));
+    const anzBild = bild2(200, 560, (g) => {
+      kopfe(g, 200, 560);
+      g.fillStyle = "#050505";
+      g.fillRect(33, 213, 134, 134);
+    });
+    const service = bild2(160, 220, (g) => {
+      g.fillStyle = "#cfd2d6";
+      g.fillRect(0, 0, 160, 220);
+      g.strokeStyle = "#26418f";
+      g.lineWidth = 3;
+      g.strokeRect(8, 8, 144, 204);
+      g.textAlign = "center";
+      g.fillStyle = "#26418f";
+      g.font = "bold 20px Arial";
+      g.fillText("ALHAMDAN", 80, 44);
+      g.font = "11px Arial";
+      ["Aufzugservice rund um die Uhr", "Bei Störungen bitte die", "Anlagennummer nennen:"].forEach((t2, i) => g.fillText(t2, 80, 70 + i * 16, 136));
+      g.fillStyle = "#fff";
+      g.fillRect(30, 114, 100, 18);
+      g.fillRect(22, 158, 116, 42);
+      g.fillStyle = "#222";
+      g.font = "bold 14px Arial";
+      g.fillText("LIFTSIM 01", 80, 128);
+      g.font = "11px Arial";
+      g.fillText("Aufzugswärter:", 80, 150);
+      g.textAlign = "left";
+      g.fillText("Name: ____________", 26, 174);
+      g.fillText("Tel.: ______________", 26, 192);
+    });
+    const platten = new THREE.Group();
+    s.add(platten);
     for (let k2 = 0; k2 < N; k2++) {
       const sgn = sideOf(k2) === "A" ? 1 : -1, y = floorY(k2);
       const z0 = sgn * (SZ + WALL), z1 = sgn * 6.5, zm = (z0 + z1) / 2, len = Math.abs(z1 - z0);
@@ -11176,9 +11858,9 @@ class World {
       };
       wallFace(-3.5, SX0 - WALL, y, y + 2.8);
       wallFace(SX1 + WALL, 3.5, y, y + 2.8);
-      wallFace(SX0 - WALL, CX - DOOR_W / 2 - 0.1, y, y + 2.8);
-      wallFace(CX + DOOR_W / 2 + 0.1, SX1 + WALL, y, y + 2.8);
-      wallFace(CX - DOOR_W / 2 - 0.1, CX + DOOR_W / 2 + 0.1, y + DOOR_H + 0.1, y + 2.8);
+      wallFace(SX0 - WALL, CX - DOOR_W / 2 - PB, y, y + 2.8);
+      wallFace(CX + DOOR_W / 2 + PB, SX1 + WALL, y, y + 2.8);
+      wallFace(CX - DOOR_W / 2 - PB, CX + DOOR_W / 2 + PB, y + DOOR_H + PS, y + 2.8);
       for (const zp of [1.5625, 3.4375]) this.box(room, M$1.led, 0.3125, y + 2.795, sgn * zp, 0.6, 0.01, 0.6);
       const l = new THREE.PointLight(16775408, 8, 10, 1.5);
       l.position.set(0, y + 2.5, sgn * 3);
@@ -11277,12 +11959,20 @@ class World {
         o.userData.noHit = true;
       });
       const zz = sgn * (SZ + WALL + 5e-3);
-      this.box(room, M$1.steel, CX - DOOR_W / 2 - 0.049, y + DOOR_H / 2 + 0.05, zz, 0.102, DOOR_H + 0.1, 0.03);
-      this.box(room, M$1.steel, CX + DOOR_W / 2 + 0.049, y + DOOR_H / 2 + 0.05, zz, 0.102, DOOR_H + 0.1, 0.03);
-      this.box(room, M$1.steel, CX, y + DOOR_H + 0.0485, zz, DOOR_W + 0.198, 0.101, 0.029);
+      for (const d of [-1, 1]) this.box(room, M$1.steel, CX + d * (DOOR_W / 2 + PB / 2 - 1e-3), y + (DOOR_H + PS) / 2, zz, PB + 2e-3, DOOR_H + PS, 0.03);
+      this.box(room, M$1.steel, CX, y + DOOR_H + PS / 2 - 1e-3, zz, DOOR_W - 6e-3, PS, 0.029);
       for (const dx of [-1, 1]) this.box(room, M$1.leibung, CX + dx * (DOOR_W / 2 - 15e-4), y + DOOR_H / 2, sgn * (SZ + WALL / 2), 2e-3, DOOR_H, WALL).userData.keinWurf = true;
       this.box(room, M$1.leibung, CX, y + DOOR_H - 15e-4, sgn * (SZ + WALL / 2), DOOR_W, 2e-3, WALL).userData.keinWurf = true;
       this.box(s, M$1.galv, CX, y - 0.018, sgn * (SZ + 0.07), DOOR_W + 0.1, 0.04, 0.26, true);
+      const sx0 = CX - DOOR_W / 2 - 0.05, sx1 = SX1 - 0.02, sx2 = CX + DOOR_W / 2 + 0.05;
+      this.box(s, M$1.galv, (sx2 + sx1) / 2, y - 0.018, sgn * (SZ - 0.0305), sx1 - sx2, 0.04, 0.059);
+      if (k2) {
+        const po = y - 0.4, pu = k2 > 1 ? floorY(k2 - 2) + DOOR_H + 0.39 : 0.5, h = po - pu;
+        for (const d of [-1, 1]) {
+          this.box(platten, M$1.grey, CX + d * 0.301, (po + pu) / 2, sgn * (SZ - 6e-3), 0.599, h, 0.012);
+          for (let i = 0; i <= 3; i++) for (const x of [0.03, 0.57]) this.cyl(platten, M$1.black, CX + d * x, pu + 0.04 + i * (h - 0.08) / 3, sgn * (SZ - 0.0125), 5e-3, 2e-3, "z", 8);
+        }
+      }
       const tuer = schachttuer(this, s, y, sgn), { slow, fast, hebel, lock: lock2 } = tuer;
       const nr = String(k2).padStart(2, "0");
       const doorHit = {
@@ -11321,7 +12011,7 @@ class World {
           zweck: "Schon kleine Steinchen in der Nut verhindern, dass die Tür zugeht. Dann fehlt der Sperrmittelkontakt."
         })
       });
-      for (const zn of [SZ - 0.05, SZ - 0.015]) this.box(s, M$1.black, CX, y + 25e-4, sgn * zn, DOOR_W + 0.1, 1e-3, 0.012).userData.immer = true;
+      for (const zn of [SZ - 0.05, SZ - 0.015]) this.box(s, M$1.black, (sx0 + sx1) / 2, y + 25e-4, sgn * zn, sx1 - sx0, 1e-3, 0.012).userData.immer = true;
       const G2 = 0.0245, plaetze = [["links", Sim.STOPPER.links - 0.51 - G2], ["rechts", Sim.STOPPER.rechts - 0.51 - G2]];
       if (k2 === 0) plaetze.push(["mitte", 0.01 + Sim.STOPPER.mitte + G2]);
       const ab = { links: "geht wieder zu", rechts: "geht wieder ganz zu", mitte: "lässt sich wieder öffnen" };
@@ -11350,16 +12040,27 @@ class World {
         stein.visible = platz.visible = false;
         this.stopperObj[k2][seite] = { stein, platz };
       }
-      this.cyl(room, M$1.black, CX - 0.36, y + DOOR_H + 0.05, zz + sgn * 0.02, 0.012, 0.01, "z");
-      const pz = zf + sgn * 0.01, ry = sgn > 0 ? 0 : Math.PI, jx = CX + DOOR_W / 2 + 0.049, jz = zz + sgn * 0.0155;
-      const plate = this.box(room, M$1.steel, jx, y + 1.05, jz + sgn * 1e-3, 0.06, 0.13, 2e-3);
-      const btn = this.taste(room, jx, y + 1.03, jz + sgn * 15e-4, ry, 0.016, "▲▼", () => this.sim.calls.has(k2), { label: "Außenruf", ruf: k2, use: () => {
+      this.hit(this.cyl(room, M$1.galv, CX - 0.36, y + DOOR_H - 4e-3, sgn * (SZ + 0.03), 0.0125, 4e-3), doorHit);
+      this.hit(this.cyl(room, M$1.black, CX - 0.36, y + DOOR_H - 45e-4, sgn * (SZ + 0.03), 8e-3, 4e-3), doorHit);
+      const pz = zf + sgn * 0.01, ry = sgn > 0 ? 0 : Math.PI, jx = CX + DOOR_W / 2 + PB / 2, jz = zz + sgn * 0.0155, ya = y + 1.8;
+      const flach = (mat, x, yy, w, h, dz) => {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+        m.position.set(x, yy, jz + sgn * dz);
+        m.rotation.y = ry;
+        m.userData.noHit = true;
+        room.add(m);
+      };
+      const plate = this.box(room, M$1.motorAlu, jx, y + 1.08, jz + sgn * 1e-3, 0.1, 0.265, 2e-3);
+      flach(rufBild[k2 ? 1 : 0], jx, y + 1.08, 0.1, 0.265, 22e-4);
+      this.box(room, M$1.motorAlu, jx, ya, jz + sgn * 1e-3, 0.1, 0.28, 2e-3);
+      flach(anzBild, jx, ya, 0.1, 0.28, 22e-4);
+      if (sgn < 0) flach(service, 2 * CX - jx, y + 1.65, 0.08, 0.11, 8e-4);
+      const btn = this.taste(room, jx, y + 1, jz + sgn * 25e-4, ry, 0.016, k2 === 0 ? "▲" : k2 === N - 1 ? "▼" : "▲▼", () => this.sim.calls.has(k2), { label: "Außenruf", ruf: k2, use: () => {
         if (!this.sim.call(k2, true)) this.act.toast("Ruf wird nicht angenommen.");
       } });
-      this.box(room, M$1.black, jx, y + DOOR_H - 0.12, jz + sgn * 3e-4, 0.085, 0.045, 6e-4);
       this.hit(plate, btn.userData.hit);
       const kleb = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.05), this.aufkleberMat);
-      kleb.position.set(jx, y + 1.035, jz + sgn * 0.013);
+      kleb.position.set(jx, y + 1.005, jz + sgn * 0.014);
       kleb.rotation.y = ry;
       room.add(kleb);
       kleb.visible = false;
@@ -11370,12 +12071,11 @@ class World {
         this.act.toast("Aufkleber an allen Etagen abgezogen.");
       } });
       const c = document.createElement("canvas");
-      c.width = 128;
-      c.height = 64;
+      c.width = c.height = 128;
       const tex2 = new THREE.CanvasTexture(c);
       tex2.colorSpace = THREE.SRGBColorSpace;
-      const ind = new THREE.Mesh(new THREE.PlaneGeometry(0.075, 0.0375), new THREE.MeshBasicMaterial({ map: tex2 }));
-      ind.position.set(jx, y + DOOR_H - 0.12, jz + sgn * 8e-4);
+      const ind = new THREE.Mesh(new THREE.PlaneGeometry(0.064, 0.064), new THREE.MeshBasicMaterial({ map: tex2 }));
+      ind.position.set(jx, ya, jz + sgn * 3e-3);
       ind.rotation.y = ry;
       room.add(ind);
       this.indicators.push({ ctx: c.getContext("2d"), tex: tex2, last: "" });
@@ -11386,6 +12086,10 @@ class World {
       this.label(room, ["Treppenhaus"], 2.2, y + 2.3, z1 - sgn * 0.14, 0.6, 0.12, sgn > 0 ? Math.PI : 0, "#2f8f3a", "#fff");
       this.hit(st, { label: "Treppenhaus (Etage wählen)", use: () => this.act.stairs(k2) });
     }
+    verschmelzen(platten);
+    platten.traverse((o) => {
+      o.userData.noHit = true;
+    });
   }
   // ---------- Kabine ----------
   buildCar() {
@@ -11479,6 +12183,7 @@ class World {
       this.box(c, M$1.steel, (x0 + CX - DOOR_W / 2) / 2, 1.1, z, CX - DOOR_W / 2 - x0, 2.2, 0.04, true, true);
       this.box(c, M$1.steel, (x1 + CX + DOOR_W / 2) / 2, 1.1, z, x1 - CX - DOOR_W / 2, 2.2, 0.04, true, true);
       this.box(c, M$1.galv, CX, -0.018, sgn * (D / 2 + 0.015), DOOR_W + 0.1, 0.04, 0.07);
+      for (const a of [0.835, 0.865]) this.box(c, M$1.dark, CX, 22e-4, sgn * a, DOOR_W + 0.1, 8e-4, 9e-3);
     }
     for (const [xw, si] of [[x0 + 0.081, 1], [x1 - 0.081, -1]]) {
       for (const dz of [-0.47, -0.16, 0.16, 0.47]) this.box(c, M$1.dark, xw, 1.1, dz, 2e-3, 2.2, 4e-3);
@@ -11529,7 +12234,7 @@ class World {
       this.hit(spot, lampHit);
       this.carSpots.push(spot);
     }
-    const panel2 = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.2, D - 0.2), new THREE.MeshStandardMaterial({ color: 15263976, roughness: 0.5 }));
+    const panel2 = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.2, D - 0.2), new THREE.MeshStandardMaterial({ color: 7632763, roughness: 0.4, metalness: 0.55 }));
     panel2.rotation.x = Math.PI / 2;
     panel2.position.set(CX, 2.198, 0);
     c.add(panel2);
@@ -11555,7 +12260,7 @@ class World {
     ktex.colorSpace = THREE.SRGBColorSpace;
     const kind = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.055), new THREE.MeshBasicMaterial({ map: ktex }));
     kind.rotation.y = -Math.PI / 2;
-    kind.position.set(tx2 - 7e-3, 1.82, tz);
+    kind.position.set(tx2 - 7e-3, 1.875, tz);
     tab.add(kind);
     this.indicators.push({ ctx: kc.getContext("2d"), tex: ktex, last: "" });
     const rows = [[5, 4], [3, 2], [1, 0]];
@@ -11564,7 +12269,7 @@ class World {
         this.taste(
           tab,
           tx2 - 5e-3,
-          1.22 - r * 0.08,
+          1.24 - r * 0.08 - (dz > 0 ? 0.04 : 0),
           tz + dz,
           -Math.PI / 2,
           0.02,
@@ -11590,26 +12295,26 @@ class World {
     this.cyl(tab, M$1.galv, tx2 - 9e-3, 0.965, tz, 0.012, 8e-3, "x", 20);
     const bart = this.box(tab, M$1.dark, tx2 - 0.0135, 0.965, tz, 1e-3, 0.012, 3e-3);
     this.hit(bart, { label: "Schlüsselschalter S470.1 „Vorzug“", info: () => ({ titel: "S470.1 Vorzugsfahrt", zustand: "aus (Schlüssel abgezogen)", zweck: "Mit dem Schlüssel bekommt die Kabine Vorrang: sie nimmt nur noch die Innenrufe an.", blatt: "Blatt 30" }) });
-    const rund2 = this.cyl(tab, M$1.black, tx2 - 8e-3, 1.72, tz, 0.016, 6e-3, "x", 24);
-    rund2.userData.noHit = true;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.019, 3e-3, 8, 32), M$1.galv);
-    ring.rotation.y = Math.PI / 2;
-    ring.position.set(tx2 - 9e-3, 1.72, tz);
-    ring.userData.noHit = true;
-    tab.add(ring);
     const symbol = (farbe2, dz, bild2) => {
       const t2 = canvas$1(64, 64, (q) => {
         q.fillStyle = "#262624";
         q.fillRect(0, 0, 64, 64);
+        q.strokeStyle = "#fff";
+        q.lineWidth = 4;
+        q.beginPath();
+        q.arc(32, 32, 30, 0, 7);
+        q.stroke();
+        q.translate(6.4, 6.4);
+        q.scale(0.8, 0.8);
         q.fillStyle = q.strokeStyle = farbe2;
         q.lineCap = "round";
         bild2(q);
       });
       const m = new THREE.MeshStandardMaterial({ color: 6710880, map: t2, emissive: 16777215, emissiveMap: t2, emissiveIntensity: 0, roughness: 0.3 });
-      this.cyl(tab, M$1.steel, tx2 - 65e-4, 1.72, tz + dz, 0.0145, 3e-3, "x").userData.noHit = true;
+      this.cyl(tab, M$1.steel, tx2 - 65e-4, 1.71, tz + dz, 0.0145, 3e-3, "x").userData.noHit = true;
       const o = new THREE.Mesh(new THREE.CircleGeometry(0.0118, 32), m);
       o.rotation.y = -Math.PI / 2;
-      o.position.set(tx2 - 82e-4, 1.72, tz + dz);
+      o.position.set(tx2 - 82e-4, 1.71, tz + dz);
       o.userData.noHit = true;
       tab.add(o);
       return m;
@@ -11646,15 +12351,12 @@ class World {
       }
     }), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
     loch.rotation.y = -Math.PI / 2;
-    loch.position.set(tx2 - 76e-4, 1.65, tz);
+    loch.position.set(tx2 - 76e-4, 1.665, tz);
     loch.userData.noHit = true;
     tab.add(loch);
-    const kleber = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.15), new THREE.MeshStandardMaterial({ roughness: 0.7, map: canvas$1(330, 450, (q) => {
-      q.fillStyle = "#f2c200";
+    const kleber = new THREE.Mesh(new THREE.PlaneGeometry(0.107, 0.15), new THREE.MeshStandardMaterial({ roughness: 0.7, map: canvas$1(330, 450, (q) => {
+      q.fillStyle = "#d9a514";
       q.fillRect(0, 0, 330, 450);
-      q.strokeStyle = "#111";
-      q.lineWidth = 5;
-      q.strokeRect(6, 6, 318, 438);
       q.fillStyle = "#111";
       q.textAlign = "center";
       q.font = "bold 34px Arial";
@@ -11671,10 +12373,12 @@ class World {
       q.fillText("Alhamdan Aufzüge", 165, 420);
     }), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }));
     kleber.rotation.y = -Math.PI / 2;
-    kleber.position.set(tx2 - 75e-4, 1.52, tz);
+    kleber.position.set(tx2 - 75e-4, 1.565, tz - 65e-4);
     kleber.userData.noHit = true;
     tab.add(kleber);
-    this.label(tab, ["675 kg  9 Pers."], tx2 - 75e-4, 1.9, tz, 0.16, 0.04, -Math.PI / 2, "#d0d0d0", "#222");
+    this.label(tab, ["Tragkraft", "675 kg", "9 Personen"], tx2 - 75e-4, 1.785, tz, 0.085, 0.086, -Math.PI / 2, "#f4f4f0", "#111", 36);
+    this.cyl(tab, M$1.brass, tx2 - 7e-3, 1.935, tz, 85e-4, 4e-3, "x", 16).userData.noHit = true;
+    this.box(tab, M$1.dark, tx2 - 92e-4, 1.935, tz, 6e-4, 9e-3, 18e-4).userData.noHit = true;
     const lgMatt = new THREE.MeshStandardMaterial({ color: 1513498, roughness: 0.6, metalness: 0.2 });
     const lgFenster = new THREE.MeshStandardMaterial({ color: 16777215, roughness: 0.15, map: canvas$1(16, 512, (g) => {
       g.fillStyle = "#2a0608";
@@ -11711,6 +12415,20 @@ class World {
       this.hit(d, lgHit(s));
       this.lgDirt[s] = d;
     }
+    const blatt = new THREE.MeshStandardMaterial({ roughness: 0.55, map: canvas$1(256, 1024, (q) => {
+      q.fillStyle = "#" + M$1.ral7032.color.getHexString();
+      q.fillRect(0, 0, 256, 1024);
+      const linie2 = (x, y, h) => {
+        q.fillStyle = "rgba(0,0,0,.42)";
+        q.fillRect(x, y, 2, h);
+        q.fillStyle = "rgba(255,255,255,.4)";
+        q.fillRect(x + 2, y, 2, h);
+      };
+      for (const x of [103, 120, 136, 150]) linie2(x, 0, 975);
+      q.fillStyle = "rgba(0,0,0,.42)";
+      q.fillRect(103, 975, 51, 2);
+      for (const x of [14, 238]) linie2(x, 0, 1024);
+    }) });
     const mk2 = (sgn, dz) => this.box(c, M$1.steel, 0, DOOR_H / 2, sgn * (D / 2 + 0.01 + dz), DOOR_W / 2 + 0.02, DOOR_H, 0.025, true, true);
     this.carDoors = { A: { slow: mk2(1, 0), fast: mk2(1, 0.03) }, B: { slow: mk2(-1, 0), fast: mk2(-1, 0.03) } };
     for (const s of ["A", "B"]) {
@@ -11729,7 +12447,7 @@ class World {
       c.add(ta);
       const mir = (x) => sgn > 0 ? x : 2 * CX - x;
       for (const p of [this.carDoors[s].slow, this.carDoors[s].fast])
-        this.box(p, M$1.ral7032, 0, 0, sgn * 0.0128, DOOR_W / 2 + 0.02, DOOR_H, 6e-4).userData.noHit = true;
+        this.box(p, blatt, 0, 0, sgn * 0.0128, DOOR_W / 2 + 0.02, DOOR_H, 6e-4).userData.noHit = true;
       const xa = CX - 0.82, xb = CX + 0.6, xm = (xa + xb) / 2;
       const fx = mir(CX - 0.52), f0 = Math.max(xa, fx - 0.075), f1 = Math.min(xb, fx + 0.075);
       this.box(ta, M$1.ral7032, (xa + f0) / 2, 2.45, Z(0.826), f0 - xa, 0.5, 4e-3);
@@ -11738,6 +12456,10 @@ class World {
       this.box(ta, M$1.ral7032, (f0 + f1) / 2, 2.585, Z(0.826), f1 - f0, 0.23, 4e-3);
       this.box(ta, M$1.ral7032, xm, 2.698, Z(0.85), xb - xa, 4e-3, 0.05);
       for (let x = xa + 0.06; x < xb; x += 0.08) this.cyl(ta, M$1.dark, x, 2.66, Z(0.8282), 4e-3, 1e-3, "z", 8);
+      for (const x of [xa + 0.3, xa + 0.62, xa + 0.95, xa + 1.2]) {
+        this.box(ta, M$1.dark, x, 2.6, Z(0.8283), 0.11, 0.03, 6e-4);
+        this.box(ta, M$1.dark, x + 0.1, 2.6, Z(0.8283), 0.04, 0.01, 6e-4);
+      }
       this.box(ta, M$1.galv, xm, 2.31, Z(0.85), xb - xa, 0.012, 0.04);
       const xp = xa + 0.1, xq = xb - 0.08, yr = 2.47, rr2 = 0.032, zr = 0.858;
       this.box(ta, M$1.galv, xq + 0.04, yr, Z(0.833), 0.07, 0.06, 0.01);
@@ -11828,10 +12550,16 @@ class World {
         const hg = new THREE.Group();
         hg.position.y = DOOR_H / 2;
         p.add(hg);
-        this.box(hg, M$1.black, 0, 0.1, 0, 0.5, 0.2, 0.02);
+        this.box(hg, M$1.ral7032, 0, 0.045, 0, 0.5, 0.09, 0.018);
+        this.box(hg, M$1.black, 0, 0.145, 0, 0.5, 0.11, 0.02);
+        this.box(hg, M$1.black, 0, 0.22, sgn * 0.0115, 0.5, 0.11, 2e-3);
+        for (const x of [-0.23, 0.23]) this.cyl(hg, M$1.galv, x, 0.12, sgn * 0.0115, 8e-3, 4e-3, "z", 6);
+        this.box(hg, M$1.galv, 0.225, 0.045, sgn * 0.0105, 0.02, 0.02, 3e-3);
+        this.cyl(hg, M$1.galv, 0.245, 0.045, 0, 4e-3, 0.03, "x", 8);
+        this.cyl(hg, M$1.black, 0.264, 0.045, 0, 8e-3, 0.012, "x", 12);
         for (const x of [-0.17, 0.17]) {
           this.cyl(hg, M$1.black, x, 0.25, 0, 0.022, 0.014, "z", 20);
-          this.cyl(hg, M$1.galv, x, 0.25, sgn * 8e-3, 8e-3, 4e-3, "z", 6);
+          this.cyl(hg, M$1.galv, x, 0.25, sgn * 0.013, 8e-3, 2e-3, "z", 6);
         }
         this.box(hg, M$1.white, 0.12, 0.08, sgn * 0.0105, 0.07, 0.04, 5e-4);
         if (!schnell) {
@@ -11911,7 +12639,7 @@ class World {
       folie.userData.noHit = true;
       ctl.add(folie);
       this.box(c, M$1.galv, gx, 2.679, sgn * 0.815, 0.4, 4e-3, 0.014);
-      const lx2 = mir(CX + 0.3), lz = sgn * 0.797;
+      const lx2 = sgn > 0 ? CX + 0.3 : -0.187, lz = sgn * 0.797;
       const lgs = new THREE.Group();
       c.add(lgs);
       this.box(lgs, M$1.black, lx2, 2.53, lz, 0.21, 0.105, 0.055);
@@ -11958,11 +12686,11 @@ class World {
         zweck: "Öffnet und schließt die Kabinentür, die Schachttür wird über das Schwert mitgenommen.",
         blatt: `Blatt ${s === "A" ? 12 : 13}`
       }) });
-      const haube = new THREE.Group(), hx = mir(CX - 0.36);
+      const haube = new THREE.Group(), hx = mir(CX - 0.395);
       c.add(haube);
-      this.box(haube, M$1.galv, 0, 0, -sgn * 0.055, 0.9, 3e-3, 0.11);
-      this.box(haube, M$1.galv, 0, -0.135, -sgn * 0.11, 0.86, 0.27, 3e-3);
-      for (const dx of [-0.41, 0.41]) {
+      this.box(haube, M$1.galv, 0, 0, -sgn * 0.055, 0.84, 3e-3, 0.11);
+      this.box(haube, M$1.galv, 0, -0.135, -sgn * 0.11, 0.82, 0.27, 3e-3);
+      for (const dx of [-0.39, 0.39]) {
         this.cyl(haube, M$1.rail, dx, 4e-3, -sgn * 0.03, 9e-3, 6e-3, "y", 6);
         this.cyl(haube, M$1.rail, dx, -0.05, -sgn * 0.113, 9e-3, 6e-3, "z", 6);
       }
@@ -12038,9 +12766,27 @@ class World {
       for (const z of [-0.043, 0.043]) this.cyl(da, M$1.dark, xu + aus * 0.01, roofY + 0.09, z, 8e-3, 6e-3, "x", 6);
       const ox = tip2 + aus * 0.018;
       if (aus > 0) {
-        this.box(da, M$1.black, ox - 0.02, roofY + 0.125, 0, 0.09, 8e-3, 0.11);
-        this.box(da, M$1.white, ox - 0.02, roofY + 0.157, 0, 0.11, 0.055, 0.17);
-        this.box(da, M$1.galv, ox - 0.02, roofY + 0.1865, 0, 0.09, 4e-3, 0.12);
+        const zg = new THREE.Group();
+        c.add(zg);
+        for (const s of [-1, 1]) {
+          this.box(zg, M$1.black, 0.645, roofY + 0.2275, s * 0.0635, 4e-3, 0.165, 0.103);
+          for (const y of [0.146, 0.309]) this.box(zg, M$1.black, 0.606, roofY + y, s * 0.0635, 0.078, 4e-3, 0.103);
+          for (const y of [0.17, 0.215]) this.cyl(zg, M$1.galv, 0.641, roofY + y, s * 0.03, 7e-3, 6e-3, "x", 6);
+          this.cyl(zg, M$1.galv, 0.6, roofY + 0.151, s * 0.032, 8e-3, 6e-3, "y", 6);
+          this.cyl(zg, M$1.galv, 0.6, roofY + 0.302, s * 0.032, 8e-3, 0.01, "y", 6);
+          this.box(zg, M$1.dark, 0.6395, roofY + 0.265, s * 0.045, 7e-3, 0.05, 0.022);
+          for (const y of [0.258, 0.272]) this.cyl(zg, M$1.red, 0.63, roofY + y, s * 0.036, 35e-4, 0.018, "x", 8);
+        }
+        verschmelzen(zg);
+        this.hit(zg, { label: "S27/S28 Zonenschalter", info: () => ({
+          titel: "S27 (Tür A) und S28 (Tür B) Zonenschalter",
+          zustand: this.sim.inZone() ? "Kabine in der Türzone" : "außerhalb der Türzone",
+          spannung: this.sim.on() ? "24 V DC vom FSM-2 (X14.1 und X14.4)" : "0 V",
+          zweck: "Zwei flache Magnetschalter links und rechts vom Schienenkopf. Sie melden über X14 im Inspektionskasten und X30.7/X30.19 im Hängekabel, dass die Kabine in der Türzone steht.",
+          blatt: "Blatt 19"
+        }) });
+        this.box(da, M$1.white, 0.598, roofY + 0.339, 0, 0.11, 0.055, 0.17);
+        this.box(da, M$1.white, 0.598, roofY + 0.369, 0, 0.114, 5e-3, 0.176);
       } else {
         this.box(da, oel, ox, roofY + 0.17, 0, 0.1, 0.13, 0.11);
         this.box(da, M$1.brass, ox, roofY + 0.12, 0, 0.094, 0.026, 0.104);
@@ -12083,19 +12829,19 @@ class World {
     verschmelzen(gg);
     this.nrtUpdate = buildNrt(this, c, roofY);
     const px2 = CX + 0.25, py = roofY + 0.42, fz = 0.28, YP = (d) => (0.2 - d) * 2e3;
-    const by = roofY + 0.3, pg = new THREE.Group(), pi = new THREE.Group();
+    const pg = new THREE.Group(), pi = new THREE.Group();
     c.add(pg);
     pg.add(pi);
-    pg.position.set(px2, by, 0.3);
-    pg.rotation.x = -Math.PI / 2;
+    pg.rotation.set(-Math.PI / 2, 0, Math.PI);
     pi.position.set(-px2, -py, -0.25);
-    this.box(c, M$1.blue, px2, by - 0.034, 0.3, 0.16, 8e-3, 0.46);
-    this.box(c, M$1.blue, px2, (roofY + by - 0.038) / 2, 0.3, 0.05, by - 0.038 - roofY, 0.05);
-    for (const dz of [-0.2, 0.2]) this.cyl(c, M$1.galv, px2 + 0.065, by - 0.029, 0.3 + dz, 6e-3, 4e-3, "y", 6);
-    const pend = this.box(pi, M$1.yellow, px2, py, 0.25, 0.1, 0.4, 0.06);
-    const druck2 = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.4), new THREE.MeshStandardMaterial({ roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, map: canvas$1(200, 800, (g) => {
+    this.box(pi, M$1.black, px2, py, 0.22, 0.121, 0.396, 0.06);
+    const pend = new THREE.Mesh(new RoundedBoxGeometry(0.125, 0.4, 0.03, 3, 0.014), M$1.yellow);
+    pend.position.set(px2, py, 0.265);
+    pi.add(pend);
+    const druck2 = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.374), new THREE.MeshStandardMaterial({ roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1, map: canvas$1(200, 748, (g) => {
       g.fillStyle = "#f2c200";
-      g.fillRect(0, 0, 200, 800);
+      g.fillRect(0, 0, 200, 748);
+      g.translate(0, -26);
       g.fillStyle = "#1a1a1a";
       g.textAlign = "center";
       g.font = "bold 15px Arial";
@@ -12106,22 +12852,22 @@ class World {
       g.fillText("AB", 146, YP(0.036));
       g.font = "bold 22px Arial";
       "STOP".split("").forEach((ch, i) => {
-        g.fillText(ch, 14, 368 + i * 30);
-        g.fillText(ch, 186, 368 + i * 30);
+        g.fillText(ch, 10, 368 + i * 30);
+        g.fillText(ch, 190, 368 + i * 30);
       });
       g.font = "bold 12px Arial";
-      g.fillText("FREIGABE", 64, YP(-0.065));
+      g.fillText("COMMON", 64, YP(-0.065));
       g.fillText("SCHNELL", 140, YP(-0.065));
       g.font = "11px Arial";
-      g.fillText("230 V AC / 16 A", 100, YP(-0.112));
+      g.fillText("230 V AC / 10 A", 100, YP(-0.112));
       g.font = "bold 20px Arial";
-      g.fillText("FST-2", 100, 790);
+      g.fillText("FST-2", 100, 766);
     }) }));
     druck2.position.set(px2, py, fz + 4e-4);
     pi.add(druck2);
     druck2.userData.noHit = true;
-    for (const [dx, dy2] of [[-0.04, 0.18], [0.04, 0.18], [-0.04, -0.18], [0.04, -0.18]]) this.cyl(pi, M$1.galv, px2 + dx, py + dy2, fz + 1e-3, 4e-3, 2e-3, "z", 8);
-    this.cyl(pi, M$1.black, px2, py + 0.215, 0.25, 0.012, 0.03, "y", 12);
+    for (const [dx, dy2] of [[-0.049, 0.186], [0.049, 0.186], [-0.049, -0.186], [0.049, -0.186]]) this.cyl(pi, M$1.galv, px2 + dx, py + dy2, fz + 1e-3, 4e-3, 2e-3, "z", 8);
+    this.cyl(pi, M$1.black, px2, py + 0.21, 0.25, 0.014, 0.024, "y", 12);
     this.cyl(pi, M$1.yellow, px2, py + 0.14, fz + 8e-3, 0.03, 0.016, "z", 24);
     this.cyl(pi, M$1.dark, px2, py + 0.14, fz + 0.0165, 0.023, 2e-3, "z", 24);
     this.cyl(pi, M$1.black, px2, py + 0.14, fz + 0.022, 0.014, 0.012, "z", 18);
@@ -12132,8 +12878,9 @@ class World {
       zweck: "Fahren vom Dach aus: Schalter auf Inspektion, dann Freigabe + AUF oder AB halten. Max. 0,63 m/s.",
       blatt: "Blatt 16"
     }) });
-    this.box(pi, M$1.yellow, px2, py - 0.01, fz + 7e-3, 0.075, 0.06, 0.014);
-    this.roofStopHead = this.cyl(pi, M$1.red.clone(), px2, py - 0.01, fz + 0.022, 0.026, 0.02, "z", 28);
+    for (const dx of [-0.036, 0.036]) this.box(pi, M$1.yellow, px2 + dx, py - 0.01, fz + 9e-3, 0.014, 0.06, 0.018);
+    this.roofStopHead = this.cyl(pi, M$1.red.clone(), px2, py - 0.01, fz + 0.022, 0.028, 0.02, "z", 28);
+    for (const dx of [-0.017, 0.017]) this.box(this.roofStopHead, M$1.teal, dx, 0, 98e-4, 8e-3, 9e-3, 1e-3).userData.noHit = true;
     this.hit(this.roofStopHead, { label: "S77.5 NOT-STOP Fahrkorbdach", use: () => {
       const g = this.sim.glied("S77.5");
       g.closed = !g.closed;
@@ -12162,7 +12909,7 @@ class World {
     this.box(pi, M$1.black, px2, py - 0.15, fz + 6e-3, 0.066, 0.06, 0.012);
     this.box(pi, M$1.black, px2, py - 0.145, fz + 0.016, 0.058, 0.04, 8e-3);
     this.cyl(pi, M$1.dark, px2, py - 0.122, fz + 0.016, 4e-3, 0.06, "x", 8);
-    this.korb = buildInspektion(this, c);
+    this.korb = buildInspektion(this, c, pg);
     for (const [T2, a] of [[CX - 0.703, 1], [CX + 0.673, -1]]) {
       const fg = new THREE.Group();
       c.add(fg);
@@ -12177,8 +12924,17 @@ class World {
       for (const dz of [-0.05, 0.05]) this.cyl(fg, M$1.galv, xm, -0.197, dz, 9e-3, 6e-3, "y", 6);
       this.box(fg, M$1.blue, a > 0 ? x0 - 0.021 : x1 + 0.021, -0.17, 0, 0.04, 0.06, 0.15);
       const xe = T2 - a * 0.037;
-      this.box(fg, M$1.teal, (xb + T2 + a * 2e-3) / 2, -0.46, 0, Math.abs(xb - T2 - a * 2e-3), 0.1, 0.1);
-      for (const z of [-0.02, 0.02]) this.box(fg, M$1.teal, (T2 + xe) / 2, -0.46, z, 0.039, 0.1, 0.02);
+      this.box(fg, guss, (xb + T2 + a * 2e-3) / 2, -0.46, 0, Math.abs(xb - T2 - a * 2e-3), 0.1, 0.1);
+      for (const z of [-0.02, 0.02]) this.box(fg, guss, (T2 + xe) / 2, -0.46, z, 0.039, 0.1, 0.02);
+      this.box(fg, guss, xb + a * 6e-3, -0.46, 0, 0.012, 0.09, 0.012);
+      for (const z of [-0.034, 0.034]) this.cyl(fg, M$1.galv, xb + a * 4e-3, -0.46, z, 9e-3, 8e-3, "x", 6);
+      const kn = new THREE.Shape([[0.075, 0.06], [0.04, 0.1], [-0.03, 0.1], [-0.055, 0.075], [-0.055, 0.014], [3e-3, 0.014], [3e-3, -0.014], [-0.055, -0.014], [-0.055, -0.075], [-0.03, -0.1], [0.04, -0.1], [0.075, -0.06]].map(([x, z]) => new THREE.Vector2(T2 + a * x, z)));
+      for (const [x, z] of [[-0.02, 0.07], [-0.02, -0.07], [0.045, 0.06], [0.045, -0.06]]) kn.holes.push(new THREE.Path().absarc(T2 + a * x, z, 9e-3, 0, Math.PI * 2, true));
+      const kp = new THREE.Mesh(new THREE.ExtrudeGeometry(kn, { depth: 6e-3, bevelEnabled: false, curveSegments: 6 }).rotateX(Math.PI / 2), M$1.blue);
+      kp.position.y = -0.4015;
+      fg.add(kp);
+      this.box(fg, M$1.galv, xb + a * 3e-3, -0.3275, 0, 6e-3, 0.145, 0.2);
+      for (const z of [-0.082, 0.082]) for (const y of [-0.28, -0.378]) this.cyl(fg, M$1.black, xb + a * 0.01, y, z, 0.013, 0.01, "x", 6);
       verschmelzen(fg);
       this.hit(fg, { label: "Fangvorrichtung", info: () => this.gliedInfo("S7.1") });
       if (a < 0) this.ankern("S7.1", fv, "korb");
@@ -12189,10 +12945,12 @@ class World {
       c.add(r);
       this.rollen.push([r, "z", 1 / CAR_PR]);
       this.cyl(r, M$1.yellow, 0, 0, 0, CAR_PR - 3e-3, 0.13, "z", 32);
+      for (let k2 = 0; k2 < 7; k2++) this.cyl(r, M$1.dark, 0, 0, RZ$1(k2) - CAR_RZ, CAR_PR - 2e-3, 5e-3, "z", 32);
       for (const dz of [-0.068, 0.068]) this.cyl(r, M$1.yellow, 0, 0, dz, CAR_PR + 6e-3, 6e-3, "z", 32);
       for (const dz of [-0.0715, 0.0715]) for (let i = 0; i < 4; i++) this.cyl(r, M$1.dark, 0.055 * Math.cos(i * Math.PI / 2), 0.055 * Math.sin(i * Math.PI / 2), dz, 0.022, 1e-3, "z", 12);
       verschmelzen(r);
       this.cyl(c, M$1.galv, px22, -0.45, CAR_RZ, 0.02, 0.16, "z");
+      this.cyl(c, M$1.blue, px22 + (px22 < CX ? -0.083 : 0.083), -0.533, CAR_RZ, 0.01, 0.19, "z", 12);
       this.box(c, M$1.blue, px22, -0.33, CAR_RZ, 0.06, 0.1, 0.2);
       this.box(c, M$1.galv, px22 + (px22 < CX ? 0.06 : -0.06), -0.4, CAR_RZ, 4e-3, 0.12, 0.15);
     }
@@ -12231,11 +12989,36 @@ class World {
     const g = this.cw;
     this.scene.add(g);
     const x = CW_X;
-    this.box(g, M$1.blue, x, 1.4, -0.33, 0.12, 2.8, 0.04);
-    this.box(g, M$1.blue, x, 1.4, 0.33, 0.12, 2.8, 0.04);
-    this.box(g, M$1.blue, x, 0.05, 0, 0.12, 0.1, 0.7);
-    this.box(g, M$1.blue, x, 2.75, 0, 0.12, 0.1, 0.7);
-    for (let y = 0.2; y < 2.6; y += 0.06) this.box(g, M$1.red, x, y, 0, 0.1, 0.05, 0.62);
+    const st = new THREE.Group();
+    g.add(st);
+    for (const z of [-0.33, 0.33]) this.box(st, M$1.blue, x, 1.4, z, 0.12, 2.8, 0.04);
+    this.box(st, M$1.blue, x, 2.75, 0, 0.12, 0.1, 0.7);
+    for (const e of [-1, 1]) {
+      this.box(st, M$1.blue, x + e * 0.055, 0.06, 0, 0.01, 0.12, 0.7);
+      for (const z of [-0.31, -0.27, -0.07, 0.07, 0.27, 0.31]) for (const y of [0.035, 0.085]) this.cyl(st, M$1.galv, x + e * 0.0625, y, z, 9e-3, 6e-3, "x", 6);
+    }
+    this.box(st, M$1.blue, x, 1e-3, 0, 0.13, 0.018, 0.16);
+    this.cyl(st, M$1.dark, x, -83e-4, 0, 0.012, 6e-4, "y", 16);
+    const lagen = (farbe2, n) => new THREE.MeshStandardMaterial({ roughness: 0.75, map: canvas$1(64, 1024, (q) => {
+      q.fillStyle = farbe2;
+      q.fillRect(0, 0, 64, 1024);
+      const h = 1024 / n;
+      for (let i = 0; i < n; i++) {
+        q.fillStyle = `rgba(${rnd() < 0.5 ? "40,16,10" : "225,150,120"},${0.05 + rnd() * 0.14})`;
+        q.fillRect(0, i * h, 64, h);
+        q.fillStyle = "rgba(25,10,8,0.65)";
+        q.fillRect(0, i * h, 64, Math.max(1, h * 0.16));
+      }
+    }) });
+    this.box(st, lagen("#a5483a", 170), x, 1.17, 0, 0.098, 2.1, 0.61);
+    this.box(st, lagen("#cfc4a4", 9), x, 2.33, 0, 0.1, 0.22, 0.615);
+    this.box(st, M$1.blue, x, 2.445, 0, 0.09, 6e-3, 0.61);
+    for (const e of [-1, 1]) this.box(st, M$1.blue, x + e * 0.042, 2.465, 0, 6e-3, 0.04, 0.61);
+    for (const z of [-0.285, 0.285]) {
+      this.box(st, M$1.galv, x, 2.462, z, 0.07, 0.028, 0.045);
+      this.cyl(st, M$1.galv, x, 2.485, z, 0.01, 0.022, "y", 6);
+    }
+    verschmelzen(st);
     const r = new THREE.Group();
     r.position.set(x, CW_PY, CW_PZ);
     g.add(r);
@@ -12269,6 +13052,7 @@ class World {
     const tealD = new THREE.MeshStandardMaterial({ color: 2324348, roughness: 0.5 });
     const alu2 = new THREE.MeshStandardMaterial({ color: 13225168, roughness: 0.35, metalness: 0.6 });
     const edel = new THREE.MeshStandardMaterial({ color: 12104358, roughness: 0.25, metalness: 0.8 });
+    const scheibe = new THREE.MeshStandardMaterial({ color: 12762528, roughness: 0.3, metalness: 0.8 });
     const tg = new THREE.Group();
     s.add(tg);
     const bz = -0.06, bl = 1.12;
@@ -12304,21 +13088,31 @@ class World {
     }
     this.box(mg, M$1.teal, SH_X, my + 0.138, -0.36, 0.07, 0.03, 0.07);
     this.cyl(mg, edel, SH_X, my + 0.172, -0.36, 0.018, 0.04, "y", 16);
+    for (const s2 of [-1, 1]) {
+      const b = this.box(mg, M$1.teal, SH_X + s2 * 0.05, my + 0.127, -0.38, 0.105, 0.012, 0.19);
+      b.rotation.z = -s2 * 0.28;
+    }
     const oese = new THREE.Mesh(new THREE.TorusGeometry(0.022, 7e-3, 6, 14), M$1.teal);
     oese.position.set(SH_X, my + 0.148, -0.45);
     mg.add(oese);
-    this.cyl(mg, M$1.dark, SH_X, my, -0.498, 0.118, 0.026, "z", 36);
-    this.cyl(mg, M$1.galv, SH_X, my, -0.526, 0.11, 0.03, "z", 36);
+    this.cyl(mg, M$1.black, SH_X, my, -0.498, 0.118, 0.026, "z", 36);
+    this.cyl(mg, scheibe, SH_X, my, -0.526, 0.112, 0.03, "z", 36);
     for (let i = 0; i < 6; i++) {
       const a = i / 6 * Math.PI * 2 + 0.3;
-      this.cyl(mg, M$1.dark, SH_X + 0.092 * Math.cos(a), my + 0.092 * Math.sin(a), -0.544, 0.01, 6e-3, "z", 6);
+      this.cyl(mg, M$1.galv, SH_X + 0.094 * Math.cos(a), my + 0.094 * Math.sin(a), -0.546, 9e-3, 0.01, "z", 12);
+      this.cyl(mg, M$1.black, SH_X + 0.094 * Math.cos(a), my + 0.094 * Math.sin(a), -0.5512, 45e-4, 1e-3, "z", 6);
     }
-    for (let i = 0; i < 8; i++) {
-      const a = i / 8 * Math.PI * 2;
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * Math.PI * 2;
       this.cyl(mg, M$1.black, SH_X + 0.065 * Math.cos(a), my + 0.065 * Math.sin(a), -0.542, 5e-3, 4e-3, "z", 8);
     }
-    for (const a of [0.9, 2.3]) this.box(mg, M$1.white, SH_X + 0.116 * Math.cos(a), my + 0.116 * Math.sin(a), -0.52, 0.03, 0.022, 0.02);
-    this.cyl(mg, alu2, SH_X, my, -0.556, 0.055, 0.03, "z", 6);
+    for (const a of [0.9, 2.3]) {
+      this.box(mg, M$1.dark, SH_X + 0.1 * Math.cos(a), my + 0.1 * Math.sin(a), -0.5405, 0.042, 0.032, 2e-3);
+      this.box(mg, M$1.white, SH_X + 0.1 * Math.cos(a), my + 0.1 * Math.sin(a), -0.545, 0.03, 0.016, 0.01);
+    }
+    const ad2 = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.068, 0.034, 4).rotateX(-Math.PI / 2), alu2);
+    ad2.position.set(SH_X, my, -0.558);
+    mg.add(ad2);
     this.cyl(mg, edel, SH_X, my, -0.588, 0.035, 0.034, "z", 24);
     this.cyl(mg, M$1.red, SH_X, my + 0.016, -0.606, 4e-3, 3e-3, "z", 8);
     for (const dx of [-0.05, 0.05]) this.cyl(mg, edel, SH_X + dx, my + 0.13, -0.52, 0.015, 0.06, "y", 16);
@@ -12338,8 +13132,21 @@ class World {
     }
     verschmelzen(sheave);
     for (const m of sheave.children) m.userData.einzeln = true;
-    this.box(mg, M$1.galv, 0.579, my - 0.05, Z, 4e-3, 0.13, 0.13);
+    this.box(mg, M$1.galv, 0.579, my - 0.04, Z, 4e-3, 0.18, 0.13);
+    for (const dz of [-0.063, 0.063]) this.box(mg, M$1.galv, 0.589, my - 0.04, Z + dz, 0.02, 0.18, 3e-3);
+    this.box(mg, M$1.galv, 0.841, my - 0.05, Z, 4e-3, 0.13, 0.11);
+    for (const [x, y, w, h] of [[SH_X, my + 0.133, 0.03, 0.012], [SH_X + 0.092, my + 0.096, 0.02, 0.02]]) {
+      this.box(mg, M$1.yellow, x, y, Z, w, h, 0.1);
+      this.box(mg, M$1.yellow, x, y, -0.29, w, h, 0.05);
+    }
     this.box(mg, M$1.galv, 0.61, my - 0.11, -0.287, 0.066, 0.02, 6e-3);
+    for (const z of [0.02, 0.5]) {
+      const o = new THREE.Mesh(new THREE.TorusGeometry(0.035, 5e-3, 6, 20), M$1.rope);
+      o.scale.y = 1.7;
+      o.position.set(0.84, TOP - 0.06, z);
+      mg.add(o);
+      this.cyl(mg, M$1.galv, 0.84, TOP - 4e-3, z, 0.022, 8e-3, "y", 16);
+    }
     const kabel = (p, r, c) => {
       const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p.map((q) => V3(q[0], q[1], q[2]))), 48, r, 6, false), c < 0 ? gnGe() : new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
       mg.add(m);
@@ -12352,6 +13159,19 @@ class World {
     this.hit(mg, { label: "Treibwerk", info: () => motorInfo() });
     this.box(s, M$1.blue, ROPE_L - 0.015, TOP - 0.28, CAR_RZ + 0.03, 0.15, 0.06, 0.36);
     this.box(s, M$1.blue, ROPE_L - 0.04, TOP - 0.5, CAR_RZ + 0.1, 0.02, 0.38, 0.3);
+    {
+      const h = new THREE.Group(), x = ROPE_L - 0.04;
+      s.add(h);
+      for (const y of [0.13, 0.03, -0.07, -0.15]) {
+        this.box(h, M$1.dark, x + 0.0102, TOP - 0.5 + y, CAR_RZ + 0.03, 5e-4, 0.014, 0.06);
+        for (const z of [-0.028, 0.028]) {
+          this.box(h, M$1.galv, x + 0.0125, TOP - 0.5 + y, z - 0.012, 5e-3, 0.035, 0.028);
+          this.cyl(h, M$1.galv, x + 0.019, TOP - 0.5 + y, z - 0.012, 9e-3, 8e-3, "x", 6);
+        }
+      }
+      for (const z of [CAR_RZ - 0.04, CAR_RZ + 0.24]) this.box(h, M$1.blue, x + 0.035, TOP - 0.335, z, 0.05, 0.05, 8e-3);
+      verschmelzen(h);
+    }
     this.hit(sheave, { label: "Treibscheibe", info: () => ({
       titel: "Treibscheibe Ø 240 mit 7 Rillen",
       zustand: this.sim.v !== 0 ? "dreht" : "steht",
@@ -12377,28 +13197,46 @@ class World {
     st.raycast = () => {
     };
     s.add(st);
-    this.seile = new THREE.InstancedMesh(new THREE.CylinderGeometry(35e-4, 35e-4, 1, 6), M$1.rope, 28);
-    this.seile.frustumCulled = false;
-    this.seile.userData.noHit = true;
-    this.seile.raycast = () => {
-    };
-    s.add(this.seile);
+    const stueck = new THREE.CylinderGeometry(35e-4, 35e-4, 1, 6), marken = canvas$1(32, 256, (g) => {
+      g.fillStyle = "#a8a8a8";
+      g.fillRect(0, 0, 32, 256);
+      for (const [y, h, farbe2] of [[0, 14, "#ffffff"], [60, 6, "#505050"], [96, 22, "#ffffff"], [170, 9, "#505050"], [205, 10, "#ffffff"]]) {
+        g.fillStyle = farbe2;
+        for (let x = 0; x < 32; x++) {
+          const v = (y + x * 8) % 256;
+          g.fillRect(x, v, 1, h);
+          g.fillRect(x, v - 256, 1, h);
+        }
+      }
+    });
+    for (let strang = 0; strang < 4; strang++) {
+      const map = marken.clone(), mat = M$1.rope.clone();
+      map.wrapT = THREE.RepeatWrapping;
+      mat.map = map;
+      mat.color.set(9079434);
+      const im = new THREE.InstancedMesh(stueck, mat, 7);
+      im.frustumCulled = false;
+      im.userData.noHit = true;
+      im.raycast = () => {
+      };
+      s.add(im);
+      this.seile.push(im);
+    }
   }
-  // ---------- Frequenzumrichter N1 mit Bremswiderstand an der rechten Wand (nach Fotos Freqwenzumrichter/) ----------
-  // Lokal je Bauteil: x = Breite (Welt +z), y = Höhe, z = aus der Wand (Welt −x). Platz: vorn bis Welt-x 0,70 (davor läuft die Rolle
-  // von S6.1 vorbei), oben unter der Schaltkurve (Endhaltestelle + 2,34 m), links die GGW-Konsolen (z 0,50), rechts der Steigkanal in der Ecke.
-  // Der Bremswiderstand hängt hinter dem Gegengewicht (höchstens 6 cm tief). Leitungen: unten in den Kabelkanal, in der Ecke im Steigkanal hoch.
+  // ---------- Frequenzumrichter N1 mit Bremswiderstand über der Tür A, im Drittel zum Gegengewicht (Fotos 102632–102643, 103021) ----------
+  // Lokal je Bauteil: x = Breite (von vorn gesehen nach rechts, Welt −x), y = Höhe, z = aus der Wand (Welt −z). Platz: oben die Schachtdecke, unten der
+  // Kabelkanal, vorn Welt-z 0,83: davor fährt bei Überfahrt der Türantrieb der Kabine hoch. Deshalb ist das Gerät verkleinert (FH, FT).
   buildUmrichter() {
-    const yb = LTG.yt - 0.93, yk = LTG.yt - 1.08, yo = LTG.yt - 0.08 - yb, zc = 0.6, W = 0.35, D = 0.17;
-    const wand = (z, y) => {
+    const yb = LTG.yt + 0.305, xc = 0.34, W = 0.35, D = 0.17, FH2 = 0.82, FT = 0.68;
+    const wand = (x, y) => {
       const g = new THREE.Group();
-      g.position.set(SX1, y, z);
-      g.rotation.y = -Math.PI / 2;
+      g.position.set(x, y, SZ);
+      g.rotation.y = Math.PI;
       this.scene.add(g);
       return g;
     };
     const std2 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
-    const blau = std2(2372751, 0.42), weiss = std2(15132386), schlitz = std2(725043, 0.8), alu2 = std2(13225425, 0.35, 0.7), kanal2 = std2(9343380, 0.6);
+    const blau = std2(2372751, 0.42), weiss = std2(15132386), schlitz = std2(725043, 0.8), alu2 = std2(13225425, 0.35, 0.7);
     const rund2 = (p, mat, x, y, z, w, h, d, r) => {
       const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, r), mat);
       m.position.set(x, y, z);
@@ -12412,8 +13250,10 @@ class World {
       return m;
     };
     const ader2 = (p, pts, r, mat) => p.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((q) => V3(q[0], q[1], q[2]))), 24, r, 8, false), mat));
+    const grau = std2(10132896, 0.6);
     const fuAn = () => this.sim.k1002() || this.sim.k1000_1();
-    const fu = wand(zc, yb);
+    const fu = wand(xc, yb);
+    fu.scale.set(FH2, FH2, FT);
     this.box(fu, blau, 0, 6e-3, 0.025, W + 0.024, 0.012, 0.05);
     for (const x of [-W / 2 - 6e-3, W / 2 + 6e-3]) this.cyl(fu, M$1.galv, x, 0.0155, 0.025, 6e-3, 7e-3, "y", 6);
     this.box(fu, blau, 0, 0.052, (D - 0.045) / 2, W - 0.02, 0.08, D - 0.045);
@@ -12440,12 +13280,17 @@ class World {
       f2.position.set(x, 0.052, D - 0.0445);
       fu.add(f2);
     }
-    rund2(fu, weiss, 0, 0.19, D / 2 + 15e-4, W + 6e-3, 0.2, D + 3e-3, 6e-3);
+    rund2(fu, weiss, 0, 0.21, (D - 0.015) / 2, W + 6e-3, 0.16, D - 0.015, 6e-3);
+    this.box(fu, weiss, 0, 0.112, (D + 2e-3) / 2, W - 0.05, 0.044, D + 2e-3);
+    for (const e of [-1, 1]) this.box(fu, weiss, e * 0.14, 0.21, D - 65e-4, 0.076, 0.16, 0.019);
+    this.box(fu, weiss, 0, 0.283, D - 65e-4, 0.205, 0.014, 0.019);
+    this.box(fu, weiss, 0, 0.138, D - 65e-4, 0.205, 0.016, 0.019);
+    this.box(fu, weiss, 0, 0.152, D - 65e-4, 0.07, 0.016, 0.019);
     rund2(fu, blau, 0, 0.445, D / 2, W, 0.35, D, 0.03);
     rund2(fu, blau, 0.091, 0.44, D + 15e-4, 0.108, 0.28, 5e-3, 2e-3);
     this.box(fu, schlitz, 0.034, 0.445, D + 8e-4, 3e-3, 0.29, 2e-3);
     for (const sx2 of [-1, 1]) {
-      for (let i = 0; i < 6; i++) this.box(fu, schlitz, sx2 * (W / 2 + 5e-4), 0.35 + i * 0.04, 0.105, 2e-3, 0.011, 0.05);
+      for (let i = 0; i < 7; i++) this.box(fu, schlitz, sx2 * (W / 2 + 5e-4), 0.33 + i * 0.037, 0.105, 2e-3, 0.011, 0.05);
       for (const y of [0.16, 0.21]) this.box(fu, schlitz, sx2 * (W / 2 + 35e-4), y, 0.105, 2e-3, 0.011, 0.05);
     }
     druck2(fu, -0.06, 0.555, D + 5e-4, 0.16, 0.06, (g, w) => {
@@ -12471,10 +13316,9 @@ class World {
       g.fillText("Qualität", w / 2, 176);
     });
     this.label(fu, ["STO", "SIL 3"], -0.115, 0.33, D + 12e-4, 0.045, 0.045, 0, "#ffffff", "#24348f");
-    rund2(fu, weiss, 0, 0.18, D + 8e-3, 0.2, 0.15, 0.012, 4e-3);
-    for (const x of [-0.075, 0.075]) for (const y of [0.13, 0.23]) this.cyl(fu, weiss, x, y, D + 0.0155, 6e-3, 3e-3, "z", 3);
-    this.cyl(fu, M$1.galv, 0, 0.237, D + 0.0155, 5e-3, 3e-3, "z", 12);
-    for (const x of [-0.13, 0.13]) druck2(fu, x, 0.1125, D + 35e-4, 0.05, 0.045, (g, w) => {
+    for (const x of [-0.075, 0.075]) for (const y of [0.175, 0.255]) this.cyl(fu, weiss, x, y, D - 0.0125, 6e-3, 5e-3, "z", 3);
+    this.cyl(fu, M$1.galv, 0, 0.262, D - 0.0135, 5e-3, 3e-3, "z", 12);
+    for (const [x, b] of [[-0.125, 0.04], [-0.088, 0.016], [0, 0.02], [0.11, 0.05]]) druck2(fu, x, 0.111, D + 25e-4, b, 0.04, (g, w) => {
       g.fillStyle = "#111";
       g.beginPath();
       g.moveTo(0, 256);
@@ -12483,8 +13327,7 @@ class World {
       g.closePath();
       g.fill();
     });
-    const sw = wand(zc, yb);
-    druck2(sw, 0, 0.18, D + 0.0145, 0.07, 0.035, (g, w) => {
+    druck2(fu, 0, 0.215, D - 0.0145, 0.07, 0.035, (g, w) => {
       g.fillStyle = "#a7a9ab";
       g.fillRect(0, 0, w, 256);
       g.fillStyle = "#1a1a1a";
@@ -12536,8 +13379,7 @@ class World {
       g.closePath();
       g.fill();
     });
-    verschmelzen(sw);
-    const res = wand(0.25, yb + 0.13);
+    const res = wand(0.7, yb + 0.02);
     this.box(res, alu2, 0, 0.16, 0.017, 0.09, 0.32, 0.01);
     for (let i = 0; i <= 8; i++) {
       const rand = i === 0 || i === 8;
@@ -12586,31 +13428,84 @@ class World {
     }
     this.cyl(res, std2(12618314, 0.4, 0.6), 0.083, 0.052, 45e-4, 65e-4, 2e-3, "z", 12);
     this.cyl(res, M$1.galv, 0.083, 0.052, 65e-4, 45e-4, 3e-3, "z", 6);
-    ader2(res, [[0.083, 0.046, 5e-3], [0.08, 0, 0.012], [0.07, -0.12, 0.02], [0.065, -0.265, 0.025]], 3e-3, gnGe());
+    ader2(res, [[0.083, 0.046, 5e-3], [0.08, 0, 0.012], [0.07, -0.12, 0.02], [0.065, -0.265, 0.025]], 45e-4, gnGe());
+    const heiss = druck2(res, 0.0481, 0.155, 0.031, 0.036, 0.09, (g, w) => {
+      g.save();
+      g.translate(w / 2, 128);
+      g.rotate(-Math.PI / 2);
+      g.fillStyle = "#222";
+      g.textAlign = "center";
+      g.font = "bold 52px Arial, sans-serif";
+      g.fillText("HEISS!", 0, 18, 230);
+      g.restore();
+    });
+    heiss.rotation.y = Math.PI / 2;
     ader2(res, [[0, 0.01, 0.017], [0, -0.03, 0.03], [0, -0.075, 0.03], [0, -0.12, 0.03], [-4e-3, -0.265, 0.025]], 25e-4, std2(13027526, 0.6));
     const fe = new THREE.Mesh(new THREE.TorusGeometry(85e-4, 35e-4, 8, 16), std2(4868684, 0.7));
     fe.position.set(0, -0.075, 0.03);
     fe.rotation.x = Math.PI / 2;
     res.add(fe);
-    const kab = wand(zc, yb);
-    this.box(kab, kanal2, -0.175, yk - yb, 0.025, 0.78, 0.06, 0.05);
-    this.box(kab, M$1.dark, -0.175, yk - yb + 0.022, 0.0505, 0.78, 3e-3, 1e-3);
-    this.box(kab, kanal2, 0.197, (yo - 0.16) / 2, 0.0175, 0.036, yo + 0.16, 0.035);
-    this.box(kab, M$1.dark, 0.197, (yo - 0.16) / 2, 0.0355, 3e-3, yo + 0.16, 1e-3);
-    const grau = std2(10132896, 0.6);
+    for (const a of [0, 1.05, 2.1]) {
+      const t2 = new THREE.Mesh(new THREE.TorusGeometry(8e-3, 22e-4, 6, 14), grau);
+      t2.position.set(85e-4 * Math.cos(a), -0.075, 0.03 + 85e-4 * Math.sin(a));
+      t2.rotation.y = -a;
+      res.add(t2);
+    }
+    const kab = wand(xc, yb), yk = (LTG.yt - yb) / FH2;
+    kab.scale.set(FH2, FH2, FT);
     for (const [x, r, mat] of [
-      [-0.143, 65e-4, grau],
-      [-0.123, 28e-4, std2(13027526, 0.6)],
-      [-0.113, 3e-3, gnGe()],
-      [0.113, 5e-3, std2(7323450, 0.55)],
-      [0.123, 3e-3, std2(2776256, 0.5)],
-      [0.132, 4e-3, grau],
-      [0.146, 65e-4, std2(14181418, 0.55)]
+      [-0.135, 65e-4, grau],
+      [-0.119, 65e-4, grau],
+      [-0.088, 5e-3, gnGe()],
+      [-5e-3, 28e-4, std2(13027526, 0.6)],
+      [3e-3, 28e-4, std2(13027526, 0.6)],
+      [9e-3, 2e-3, gnGe()],
+      [0.092, 3e-3, std2(2776256, 0.5)],
+      [0.104, 4e-3, grau],
+      [0.119, 75e-4, std2(14181418, 0.55)],
+      [0.131, 4e-3, grau]
     ])
-      ader2(kab, [[x, 0.1, D - 5e-3], [x, 0.06, D], [x * 1.02, -0.02, D - 0.02], [x * 1.02, -0.09, 0.05], [x * 1.02, -0.13, 0.025]], r, mat);
-    ader2(kab, [[0.205, yo - 0.02, 0.011], [0.206, yo + 0.025, 0.011], [0.218, yo + 0.035, 0.011], [0.242, yo + 0.035, 0.011]], 65e-4, grau);
-    this.cyl(kab, M$1.black, 0.216, yo + 0.035, 0.011, 95e-4, 4e-3, "x", 12);
-    this.ankern("N1", this.punkt(kab, 0, yk - yb, 0.025));
+      ader2(kab, [[x, 0.11, D - 0.012], [x, 0.07, 0.135], [x * 1.02, 0.02, 0.085], [x * 1.02, -0.1, 0.05], [x * 1.02, yk, 0.045]], r, mat);
+    ader2(kab, [
+      [0.14, 0.11, D - 0.012],
+      [0.146, 0.065, 0.13],
+      [0.18, 5e-3, 0.075],
+      [0.225, 0.03, 0.03],
+      [0.235, 0.2, 0.02],
+      [0.26, 0.43, 0.02],
+      [0.35, 0.5, 0.02],
+      [0.43, 0.41, 0.02],
+      [0.45, 0.2, 0.02],
+      [0.4, 0.05, 0.02],
+      [0.31, 0.02, 0.035],
+      [0.25, 0.1, 0.035],
+      [0.242, 0.35, 0.035],
+      [0.232, 0.58, 0.03],
+      [0.17, 0.648, 0.03],
+      [0, 0.652, 0.03],
+      [-0.2, 0.645, 0.03],
+      [-0.34, 0.56, 0.03],
+      [-0.52, 0.52, 0.03],
+      [-0.7, 0.5, 0.04],
+      [-0.735, 0.38, 0.05]
+    ], 65e-4, std2(7323450, 0.55));
+    for (const [x, y] of [[0.24, 0.13], [0.243, 0.36], [0.445, 0.27], [0.17, 0.648], [-0.34, 0.56]]) this.box(kab, M$1.white, x, y, 0.026, 0.026, 8e-3, 0.036);
+    this.box(this.scene, M$1.kanal, SX1 - 0.03, LTG.yt + 0.34, SZ - 0.035, 0.06, 0.6, 0.07);
+    const pas = new THREE.Group(), pz = 0.68, py = yb + 0.02;
+    this.scene.add(pas);
+    this.box(pas, M$1.grey, SX1 - 0.014, py, pz, 0.028, 0.036, 0.14);
+    for (let i = 0; i < 4; i++) {
+      this.cyl(pas, M$1.galv, SX1 - 0.029, py + 8e-3, pz - 0.045 + i * 0.03, 5e-3, 3e-3, "x", 6);
+      ader2(pas, [[SX1 - 0.018, py - 0.016, pz - 0.045 + i * 0.03], [SX1 - 0.018, py - 0.06 - i * 8e-3, pz + i * 0.02], [SX1 - 0.02, py - 0.05 - i * 0.012, pz + 0.13], [SX1 - 0.03, py - 0.03 - i * 0.012, SZ - 0.06]], 3e-3, gnGe());
+    }
+    verschmelzen(pas);
+    this.hit(pas, { label: "Potentialausgleichsschiene", info: () => ({
+      titel: "Potentialausgleichsschiene im Schachtkopf",
+      zustand: "Schutzleiter angeschlossen",
+      spannung: "0 V",
+      zweck: "Verbindet Schienen, Maschinenträger, Umrichter und Bremswiderstand mit dem Schutzleiter, damit bei einem Fehler kein Metallteil unter Spannung bleibt."
+    }) });
+    this.ankern("N1", this.punkt(this.scene, xc, LTG.yt, LTG.zd));
     for (const g of [fu, res, kab]) verschmelzen(g);
     this.hit(fu, { label: "Frequenzumrichter N1", info: () => ({
       titel: "Frequenzumrichter N1 (Aufzug-Umrichter mit STO)",
@@ -12630,63 +13525,106 @@ class World {
       titel: "Leitungen am Umrichter N1",
       zustand: fuAn() ? "Einspeisung unter Spannung" : "Einspeisung aus",
       spannung: fuAn() ? "Einspeisung 3×400 V AC, Motorleitung bis 3×400 V" : "0 V",
-      zweck: "Am Umrichter: grau dick die Einspeisung L1/L2/L3 vom Schrank (-X3), orange die geschirmte Motorleitung U/V/W, grün das Geberkabel vom Motor, grau dünn die Steuerleitung (Fahrbefehle, STO) und blau die Störmeldung zum Schrank, hellgrau der Bremswiderstand, grün-gelb der Schutzleiter. Unten im Kabelkanal, in der Ecke im Steigkanal hoch zum Treibwerk und durch die Wand zum Schrank. Die graue Bremsleitung vom Motor läuft im Steigkanal direkt zum Schrank.",
+      zweck: "Am Umrichter: grau dick die Einspeisung L1/L2/L3 vom Schrank (-X3), orange die geschirmte Motorleitung U/V/W, grün das Geberkabel vom Motor, grau dünn die Steuerleitung (Fahrbefehle, STO) und blau die Störmeldung zum Schrank, hellgrau der Bremswiderstand, grün-gelb der Schutzleiter. Alle Leitungen laufen im Kabelkanal über der Schachttür und von dort durch die Wand zum Schrank, zum Treibwerk geht es im Steigkanal in der Ecke hoch. Das Geberkabel liegt in einer Schlaufe neben dem Umrichter und läuft oben darüber zum Motor. Die graue Bremsleitung vom Motor läuft im Steigkanal direkt zum Schrank.",
       blatt: "Blatt 8–10"
     }) });
   }
   // ---------- Grube ----------
-  /** Schachtleitung (graue Mantelleitung mit Schellen): von jeder Abzweigdose senkrecht hoch, oben an der rechten Wand
-   *  von Seite B nach Seite A, auf Etage 5 durch die Wand und im Flur im Kabelkanal in den Schaltschrank. Das Hängekabel
-   *  (schwarzes Flachkabel) kommt aus dem Schrank mit, läuft an der rechten Wand hinunter bis zum Festpunkt mit oranger Klemme
-   *  (Foto 104416) und hängt von dort in der Schlaufe zum Fahrkorb. */
+  /** Kabelkanäle nach Fotos 102839, 104416, 110358: senkrecht in beiden Ecken der freien Wand, oben an der freien Wand, am Grubenboden und
+   *  über der Tür A, dort durch die Wand und im Flur in den Schaltschrank. Die Türkontakte gehen mit blauer Leitung in den Eckkanal.
+   *  Das Hängekabel läuft im Eckkanal A nach unten, kommt über Etage 00 an der roten Brandabschottung heraus, geht an der freien Wand hoch
+   *  zu zwei orangen Keilklemmen (Foto 104416) und hängt von dort in der Schlaufe zum Fahrkorb. */
   buildLeitung() {
     const g = new THREE.Group();
     this.scene.add(g);
-    const { yt, xr, xw, xd, zh } = LTG;
-    const run = (pts, mat = M$1.grey) => {
-      for (let i = 1; i < pts.length; i++) {
-        const a = V3(pts[i - 1][0], pts[i - 1][1], pts[i - 1][2]), b = V3(pts[i][0], pts[i][1], pts[i][2]), d = b.clone().sub(a), L = d.length();
-        const ax = Math.abs(d.x) > 1e-4 ? "x" : Math.abs(d.y) > 1e-4 ? "y" : "z", m = a.clone().add(b).multiplyScalar(0.5);
-        this.cyl(g, mat, m.x, m.y, m.z, 4e-3, L + 8e-3, ax, 8);
-        for (let t2 = 0.5; t2 < L; t2 += 1) {
-          const p = a.clone().addScaledVector(d, t2 / L);
-          this.box(g, M$1.black, p.x, p.y, p.z, ax === "x" ? 0.01 : 0.016, ax === "y" ? 0.01 : 0.016, ax === "z" ? 0.01 : 0.016);
-        }
-      }
+    const { yt, yq, xk, zd, xd } = LTG;
+    const kanal2 = (x, y, z, w, h, d, dx, dz) => {
+      this.box(g, M$1.kanal, x, y, z, w, h, d);
+      const lang = Math.max(w, h, d), q = (v) => v === lang ? v : 3e-3;
+      this.box(g, M$1.dark, x + dx * w / 2, y + (h === lang ? 0 : 0.02), z + dz * d / 2 + (h === lang && dx ? 0.02 : 0), dx ? 1e-3 : q(w), q(h), dz ? 1e-3 : q(d));
     };
-    const unten = (side) => floorY([...Array(N).keys()].find((k2) => sideOf(k2) === side)) + DOOR_H + 0.1;
-    run([[xr, unten("A"), 0.944], [xr, yt, 0.944], [xd, yt, 0.944], [xd, yt, 0.96]]);
-    run([[xr, unten("B"), -0.944], [xr, yt, -0.944], [xw, yt, -0.944], [xw, yt, 0.944], [xd, yt, 0.944]]);
-    this.cyl(g, M$1.black, xd, yt, 0.948, 0.012, 6e-3, "z", 12);
+    for (const e of [-1, 1]) kanal2(xk, (yq + 0.03) / 2, e * zd, 0.06, yq + 0.03, 0.06, 1, 0);
+    for (const y of [yq, 0.03]) kanal2(xk, y, 0, 0.06, 0.06, 2 * zd - 0.06, 1, 0);
+    kanal2((xk + 0.03 + SX1) / 2, yt, zd, SX1 - xk - 0.03, 0.08, 0.06, 0, -1);
+    for (let k2 = 0; k2 < N; k2++) {
+      const e = sideOf(k2) === "A" ? 1 : -1;
+      this.cyl(g, M$1.blueCable, CX - 0.85, floorY(k2) + DOOR_H + 0.13, e * 0.929, 45e-4, 0.19, "x", 8);
+    }
+    this.cyl(g, M$1.white, SX0 + 6e-3, 2.4 + (yq - 2.4) / 2, 0.86, 4e-3, yq - 2.4, "y", 6);
+    for (let y = 2.6; y < yq; y += 1) this.box(g, M$1.grey, SX0 + 7e-3, y, 0.86, 0.014, 0.012, 0.02);
     const zk = LTG.zk, yc = floorY(N - 1) + 2.03;
     this.box(g, M$1.grey, (xd + 1.75) / 2, yt, zk, 1.75 - xd + 0.06, 0.06, 0.06);
     this.box(g, M$1.grey, 1.75, (yt + yc) / 2, zk, 0.06, yt - yc, 0.06);
     this.box(g, M$1.white, (xd + 1.75) / 2, yt, zk + 0.0301, 1.75 - xd, 3e-3, 5e-4);
-    this.box(g, M$1.black, xw, (yt + HK_Y + 0.07) / 2, zh, 8e-3, yt - HK_Y - 0.07, 0.05);
-    this.box(g, M$1.black, (xw + 0.72) / 2, HK_Y + 0.07, zh, xw - 0.72, 8e-3, 0.05);
-    for (let y = HK_Y + 0.6; y < yt; y += 1) this.box(g, M$1.galv, xw - 6e-3, y, zh, 4e-3, 0.02, 0.07);
-    this.box(g, M$1.galv, SX1 - 3e-3, HK_Y, zh, 6e-3, 0.16, 0.1);
-    this.box(g, M$1.galv, (SX1 + 0.73) / 2, HK_Y - 0.02, zh, SX1 - 0.73, 4e-3, 0.06);
     const orange = new THREE.MeshStandardMaterial({ color: 15759898, roughness: 0.55 });
-    for (const dz of [-0.03, 0.03]) this.box(g, orange, 0.71, HK_Y + 0.02, zh + dz, 0.05, 0.1, 0.012);
-    this.box(g, orange, 0.71, HK_Y + 0.02, zh, 0.012, 0.1, 0.05);
+    const keil = (p, x, y, z, ry) => {
+      const k2 = new THREE.Group();
+      k2.position.set(x, y, z);
+      k2.rotation.y = ry;
+      p.add(k2);
+      this.box(k2, orange, -0.022, 0, 0, 0.012, 0.11, 0.055);
+      for (const dz of [-0.026, 0, 0.026]) this.box(k2, orange, 0, 0, dz, 0.056, 0.11, dz ? 4e-3 : 0.012);
+      for (const dy2 of [-0.053, -0.018, 0.018, 0.053]) this.box(k2, orange, 0, dy2, 0, 0.05, 4e-3, 0.052);
+    };
+    keil(g, HK_X, HK_Y - 0.03, 0.69, 0);
+    keil(g, HK_X, HK_Y + 0.01, HK_Z, 0);
+    this.box(g, M$1.red, SX0 + 4e-3, 2, 0.8, 8e-3, 0.11, 0.13);
+    g.add(new THREE.Mesh(flachkabel(HK_FEST, 120, () => EX), M$1.black));
     verschmelzen(g);
+    const u = new THREE.Group();
+    this.car.add(u);
+    keil(u, HK_XF, -0.42, HK_Z, Math.PI / 2);
+    this.box(u, M$1.galv, HK_XF, -0.32, HK_Z - 0.105, 0.05, 0.16, 4e-3);
+    this.box(u, M$1.galv, HK_XF, -0.398, HK_Z - 0.066, 0.05, 4e-3, 0.078);
+    this.box(u, M$1.galv, -0.29, -0.604, 0, 0.09, 3e-3, 0.02);
+    const quer = [EZ, EZ, EZ, EZ, EZ, V3(1, 0, 0.33), V3(1, 0, 0.2), V3(1, 0, 0.5), V3(0.8, 0, 1), V3(1, 0, 0.3), V3(1, 0, 0)], nq = quer.length - 1;
+    u.add(new THREE.Mesh(flachkabel(HK_KORB, 90, (t2) => {
+      const i = Math.min(nq - 1, Math.floor(t2 * nq));
+      return quer[i].clone().lerp(quer[i + 1], t2 * nq - i);
+    }), M$1.black));
+    verschmelzen(u);
+    u.traverse((o) => {
+      o.userData.noHit = true;
+    });
   }
   buildPit() {
     const s = this.scene;
-    for (const [x, z, hs] of [[CX, 0, 0.36], [0.78, 0, 0.2]]) {
-      this.box(s, M$1.galv, x, 4e-3, z, 0.16, 8e-3, 0.16);
-      for (const [dx, dz] of [[-0.06, -0.06], [0.06, -0.06], [-0.06, 0.06], [0.06, 0.06]]) this.cyl(s, M$1.galv, x + dx, 0.012, z + dz, 7e-3, 8e-3, "y", 6);
-      this.cyl(s, M$1.blue, x, hs / 2, z, 0.045, hs, "y", 20);
-      this.cyl(s, M$1.blue, x, hs + 4e-3, z, 0.065, 8e-3, "y", 20);
-      this.cyl(s, M$1.yellow, x, hs + 0.058, z, 0.055, 0.1, "y", 24);
-      this.box(s, M$1.white, x, hs + 0.06, z + 0.0552, 0.03, 0.02, 1e-3);
+    const pg = new THREE.Group();
+    s.add(pg);
+    const tuch = new THREE.MeshStandardMaterial({ color: 4865064, roughness: 0.85 });
+    const wanne = (x, z, w, d) => {
+      this.box(pg, M$1.blue, x, 2e-3, z, w, 4e-3, d);
+      this.box(pg, tuch, x, 9e-3, z, w - 0.01, 0.01, d - 0.01);
+      for (const e of [-1, 1]) {
+        this.box(pg, M$1.blue, x + e * (w / 2 - 15e-4), 0.016, z, 3e-3, 0.032, d);
+        this.box(pg, M$1.blue, x, 0.016, z + e * (d / 2 - 15e-4), w, 0.032, 3e-3);
+      }
+    };
+    wanne(CX - 0.015, 0, 1.3, 0.135);
+    wanne(0.79, 0, 0.135, 0.78);
+    for (const [x, hs] of [[CX, 0.36], [0.78, 0.2]]) {
+      this.box(pg, M$1.blue, x, hs * 0.2, 0, 0.1, hs * 0.4, 0.1);
+      this.box(pg, M$1.blue, x, hs / 2, 0, 0.088, hs, 0.088);
+      this.cyl(pg, M$1.blue, x, hs + 6e-3, 0, 0.072, 0.012, "y", 28);
+      this.cyl(pg, M$1.puffer, x, hs + 0.052, 0, 0.0575, 0.08, "y", 28);
+      this.cyl(pg, M$1.puffer, x, hs + 0.1, 0, 0.049, 0.016, "y", 28);
+      this.cyl(pg, tuch, x, hs + 0.1082, 0, 0.014, 5e-4, "y", 16);
     }
-    this.box(s, M$1.galv, 0.709, 1.25, 0, 8e-3, 2.5, 0.75);
-    for (const x of [CX - 0.72, CX + 0.69]) {
-      this.cyl(s, M$1.green, x, 0.05, 0, 0.04, 0.1);
-      this.cyl(s, M$1.yellow, x, 0.11, 0, 0.034, 0.02);
+    for (const [z0, z1] of [[-0.5, -0.05], [0.05, 0.35]]) {
+      this.box(pg, M$1.galv, 0.709, 1.15, (z0 + z1) / 2, 3e-3, 2, z1 - z0);
+      for (const z of [z0, z1]) this.box(pg, M$1.galv, 0.703, 1.15, z, 0.01, 2, 3e-3);
+      for (const z of [z0 + 0.04, z1 - 0.04]) for (const y of [0.5, 1.05, 2]) for (const dy2 of [-0.05, 0, 0.05]) this.box(pg, M$1.dark, 0.709, y + dy2, z, 36e-4, 0.035, 5e-3);
     }
+    for (const x of [CX - 0.7, CX + 0.67]) {
+      this.cyl(pg, M$1.teal, x, 0.046, 0, 0.058, 0.06, "y", 14);
+      this.cyl(pg, M$1.teal, x, 0.073, 0, 0.061, 6e-3, "y", 28);
+      const sw2 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.048, 1), M$1.puffer);
+      sw2.position.set(x, 0.078, 0);
+      sw2.scale.y = 0.6;
+      pg.add(sw2);
+    }
+    pg.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(CX - 0.765, 0.32, 0.05), V3(CX - 0.8, 0.06, 0.1), V3(CX - 0.85, 8e-3, 0.3), V3(CX - 0.9, 8e-3, 0.6), V3(SX0 + 0.05, 0.02, 0.86)]), 24, 4e-3, 6), gnGe()));
+    verschmelzen(pg);
     const PY2 = 0.3, PZ2 = 0.1, XA = GB_X - 0.031, PX2 = 0.691;
     this.box(s, M$1.blue, PX2, PY2, 0.045, 8e-3, 0.16, 0.19);
     for (const dy2 of [-0.045, 0.045]) {
@@ -12730,7 +13668,7 @@ class World {
     this.cyl(s, M$1.white, XA, PY2 - 0.1, 0.17, 9e-3, 0.025, "y", 12);
     this.box(s, M$1.galv, XA - 0.023, PY2 - 0.0365, 0.13, 0.034, 3e-3, 0.05);
     this.box(s, M$1.galv, XA - 0.014, PY2 - 0.062, 0.1525, 0.052, 0.052, 3e-3);
-    s.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(XA, PY2 - 0.112, 0.17), V3(XA, 0.05, 0.165), V3(XA + 0.02, 0.012, 0.45), V3(SX1 - 0.01, 0.012, 0.6), V3(SX1 - 0.01, 0.6, 0.6)]), 24, 4e-3, 6), M$1.white));
+    s.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(XA, PY2 - 0.112, 0.17), V3(XA, 0.05, 0.168), V3(XA - 0.06, 8e-3, 0.17), V3(0, 8e-3, 0.17), V3(SX0 + 0.1, 8e-3, 0.17), V3(SX0 + 0.05, 0.03, 0.17)]), 32, 4e-3, 6), M$1.white));
     this.hit(sp, { label: "Spanngewicht Begrenzerseil (nachstellen / Schalter zurückstellen)", use: () => this.act.repair("gb"), info: () => {
       const i2 = this.gliedInfo("S10.1");
       return this.sim.glied("S10.1").closed ? i2 : { ...i2, zustand: "Kontakt OFFEN: Spanngewicht sitzt auf, Seil gelängt" };
@@ -12742,15 +13680,36 @@ class World {
     for (const z of [GB_Z - 0.1, GB_Z + 0.1]) this.cyl(s, M$1.rope, GB_X, (GB_Y + PY2) / 2, z, 3e-3, GB_Y - PY2, "y", 5);
     const lad = new THREE.Group();
     s.add(lad);
-    const lx0 = CX - 0.915, lx1 = CX - 0.665, lz = -SZ + 0.1, lh = floorY(0) + 0.85;
-    for (const x of [lx0, lx1]) this.box(lad, M$1.galv, x, lh / 2, lz, 0.03, lh, 0.05);
-    for (let y = 0.28; y < lh - 0.05; y += 0.28) this.box(lad, M$1.galv, (lx0 + lx1) / 2, y, lz, lx1 - lx0, 0.028, 0.028);
-    for (const y of [0.3, lh - 0.2]) for (const x of [lx0, lx1]) this.box(lad, M$1.galv, x, y, (lz - SZ) / 2 - 0.0125, 0.03, 0.04, SZ + lz - 0.025 + 0.05);
+    const lu = floorY(0) + 0.15, lo = lu + 1.95;
+    for (const [x, z0, z1, u, o] of [[SX0 + 0.04, -0.83, -0.49, lu, lo], [SX0 + 0.07, -0.805, -0.515, lu + 0.75, lo - 0.05]]) {
+      for (const z of [z0, z1]) {
+        this.box(lad, M$1.motorAlu, x, (u + o) / 2, z, 0.028, o - u, 0.02);
+        this.box(lad, M$1.black, x, u - 0.01, z, 0.032, 0.025, 0.024);
+      }
+      for (let y = u + 0.13; y < o - 0.05; y += 0.28) this.box(lad, M$1.motorAlu, x, y, (z0 + z1) / 2, 0.026, 0.024, z1 - z0);
+    }
+    for (const y of [lu + 0.42, lo - 0.25]) this.box(lad, M$1.galv, SX0 + 0.045, y, -0.66, 0.09, 0.03, 0.05);
+    this.box(lad, M$1.motorAlu, SX0 + 0.089, lu + 0.95, -0.66, 6e-3, 0.05, 0.33);
+    this.cyl(lad, M$1.dark, SX0 + 0.09, (lu + lo) / 2, -0.79, 3e-3, 1.7, "y", 5);
+    verschmelzen(lad);
     this.hit(lad, { label: "Leiter: aus der Grube steigen", use: () => this.act.climbOut() });
-    const gx = CX - 0.79, gy = floorY(0) + 1.05, gz = -SZ + 0.07;
-    this.box(s, M$1.yellow, gx, gy, gz, 0.15, 0.36, 0.12);
-    this.box(s, M$1.black, gx, gy + 0.09, gz + 0.061, 0.08, 0.08, 2e-3);
-    this.s77Head = this.cyl(s, M$1.red.clone(), gx, gy + 0.09, gz + 0.09, 0.035, 0.04, "z");
+    const gx = SX0 + 0.07, gy = floorY(0) - 0.1, gz = -0.835;
+    const gs = new THREE.Group();
+    s.add(gs);
+    this.box(gs, M$1.grey, SX0 + 0.0225, gy, gz, 0.045, 0.2, 0.08);
+    this.box(gs, M$1.yellow, SX0 + 0.0575, gy, gz, 0.025, 0.2, 0.08);
+    for (const y of [-0.09, 0.09]) for (const z of [-0.032, 0.032]) this.cyl(gs, M$1.dark, gx + 5e-4, gy + y, gz + z, 4e-3, 2e-3, "x", 10);
+    this.box(gs, M$1.black, gx + 3e-3, gy - 5e-3, gz, 6e-3, 0.032, 0.058);
+    this.box(gs, M$1.dark, gx + 65e-4, gy - 5e-3, gz, 2e-3, 0.018, 7e-3);
+    this.cyl(gs, M$1.grey, SX0 + 0.03, gy + 0.11, gz + 0.01, 9e-3, 0.022, "y", 12);
+    gs.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(SX0 + 0.03, gy + 0.12, gz + 0.01), V3(SX0 + 0.03, gy + 0.145, gz - 0.01), V3(SX0 + 0.03, gy + 0.14, gz - 0.045), V3(SX0 + 0.03, gy + 0.125, -0.9)]), 16, 45e-4, 8), M$1.grey));
+    verschmelzen(gs);
+    gs.traverse((o) => {
+      o.userData.anker = "S77";
+    });
+    this.s77Head = this.cyl(s, M$1.red.clone(), gx + 0.022, gy + 0.05, gz, 0.02, 0.03, "x");
+    this.box(this.s77Head, M$1.yellow, 0, -0.0152, 0, 0.022, 1e-3, 4e-3);
+    for (const e of [-1, 1]) this.box(this.s77Head, M$1.yellow, 8e-3, -0.0152, e * 35e-4, 0.01, 1e-3, 3e-3).rotation.y = e * 0.7;
     this.hit(this.s77Head, { label: "S77 NOT-STOP Schachtgrube (drücken / drehen zum Entriegeln)", use: () => {
       const g = this.sim.glied("S77");
       g.closed = !g.closed;
@@ -12759,9 +13718,47 @@ class World {
     }, info: () => this.gliedInfo("S77") });
     this.gliedObj.S77 = this.s77Head;
     this.ankern("S77", this.s77Head);
-    this.label(s, ["STOP"], gx, gy + 0.155, gz + 0.061, 0.08, 0.025, 0, "#f2c200", "#c00");
-    this.cyl(s, M$1.green, gx - 0.035, gy - 0.01, gz + 0.065, 0.013, 0.01, "z");
-    this.hit(this.cyl(s, M$1.yellow, gx + 0.035, gy - 0.01, gz + 0.065, 0.013, 0.01, "z"), {
+    this.label(s, ["STOP"], gx + 3e-4, gy + 0.084, gz, 0.036, 0.012, Math.PI / 2, "#f2c200", "#111");
+    const symbol = (glocke) => new THREE.MeshStandardMaterial({ roughness: 0.5, map: canvas$1(64, 80, (g) => {
+      g.fillStyle = glocke ? "#e79a1c" : "#1b1c1e";
+      g.fillRect(0, 0, 64, 80);
+      g.strokeStyle = glocke ? "#222" : "#e8e8e8";
+      g.lineWidth = 3;
+      g.beginPath();
+      if (glocke) {
+        g.moveTo(14, 54);
+        g.quadraticCurveTo(22, 46, 22, 34);
+        g.quadraticCurveTo(24, 20, 32, 20);
+        g.quadraticCurveTo(40, 20, 42, 34);
+        g.quadraticCurveTo(42, 46, 50, 54);
+        g.closePath();
+        g.moveTo(28, 60);
+        g.lineTo(36, 60);
+      } else {
+        g.arc(32, 38, 10, 0, 7);
+        for (let i2 = 0; i2 < 8; i2++) {
+          const a = i2 * Math.PI / 4;
+          g.moveTo(32 + 14 * Math.cos(a), 38 + 14 * Math.sin(a));
+          g.lineTo(32 + 20 * Math.cos(a), 38 + 20 * Math.sin(a));
+        }
+      }
+      g.stroke();
+    }) });
+    const druck2 = (dz, glocke) => this.box(s, symbol(glocke), gx + 8e-3, gy - 5e-3, gz + dz, 6e-3, 0.026, 0.022);
+    this.hit(druck2(-0.0155, false), {
+      label: "Taster Schachtlicht S72 (Grube)",
+      use: () => {
+        this.sim.k72 = !this.sim.k72;
+        this.act.toast(`Schachtlicht ${this.sim.k72 ? "EIN" : "AUS"}`);
+      },
+      info: () => ({
+        titel: "Taster Schachtlicht S72 an der Grubensteuerstelle",
+        zustand: this.sim.k72 ? "Schachtlicht EIN" : "Schachtlicht AUS",
+        blatt: "Blatt 25",
+        zweck: "Schaltet über -X5.10/11 das Stromstoßrelais K72 im Schaltschrank: jeder Druck wechselt die Schachtbeleuchtung zwischen EIN und AUS."
+      })
+    });
+    this.hit(druck2(0.0155, true), {
       label: "Notruftaster Schachtgrube (3 s halten)",
       hold: this.notrufHalt("grube"),
       info: () => ({
@@ -12771,13 +13768,13 @@ class World {
         zweck: "Wer in der Grube eingeschlossen ist, ruft hier die Notrufzentrale, ohne Notruffilter. Geht über die FST an die Sprechstelle auf dem Fahrkorbdach."
       })
     });
-    this.label(s, ["NOTRUF"], gx + 0.035, gy - 0.035, gz + 0.061, 0.04, 0.012, 0, "#f2c200", "#111");
-    const sd = this.box(s, M$1.blueCable, gx, gy - 0.11, gz + 0.065, 0.075, 0.075, 0.012);
-    this.box(sd, M$1.blueCable, 0, 0.012, 0.01, 0.068, 0.05, 8e-3);
+    const sd = this.box(s, M$1.blueCable, gx + 5e-3, gy - 0.056, gz, 0.01, 0.052, 0.052);
+    this.box(sd, M$1.blueCable, 9e-3, 4e-3, 0, 0.01, 0.052, 0.03);
+    this.cyl(sd, M$1.blueCable, 7e-3, -2e-3, 0, 0.024, 6e-3, "x", 24);
     this.ankern("X72G", sd);
     const i = this.sim.idx("S77");
     this.pitTerminals = [i, i + 1].map((p, n) => {
-      const t2 = this.box(s, M$1.grey.clone(), gx - 0.13, gy + 0.08 - n * 0.06, gz, 0.04, 0.05, 0.06);
+      const t2 = this.box(s, M$1.grey.clone(), SX0 + 0.03, gy + 0.05 - n * 0.06, gz + 0.065, 0.06, 0.05, 0.04);
       this.hit(t2, { label: `Grubensteuerstelle -X100.${p + 1} (${this.sim.pointName(p)})`, point: p, info: () => this.pointInfo(p) });
       return t2;
     });
@@ -12814,7 +13811,10 @@ class World {
     if (!(Math.abs(s.carY - this.hkY) <= 0.01)) {
       this.hkY = s.carY;
       this.hk.geometry.dispose();
-      this.hk.geometry = new THREE.ExtrudeGeometry(FLACH, { steps: 96, bevelEnabled: false, extrudePath: new THREE.CatmullRomCurve3(haengekabel$1(s.carY)) });
+      this.hk.geometry = flachkabel(haengekabel$1(s.carY), 96, (t22) => {
+        const w = Math.min(1, t22 * 6) * Math.PI / 2;
+        return V3(Math.cos(w), 0, Math.sin(w));
+      });
     }
     this.cw.position.y = floorY(N - 1) - s.carY + 0.45;
     for (const [r, achse, k2] of this.rollen) r.rotation[achse] = s.carY * k2;
@@ -12837,14 +13837,20 @@ class World {
     for (const side of ["A", "B"]) this.tuerAnim[side](s.carDoor[side]);
     for (const side of ["A", "B"]) this.schwerter[side](da >= 0 && sideOf(da) === side && !s.doors[da].manual ? s.doors[da].riegel : 0);
     const fix = TOP - 0.46, py = s.carY - 0.45, cwP = this.cw.position.y + CW_PY;
+    const lang = [0, 0, 0, 0];
     for (let k2 = 0; k2 < 7; k2++) {
       const z = RZ$1(k2), x = XC(k2), [fx, fz] = FEDERN[k2];
-      this.seil(k2 * 4, ROPE_L, fix, CAR_RZ + 0.075 - 0.025 * k2, ROPE_L, py, z);
-      this.seil(k2 * 4 + 1, ROPE_R, py, z, ROPE_R, SH_Y, z);
-      this.seil(k2 * 4 + 2, SH_X + SHEAVE_R, SH_Y, z, x, cwP, CW_PZ - CW_PR);
-      this.seil(k2 * 4 + 3, x, cwP, CW_PZ + CW_PR, CW_X + fx, FIX_Y, FIX_Z + fz);
+      lang[0] = this.seil(0, k2, ROPE_L, fix, CAR_RZ + 0.075 - 0.025 * k2, ROPE_L, py, z);
+      lang[1] = this.seil(1, k2, ROPE_R, py, z, ROPE_R, SH_Y, z);
+      lang[2] = this.seil(2, k2, SH_X + SHEAVE_R, SH_Y, z, x, cwP, CW_PZ - CW_PR);
+      lang[3] = this.seil(3, k2, x, cwP, CW_PZ + CW_PR, CW_X + fx, FIX_Y, FIX_Z + fz);
     }
-    this.seile.instanceMatrix.needsUpdate = true;
+    this.seile.forEach((im, strang) => {
+      const map = im.material.map;
+      map.repeat.y = lang[strang] / SEIL_BILD;
+      map.offset.y = seilVersatz(strang, s.carY, lang[strang]);
+      im.instanceMatrix.needsUpdate = true;
+    });
     this.dirt.forEach((d, k2) => {
       d.visible = s.lockBad === k2;
       d.traverse((o) => {
@@ -12886,7 +13892,7 @@ class World {
     this.schachtLicht.emissiveIntensity = s.schachtLicht() ? 2 : 0;
     for (const l of this.schachtLampen) l.intensity = s.schachtLicht() ? 14 : 0;
     this.inspHandle.rotation.z = s.insp ? 0.8 : -0.8;
-    this.s77Head.position.z = -SZ + 0.07 + (s.glied("S77").closed ? 0.09 : 0.075);
+    this.s77Head.position.x = SX0 + 0.07 + (s.glied("S77").closed ? 0.022 : 0.012);
     this.roofStopHead.position.z = 0.28 + (s.glied("S77.5").closed ? 0.022 : 0.016);
     const jetzt = performance.now(), n = this.notruf;
     for (const tt of this.tasten) {
@@ -12924,7 +13930,43 @@ class World {
     this.nrtUpdate(s.t);
     const f2 = s.atFloor(), near = Math.round((s.carY - floorY(0)) / 3);
     const an = s.on(), zu = an && s.gesperrt(), txt2 = !an ? "" : zu ? " --" : `${s.v > 0.01 ? "▲" : s.v < -0.01 ? "▼" : " "}${String(f2 >= 0 ? f2 : Math.max(0, Math.min(5, near))).padStart(2, "0")}`;
-    for (const ind of this.indicators) if (ind.last !== txt2) {
+    const offen = f2 >= 0 && s.v === 0 && s.doors[f2].open > 0.5, ziele = [...s.calls];
+    const aussen = !an || zu ? txt2 : s.insp || s.s21 ? "balken" : !offen ? txt2 : f2 === 0 || f2 < N - 1 && ziele.some((z) => z > f2) ? "▲" : "▼";
+    for (const ind of this.indicators) if (ind.ctx.canvas.height === 128 && ind.last !== aussen) {
+      ind.last = aussen;
+      const g = ind.ctx;
+      g.fillStyle = "#050505";
+      g.fillRect(0, 0, 128, 128);
+      g.fillStyle = g.strokeStyle = zu ? "#ff3030" : "#25f0c4";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      if (aussen === "balken") {
+        g.lineWidth = 12;
+        g.beginPath();
+        g.arc(64, 64, 46, 0, 7);
+        g.stroke();
+        g.fillRect(34, 56, 60, 16);
+      } else if (aussen === "▲" || aussen === "▼") {
+        const q = aussen === "▲" ? 1 : -1, Y2 = (v) => 64 + q * v;
+        g.beginPath();
+        g.moveTo(64, Y2(-52));
+        g.lineTo(108, Y2(-4));
+        g.lineTo(20, Y2(-4));
+        g.closePath();
+        g.fill();
+        g.fillRect(44, q > 0 ? 58 : 14, 40, 56);
+      } else {
+        g.font = "bold 58px monospace";
+        g.fillText(aussen, 64, 68, 124);
+      }
+      g.fillStyle = "rgba(0,0,0,0.55)";
+      for (let i = 0; i < 128; i += 8) {
+        g.fillRect(i, 0, 2, 128);
+        g.fillRect(0, i, 128, 2);
+      }
+      ind.tex.needsUpdate = true;
+    }
+    for (const ind of this.indicators) if (ind.ctx.canvas.height !== 128 && ind.last !== txt2) {
       ind.last = txt2;
       const g = ind.ctx;
       g.fillStyle = "#050505";
@@ -13353,7 +14395,7 @@ class Player {
   }
 }
 const clampPitch = (p) => Math.max(-1.5, Math.min(1.5, p));
-const RX = 0.87, RZ = 0.93, R_IN = 3e-3, R_OUT = 0.012;
+const RX = 0.94, RZ = 0.915, R_IN = 3e-3, R_OUT = 0.012;
 class Stromweg3D {
   // Adern im Fahrkorb: hängen an der Kabine, beim Fahren kein Neuaufbau
   constructor(world2, box2) {
@@ -13401,7 +14443,7 @@ class Stromweg3D {
   update(t2) {
     if (!this.netz) return;
     const s = this.world.sim, L = liveNetze(s), sp = spur(s, this.netz);
-    const sigK = [...sp.netze].map((n) => L.has(n) ? 1 : 0).join("") + sp.live, sig = sigK + s.carY.toFixed(2);
+    const sigK = [...sp.netze].map((n) => L.has(n) ? 1 : 0).join("") + sp.live + this.world.korb.lage(), sig = sigK + s.carY.toFixed(2);
     this.mats.live.opacity = 0.65 + 0.3 * Math.sin(t2 * 6);
     if (sig === this.sig) return;
     const neuK = sigK !== this.sigK;
@@ -13466,28 +14508,28 @@ class Stromweg3D {
   byY(a) {
     return [...a].sort((x, y) => y.obj.getWorldPosition(new THREE.Vector3()).y - x.obj.getWorldPosition(new THREE.Vector3()).y);
   }
-  /** Sperrmittel → Abzweigdose → Steigleitung (wie in world.buildLeitung verlegt) */
+  /** Sperrmittel → Abzweigdose → Eckkanal (wie in world.buildLeitung verlegt) */
   tuer(a) {
     const p = a.obj.getWorldPosition(new THREE.Vector3()), z = Math.sign(p.z), V2 = (x, y, zz) => ({ p: new THREE.Vector3(x, y, zz), r: R_OUT });
-    return [V2(p.x, p.y, p.z), V2(LTG.xr + 0.02, p.y + 0.06, z * 0.93), V2(LTG.xr, p.y + 0.06, z * 0.944)];
+    return [V2(p.x, p.y, p.z), V2(p.x - 0.24, p.y - 0.03, z * 0.929), V2(LTG.xk, p.y - 0.03, z * LTG.zd)];
   }
   /** Weg von einem Bauteil bis zur Wanddurchführung auf Etage 5, dem Treffpunkt aller Wege zum Schaltschrank */
   hoch(a, k2) {
     const s = this.world.sim, p = a.obj.getWorldPosition(new THREE.Vector3()), V2 = (x, y, z) => ({ p: new THREE.Vector3(x, y, z), r: R_OUT });
-    const { yt, xr, xw, xd, xs, zk, zh } = LTG, oben = [V2(xw, yt, 0.944), V2(xd, yt, 0.944)];
+    const { yt, yq, xk, zd, xd, xs, zk } = LTG, ende = V2(xd, yt, zd);
+    const kanal2 = (z) => [...z < 0 ? [V2(xk, yq, -zd), V2(xk, yq, zd)] : [], V2(xk, yt, zd), ende];
     if (a.zone === "cab") {
       const raus = this.world.schrank.raus.map((v) => ({ p: this.world.schrank.obj.localToWorld(v.clone()), r: R_OUT })), e = raus.at(-1).p;
-      return [...raus, V2(e.x, yt, zk), V2(xs, yt, zk), V2(xd, yt, zk), V2(xd, yt, 0.944)];
+      return [...raus, V2(e.x, yt, zk), V2(xs, yt, zk), V2(xd, yt, zk), ende];
     }
     if (a.zone === "schacht") {
-      if (k2.startsWith("S130")) {
-        const w = this.tuer(a), z = Math.sign(p.z);
-        return [...w, V2(xr, yt, z * 0.944), ...z < 0 ? [V2(xw, yt, -0.944), ...oben] : [V2(xd, yt, 0.944)]];
-      }
-      return [V2(p.x, p.y, p.z), V2(RX, p.y, RZ), V2(RX, yt, RZ), V2(xd, yt, 0.944)];
+      if (k2.startsWith("S130")) return [...this.tuer(a), ...kanal2(p.z)];
+      if (p.x < 0) return [V2(p.x, p.y, p.z), V2(xk, p.y, p.z < 0 ? -zd : zd), ...kanal2(p.z)];
+      if (p.y < 2) return [V2(p.x, p.y, p.z), V2(p.x, 0.01, p.z), V2(xk, 0.03, p.z), V2(xk, 0.03, zd), ...kanal2(1)];
+      return [V2(p.x, p.y, p.z), V2(RX, p.y, RZ), V2(RX, yt, RZ), ende];
     }
-    const hk = haengekabel$1(s.carY).reverse().map((p22) => ({ p: p22, r: R_OUT }));
-    return [...hk, V2(0.72, HK_Y + 0.07, zh), V2(xw, HK_Y + 0.07, zh), V2(xw, yt, zh), ...oben];
+    const hk = [...HK_KORB.map((q) => q.clone().setY(q.y + s.carY)).reverse(), ...haengekabel$1(s.carY).reverse(), ...[...HK_FEST].reverse()];
+    return [...hk.map((q) => ({ p: q, r: R_OUT })), V2(xk, 2, zd), ...kanal2(1)];
   }
   text(s, sp, L) {
     const n = NETZE.get(this.netz), chips = [`<span class="g q">${sp.quelle}</span>`];
@@ -15060,11 +16102,11 @@ function fst() {
 function klemmleisten() {
   const z = [];
   for (const l of LEISTEN) {
-    z.push({ gruppe: `-${l.id}  ${l.titel}${l.kamm ? " (Steckbrücken)" : ""}` });
+    z.push({ gruppe: `${l.ohneSchild ? "" : `-${l.id}  `}${l.titel}${l.kamm ? " (Steckbrücken)" : ""}` });
     for (const k2 of [...l.k].sort((a, b) => nat(a.nr, b.nr))) {
       const br = (l.br ?? []).filter((p) => p.includes(k2.nr)).map((p) => p[0] === k2.nr ? p[1] : p[0]);
       const sk = k2.sk === void 0 ? "" : k2.sk === "" ? "SK vor F4.1" : k2.sk === "N" ? "Bezug N" : `SK hinter ${k2.sk}`;
-      z.push([`-${l.id}.${k2.nr}`, k2.art, k2.was, k2.netz ?? "", sk, br.length ? `↔ ${br.join(", ")}` : "", k2.ziel === "HV" ? "Hausverteilung" : k2.ziel === "A1000" ? "USV" : k2.ziel === "X600" ? "Steckdose X600" : k2.ziel === "H71" ? "Schrankleuchte" : k2.innen ? "nur innen" : "Feld", `${k2.blatt}`]);
+      z.push([kName(l, k2.nr), k2.art, k2.was, k2.netz ?? "", sk, br.length ? `↔ ${br.join(", ")}` : "", k2.ziel === "HV" ? "Hausverteilung" : k2.ziel === "A1000" ? "USV" : k2.ziel === "X600" ? "Steckdose X600" : k2.ziel === "H71" ? "Schrankleuchte" : k2.leer ? "nicht belegt" : k2.innen ? "nur innen" : "Feld", `${k2.blatt}`]);
     }
   }
   return tabellen("Klemmleisten im Schaltschrank", "Bezug: Blatt 41", [{ t: "Klemme", w: 130 }, { t: "Art", w: 50 }, { t: "Funktion", w: 600 }, { t: "Netz", w: 120 }, { t: "Messpunkt", w: 170 }, { t: "Brücke", w: 100 }, { t: "Außen", w: 120 }, { t: "Blatt", w: 60 }], z);
@@ -15083,7 +16125,8 @@ const BML = [
   ["-A1", "Steuerplatine FST-2XT", "Schaltschrank", "7, 19–21"],
   ["-A7.1 / -A7.2", "Gleichrichter Bremse A / B (Übererregung)", "Schaltschrank", "11"],
   ["-A20", "Fahrkorbmodul FSM-2", "Inspektionskasten Kabinendach", "16, 17"],
-  ["-A1000", "USV (unterbrechungsfreie Stromversorgung)", "rechts neben dem Schrank", "7, 8"],
+  ["-A1000", "USV (unterbrechungsfreie Stromversorgung)", "Wandkonsole rechts neben dem Schrank", "7, 8"],
+  ["(ohne)", "Notbetrieb-USV an -X70", "Konsole unter -A1000", "7"],
   ["-B40", "Temperaturfühler Schaltschrank", "Schaltschrank", "20"],
   ["-B60", "Notruf-Gateway (Mobilfunk, Akku 12 V)", "Flur links neben dem Schrank", "21, 23"],
   ["FK-B60", "Notrufsprechstelle", "Fahrkorbdach", "22, 23"],
@@ -15877,8 +16920,12 @@ function stromwegClick(a) {
 }
 function klemmePanel(k2) {
   var _a3, _b2;
-  const kopf = `<h1>-${k2}</h1><p>${((_a3 = klemme$1(k2)) == null ? void 0 : _a3.k.was) ?? ""}</p>`;
-  const zu = (x) => x === "raus" ? "nach draußen (Schacht/Fahrkorb)" : x === "HV" ? "zur Hausverteilung" : x === "A1000" ? "zur USV" : x === "A1" ? "zur FST" : `zu -${x}`;
+  const kn = (x) => {
+    const t2 = klemme$1(x);
+    return t2 ? kName(t2.l, t2.k.nr) : `-${x}`;
+  };
+  const kopf = `<h1>${kn(k2)}</h1><p>${((_a3 = klemme$1(k2)) == null ? void 0 : _a3.k.was) ?? ""}</p>`;
+  const zu = (x) => x === "raus" ? "nach draußen (Schacht/Fahrkorb)" : x === "HV" ? "zur Hausverteilung" : x === "A1000" ? "zur USV" : x === "A1" ? "zur FST" : `zu ${kn(x)}`;
   const dot = (c) => c < 0 ? "linear-gradient(90deg,#3a9a3a 50%,#f0d01e 50%)" : `#${c.toString(16).padStart(6, "0")}`;
   const text2 = (d, e) => {
     const x = wo(d, e), heim = e === "a" ? d.a : d.b, ziel = zu(wo(d, e === "a" ? "b" : "a").an);
@@ -16450,7 +17497,7 @@ function geraeusche(dt, landed) {
   if (spiel && !player.free && player.tempo > 0.3 && Math.floor(player.bobT / Math.PI) !== Math.floor(tonAlt.bob / Math.PI)) schritt(player.crouch ? 0.5 : 1);
   tonAlt.bob = player.bobT;
   const nah = rk === 1 || Math.abs(p.y - sim.carY - 1) < 2.5;
-  const bremse$1 = sim.phase === "run" || Math.abs(sim.v) > 0.02 || sim.k140() && sim.k141();
+  const bremse$1 = sim.phase === "run" || sim.nachstellen || Math.abs(sim.v) > 0.02 || sim.k140() && sim.k141();
   if (bremse$1 !== tonAlt.bremse) bremse(bremse$1, rk === 0 ? Math.max(0.25, 1 - p.distanceTo(MOTOR) / 14) : rk === 1 ? 0.45 : 0.12);
   if (sim.phase === "opening" && tonAlt.phase !== "opening" && nah) gong();
   const sch2 = JSON.stringify(sim.schuetze()), dS = p.distanceTo(SCHRANK);
