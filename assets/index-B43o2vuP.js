@@ -10956,7 +10956,17 @@ const HK_FEST = [V3(LTG.xk, 2, 0.89), V3(HK_X, 1.97, 0.78), V3(HK_X, 2.1, 0.69),
 const HK_KORB = [V3(HK_XF, -0.46, HK_Z), V3(HK_XF, -0.385, HK_Z), V3(HK_XF + 0.035, -0.35, HK_Z), V3(HK_XF + 0.07, -0.385, HK_Z), V3(HK_XF + 0.07, -0.56, HK_Z), V3(-0.42, -0.612, 0.46), V3(-0.3, -0.612, 0.1), V3(-0.28, -0.612, -0.12), V3(0.18, -0.612, -0.5), V3(0.24, -0.575, -0.585), V3(0.25, -0.5, -0.6)];
 function haengekabel$1(carY) {
   const yl = (HK_Y + carY - 0.5 - 9.7) / 2, V2 = (x, y) => V3(x, y, HK_Z), xm = (HK_X + HK_XF) / 2, r = xm - HK_X;
-  return [V2(HK_X, HK_Y), V2(HK_X, yl + r), V2(xm - r * 0.707, yl + r * 0.293), V2(xm, yl), V2(xm + r * 0.707, yl + r * 0.293), V2(HK_XF, yl + r), V2(HK_XF, carY - 0.46)];
+  return [
+    V2(HK_X, HK_Y),
+    V2(HK_X, yl + r + 0.15),
+    V2(HK_X, yl + r),
+    V2(xm - r * 0.707, yl + r * 0.293),
+    V2(xm, yl),
+    V2(xm + r * 0.707, yl + r * 0.293),
+    V2(HK_XF, yl + r),
+    V2(HK_XF, Math.min(yl + r + 0.15, (yl + r + carY - 0.46) / 2)),
+    V2(HK_XF, carY - 0.46)
+  ];
 }
 function flachkabel(pts, n, breite) {
   const c = new THREE.CatmullRomCurve3(pts), pos = [], P = [];
@@ -11858,6 +11868,11 @@ class World {
       };
       wallFace(-3.5, SX0 - WALL, y, y + 2.8);
       wallFace(SX1 + WALL, 3.5, y, y + 2.8);
+      for (const [x0, x1] of [[-3.5, SX0 - WALL], [SX1 + WALL, 3.5]]) {
+        const sperre = this.box(room, M$1.plaster, (x0 + x1) / 2, y + 1.4, z0 - sgn * 0.1, x1 - x0, 2.8, 0.2, true);
+        sperre.visible = false;
+        sperre.userData.noHit = true;
+      }
       wallFace(SX0 - WALL, CX - DOOR_W / 2 - PB, y, y + 2.8);
       wallFace(CX + DOOR_W / 2 + PB, SX1 + WALL, y, y + 2.8);
       wallFace(CX - DOOR_W / 2 - PB, CX + DOOR_W / 2 + PB, y + DOOR_H + PS, y + 2.8);
@@ -13811,8 +13826,9 @@ class World {
     if (!(Math.abs(s.carY - this.hkY) <= 0.01)) {
       this.hkY = s.carY;
       this.hk.geometry.dispose();
-      this.hk.geometry = flachkabel(haengekabel$1(s.carY), 96, (t22) => {
-        const w = Math.min(1, t22 * 6) * Math.PI / 2;
+      const pts = haengekabel$1(s.carY);
+      this.hk.geometry = flachkabel(pts, 96, (t22) => {
+        const w = Math.min(1, t22 * (pts.length - 1)) * Math.PI / 2;
         return V3(Math.cos(w), 0, Math.sin(w));
       });
     }
@@ -14584,20 +14600,23 @@ const M = {
   strick: std(6120299, 0.95),
   nitril: std(2500909, 0.55),
   bundRand: std(15234590, 0.8),
-  jacke: std(1976374, 0.85),
-  jackeDunkel: std(1251617, 0.9),
+  jacke: std(16777215, 0.42),
+  jackeDunkel: std(723466, 0.5),
   reflex: std(13619926, 0.25, 0.7),
   orange: std(15234590, 0.7),
-  hose: std(2239546, 0.9),
-  knie: std(1710618, 0.75),
+  hose: std(2041474, 0.85),
+  stoff: std(1381915, 0.9),
+  guertel: std(5124896, 0.55),
+  muetze: std(1514294, 0.85),
   schuh: std(1644827, 0.55),
   sohle: std(2829099, 0.95),
   kappe: std(3816770, 0.45, 0.2),
   senkel: std(9408399, 0.8),
-  leder: std(5124896, 0.7),
   metall: std(11843772, 0.3, 0.85),
   haut: std(13145204, 0.7),
-  helm: std(15987695, 0.35),
+  haar: std(2891026, 0.9),
+  augweiss: std(15657700, 0.4),
+  lippe: std(10248014, 0.6),
   rot: std(12853280, 0.5),
   gelb: std(15909376, 0.55),
   schwarz: std(1447446, 0.6),
@@ -14636,9 +14655,12 @@ const POSE = {
   offen: { f: [[0.25, 0.3, 0.15], [0.35, 0.4, 0.2], [0.45, 0.45, 0.25], [0.55, 0.5, 0.3]], d: [0.25, 0.15, 0.1], sp: [-0.06, 0, 0.05, 0.12] },
   zeigen: { f: [[0, 0.04, 0.04], [1.45, 1.6, 1], [1.5, 1.6, 1], [1.5, 1.55, 1]], d: [0.6, 0.5, 0.35] },
   faust: { f: [[1.2, 1.5, 0.9], [1.25, 1.55, 0.9], [1.3, 1.55, 0.9], [1.35, 1.5, 0.9]], d: [0.55, 0.45, 0.35], sp: [-0.04, -0.12, 0.12, 0.14] },
+  locker: { f: [[0.35, 0.5, 0.3], [0.5, 0.7, 0.4], [0.65, 0.85, 0.5], [0.75, 0.9, 0.55]], d: [0.3, 0.25, 0.2] },
+  kneif: { f: [[0.5, 0.7, 0.5], [0.75, 0.9, 0.55], [1.05, 1.15, 0.7], [1.15, 1.2, 0.7]], d: [0.5, 0.5, 0.4] },
+  // kleines Teil zwischen Daumen und Zeigefinger
   stift: { f: [[0.45, 0.55, 0.3], [0.75, 0.9, 0.55], [1.25, 1.45, 0.9], [1.35, 1.45, 0.9]], d: [0.5, 0.3, 0.15] },
-  halten: { f: [[0.22, 0.15, 0.1], [0.18, 0.12, 0.08], [0.2, 0.12, 0.08], [0.28, 0.15, 0.1]], d: [0.45, 0.3, 0.2] }
-  // Gerät liegt auf der flachen Hand
+  halten: { f: [[0.2, 0.55, 0.7], [0.18, 0.55, 0.7], [0.2, 0.55, 0.7], [0.3, 0.6, 0.7]], d: [0.3, 0.55, 0.6] }
+  // Gerät in der Hand, Fingerkuppen greifen darum
 };
 function baueHand(links) {
   const s = links ? -1 : 1, g = new THREE.Group();
@@ -14646,8 +14668,8 @@ function baueHand(links) {
   mk(g, rb(0.079, 0.012, 0.08, 5e-3), M.strick, 0, 85e-4, -0.047);
   mk(g, rb(0.078, 8e-3, 0.016, 4e-3), M.nitril, 0, 0.0115, -0.088);
   mk(g, new THREE.SphereGeometry(0.02, 12, 8).scale(1, 0.6, 1.3), M.nitril, -0.024 * s, -8e-3, -0.03);
-  mk(g, zyl(0.04, 0.037, 0.075, "z", 18).scale(1.13, 0.82, 1), M.strick, 0, 0, 0.03);
-  mk(g, zyl(0.0412, 0.0412, 9e-3, "z", 18).scale(1.13, 0.82, 1), M.bundRand, 0, 0, 0.066);
+  mk(g, zyl(0.04, 0.037, 0.045, "z", 18).scale(1.13, 0.82, 1), M.strick, 0, 0, 0.015).userData.bund = true;
+  mk(g, zyl(0.0412, 0.0412, 8e-3, "z", 18).scale(1.13, 0.82, 1), M.bundRand, 0, 0, 0.026).userData.bund = true;
   const X = [-0.03, -98e-4, 0.0102, 0.029], Z = [-0.092, -0.095, -0.092, -0.085];
   const L = [[0.042, 0.026, 0.021], [0.046, 0.029, 0.022], [0.043, 0.027, 0.021], [0.034, 0.021, 0.018]], R2 = [92e-4, 95e-4, 9e-3, 8e-3];
   const f2 = X.map((x, i) => {
@@ -14686,13 +14708,72 @@ function stelle(h, pose, k2) {
   });
 }
 function baueArm(links) {
-  const arm = new THREE.Group(), hand2 = baueHand(links);
-  arm.add(hand2.g);
-  mk(arm, zyl(0.044, 0.054, 0.38, "z", 16).translate(0, 0, 0.26), M.jacke);
-  mk(arm, zyl(0.047, 0.047, 0.035, "z", 16), M.jackeDunkel, 0, 0, 0.085);
-  mk(arm, zyl(0.0495, 0.0495, 0.024, "z", 16), M.reflex, 0, 0, 0.2);
-  mk(arm, zyl(0.0498, 0.0498, 0.012, "z", 16), M.orange, 0, 0, 0.222);
-  return { arm, hand: hand2 };
+  const arm = new THREE.Group(), hand2 = baueHand(links), unter = new THREE.Group();
+  arm.add(hand2.g, unter);
+  unter.add(...hand2.g.children.filter((c) => c.userData.bund));
+  mk(hand2.g, new THREE.SphereGeometry(0.035, 14, 10).scale(1.13, 0.82, 1), M.strick);
+  mk(unter, zyl(0.048, 0.06, 0.62, "z", 18).translate(0, 0, 0.332), M.jacke);
+  mk(unter, zyl(0.051, 0.051, 0.03, "z", 18), M.jackeDunkel, 0, 0, 0.038);
+  mk(unter, new THREE.TorusGeometry(0.051, 16e-4, 5, 24), M.jackeDunkel, 0, 0, 0.066);
+  mk(unter, rohr([V(0, 0.049, 0.07), V(0, 0.053, 0.25), V(0, 0.059, 0.55)], 16e-4, 8), M.jackeDunkel);
+  mk(unter, new THREE.BoxGeometry(4e-3, 3e-3, 0.05), M.metall, links ? -0.022 : 0.022, 0.046, 0.1);
+  return { arm, hand: hand2, unter };
+}
+function ellbogen(a, x, y, z) {
+  a.unter.quaternion.setFromUnitVectors(V(0, 0, 1), V(x, y, z).sub(a.arm.position).normalize()).premultiply(a.arm.quaternion.clone().invert());
+}
+function hosenTex(teil, s) {
+  const BLAU = "#1f2682", DUNKEL = "#14151a", SILBER = "#c9cdd3";
+  return canvas$1(512, 512, (g) => {
+    const d = s > 0 ? -1 : 1, U2 = (u) => (0.5 + d * u) * 512;
+    const zug = (pts) => {
+      g.beginPath();
+      pts.forEach(([u, v], i) => i ? g.lineTo(U2(u), v * 512) : g.moveTo(U2(u), v * 512));
+    };
+    const flaeche = (farbe2, pts) => {
+      g.fillStyle = farbe2;
+      zug(pts);
+      g.closePath();
+      g.fill();
+    };
+    const linie2 = (farbe2, dick, pts, strich = []) => {
+      g.strokeStyle = farbe2;
+      g.lineWidth = dick;
+      g.setLineDash(strich);
+      zug(pts);
+      g.stroke();
+      g.setLineDash([]);
+    };
+    g.fillStyle = BLAU;
+    g.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 6e3; i++) {
+      g.fillStyle = Math.random() < 0.5 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.1)";
+      g.fillRect(Math.random() * 512, Math.random() * 512, 2, 2);
+    }
+    for (const u of [0.25, -0.25]) {
+      linie2("rgba(0,0,0,0.5)", 3, [[u, 0], [u, 1]]);
+      linie2("rgba(255,255,255,0.18)", 1.5, [[u + 0.016, 0], [u + 0.016, 1]], [7, 5]);
+    }
+    if (teil === "ober") {
+      flaeche(DUNKEL, [[0.15, 0], [0.36, 0], [0.28, 0.24], [0.2, 0.2]]);
+      linie2(SILBER, 5, [[0.03, 0.03], [0.2, 0.26]]);
+      flaeche(DUNKEL, [[-0.3, 0.72], [0, 0.78], [0.34, 0.66], [0.34, 0.88], [0, 0.97], [-0.3, 0.9]]);
+      linie2("rgba(255,255,255,0.16)", 1.5, [[0, 0.05], [0, 0.75]], [6, 5]);
+      if (s < 0) {
+        g.fillStyle = SILBER;
+        g.font = "bold 25px Arial";
+        g.textAlign = "center";
+        g.fillText("» Alhamdan «", U2(0), 250);
+      }
+    } else {
+      linie2("rgba(0,0,0,0.55)", 3, [[-0.16, 0.02], [0.16, 0.02], [0.16, 0.42], [0, 0.46], [-0.16, 0.42], [-0.16, 0.02]]);
+      linie2("rgba(255,255,255,0.18)", 1.5, [[-0.145, 0.04], [0.145, 0.04], [0.145, 0.405], [0, 0.44], [-0.145, 0.405], [-0.145, 0.04]], [7, 5]);
+      flaeche(DUNKEL, [[-0.02, 0.93], [0.2, 0.52], [0.4, 0.93]]);
+      linie2(SILBER, 6, [[-0.02, 0.93], [0.2, 0.52]]);
+      g.fillStyle = DUNKEL;
+      g.fillRect(0, 0.91 * 512, 512, 0.09 * 512);
+    }
+  });
 }
 const STIFT_P = V(-0.028, -0.042, -0.118), STIFT_D = V(0.25, -0.3, -0.92).normalize();
 const HALT_P = V(0, -0.035, -0.115);
@@ -14712,7 +14793,7 @@ function lcd(w, h) {
   cv.height = h;
   const tex2 = new THREE.CanvasTexture(cv);
   tex2.colorSpace = THREE.SRGBColorSpace;
-  return { g: cv.getContext("2d"), tex: tex2, alt: "" };
+  return { g: cv.getContext("2d"), tex: tex2, alt: "?" };
 }
 function messspitze(farbe2) {
   const o = new THREE.Group();
@@ -14721,6 +14802,15 @@ function messspitze(farbe2) {
   mk(o, zyl(35e-4, 55e-4, 0.016, "z", 10), farbe2, 0, 0, -0.05);
   mk(o, zyl(11e-4, 11e-4, 0.02, "z", 6), M.metall, 0, 0, -0.068);
   for (let i = 0; i < 5; i++) mk(o, zyl(62e-4, 62e-4, 2e-3, "z", 12), M.dunkel, 0, 0, -5e-3 + i * 8e-3);
+  return o;
+}
+function schraubendreher(farbe2) {
+  const o = new THREE.Group();
+  mk(o, zyl(0.012, 0.0135, 0.085, "z", 14), farbe2, 0, 0, 0.012);
+  for (const z of [0, 0.018, 0.036]) mk(o, zyl(0.0141, 0.0141, 8e-3, "z", 14), M.schwarz, 0, 0, z);
+  mk(o, zyl(75e-4, 9e-3, 0.012, "z", 12), M.schwarz, 0, 0, -0.036);
+  mk(o, zyl(38e-4, 38e-4, 0.09, "z", 8), M.metall, 0, 0, -0.085);
+  mk(o, new THREE.BoxGeometry(65e-4, 14e-4, 0.012), M.metall, 0, 0, -0.134);
   return o;
 }
 function krokodil() {
@@ -14734,6 +14824,15 @@ function krokodil() {
   mk(o, new THREE.TorusGeometry(4e-3, 12e-4, 5, 10).rotateY(Math.PI / 2), M.metall, 0, 0, -9e-3);
   return o;
 }
+const DAUER = { druck: 0.35, greif: 0.7, dreh: 0.8, schraub: 0.9 };
+const WEG = { druck: V(-0.07, 0.06, -0.12), greif: V(-0.08, 0.1, -0.13), dreh: V(-0.08, 0.08, -0.1), schraub: V(-0.11, 0.1, -0.1) };
+function gesteFuer(h) {
+  if (h.hold) return "druck";
+  if (h.door !== void 0 || /^(Haube|Kanaldeckel|Tableau-Abdeckung|Inspektionskasten|Notruf-Gateway|Arbeitsbericht|Schaltplan|Leiter|Spanngewicht|Lichtgitter|Sperrmittel)|Netzstecker|Arretierung/.test(h.label)) return "greif";
+  if (/Hauptschalter|Schalter Inspektion/.test(h.label)) return "dreh";
+  if (/tauschen|abschrauben/.test(h.label)) return "schraub";
+  return "druck";
+}
 class Koerper {
   constructor(player2, env) {
     __publicField(this, "body", new THREE.Group());
@@ -14746,8 +14845,11 @@ class Koerper {
     __publicField(this, "aktuell", 0);
     __publicField(this, "ziel", 0);
     __publicField(this, "wechsel", 1);
-    __publicField(this, "stossT", 1);
+    __publicField(this, "gesteT", 1);
+    __publicField(this, "geste", "druck");
     __publicField(this, "sinken", 0);
+    __publicField(this, "haltungQ", new THREE.Quaternion());
+    __publicField(this, "dreher", new THREE.Group());
     __publicField(this, "schwX", 0);
     __publicField(this, "schwY", 0);
     __publicField(this, "yawAlt", 0);
@@ -14822,8 +14924,8 @@ class Koerper {
     dk.position.set(0, -0.028, -0.088);
     mk(dk, zyl(0.0105, 0.0105, 0.108, "x", 14), M.schwarz);
     for (let i = 0; i < 9; i++) mk(dk, zyl(0.0112, 0.0112, 2e-3, "x", 14), M.dunkel, -0.04 + i * 0.01, 0, 0);
-    mk(dk, zyl(55e-4, 55e-4, 0.075, "y", 10).translate(0, -0.045, 0), M.metall);
-    mk(dk, zyl(85e-4, 85e-4, 0.02, "y", 3).translate(0, -0.088, 0), M.metall);
+    mk(dk, zyl(55e-4, 55e-4, 0.12, "y", 10).translate(0, -0.066, 0), M.metall);
+    mk(dk, zyl(85e-4, 85e-4, 0.022, "y", 3).translate(0, -0.135, 0), M.metall);
     mk(dk, new THREE.TorusGeometry(9e-3, 15e-4, 6, 16).rotateY(Math.PI / 2), M.metall, 0.062, 0, 0);
     w(dk);
     const pr = aufStift(new THREE.Group());
@@ -14856,52 +14958,118 @@ class Koerper {
     this.werkzeug.forEach((g, i) => {
       g.visible = i === 0;
     });
+    this.dreher.add(aufStift(schraubendreher(M.rot)));
+    this.dreher.visible = false;
+    H.add(this.dreher);
   }
   // ---------- Körper (steht in der Welt, Blick nach −z, Füße im Ursprung) ----------
   bauKoerper() {
     const H = this.huefte, Rm = this.rumpf;
-    mk(H, rb(0.34, 0.17, 0.21, 0.05), M.hose);
-    mk(H, rb(0.352, 0.045, 0.222, 0.02), M.leder, 0, 0.07, 0);
-    mk(H, rb(0.05, 0.036, 0.01, 4e-3), M.metall, 0, 0.07, -0.113);
-    mk(H, rb(0.085, 0.12, 0.05, 0.012), M.leder, 0.195, -5e-3, 0.02);
-    [[0.18, M.rot], [0.2, M.gelb], [0.215, M.schwarz]].forEach(([x, m], i) => mk(H, zyl(75e-4, 75e-4, 0.06), m, x, 0.075, 0.01 + i * 0.012));
+    M.jacke.map = canvas$1(256, 256, (g) => {
+      g.fillStyle = "#1b1919";
+      g.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 2600; i++) {
+        g.fillStyle = Math.random() < 0.5 ? "rgba(150,140,135,0.11)" : "rgba(0,0,0,0.35)";
+        g.beginPath();
+        g.arc(Math.random() * 256, Math.random() * 256, 0.6 + Math.random() * 1.8, 0, 7);
+        g.fill();
+      }
+    });
+    const gelenk = (p, x = 0, y = 0, z = 0) => {
+      const g = gruppe(p, x, y, z);
+      g.userData.gelenk = true;
+      return g;
+    };
+    const form = (r, y0, y1, tiefe = 1, seg2 = 22) => new THREE.LatheGeometry(r.map((x, i) => new THREE.Vector2(x, y0 + (y1 - y0) * i / (r.length - 1))), seg2).scale(1, 1, tiefe);
+    const kugel = (r) => new THREE.SphereGeometry(r, 16, 12);
+    mk(H, form([1e-3, 0.12, 0.158, 0.163, 0.158], -0.1, 0.075, 0.66), M.hose);
+    mk(H, form([0.16, 0.16], 0.045, 0.092, 0.67), M.stoff);
+    mk(H, form([0.166, 0.166], 0.056, 0.083, 0.67), M.guertel);
+    mk(H, rb(0.052, 0.036, 0.01, 4e-3), M.metall, 0, 0.07, -0.114);
+    mk(H, rb(0.03, 0.02, 0.012, 3e-3), M.guertel, 0, 0.07, -0.115);
+    for (const x of [-0.095, -0.05, 0.05, 0.095]) mk(H, rb(0.014, 0.052, 8e-3, 2e-3), M.hose, x, 0.07, -Math.sqrt(1 - (x / 0.166) ** 2) * 0.112);
+    mk(H, rohr([V(4e-3, 0.045, -0.109), V(4e-3, -0.02, -0.108), V(0.022, -0.055, -0.098)], 16e-4, 10), M.stoff);
+    for (const s of [-1, 1]) mk(H, rohr([V(s * 0.065, 0.045, -0.104), V(s * 0.11, 0.02, -0.086), V(s * 0.143, -0.03, -0.056)], 24e-4, 10), M.reflex);
+    mk(H, rb(0.055, 0.155, 0.105, 0.018), M.stoff, 0.19, -0.035, 5e-3);
+    mk(H, rb(0.058, 0.05, 0.11, 0.012), M.guertel, 0.19, -0.09, 5e-3);
+    mk(H, rb(0.02, 0.06, 0.024, 4e-3), M.guertel, 0.17, 0.045, 5e-3);
+    [[M.rot, -0.03], [M.gelb, 2e-3]].forEach(([m, z]) => {
+      const s = schraubendreher(m);
+      s.position.set(0.195, 0.05, z);
+      s.rotation.x = -Math.PI / 2;
+      H.add(s);
+    });
+    for (const s of [-1, 1]) {
+      mk(H, zyl(65e-4, 75e-4, 0.085, "y", 8), M.rot, 0.197 + s * 0.011, 0.07, 0.036).rotation.z = -s * 0.1;
+    }
+    mk(H, rb(0.02, 0.022, 0.012, 3e-3), M.metall, 0.197, 0.02, 0.036);
+    mk(H, zyl(7e-3, 7e-3, 0.11, "y", 8), M.gelb, 0.175, 0.045, -0.04);
+    mk(H, zyl(75e-4, 75e-4, 0.02, "y", 8), M.schwarz, 0.175, 0.1, -0.04);
     mk(H, new THREE.TorusGeometry(0.018, 3e-3, 6, 16), M.metall, -0.17, 0.035, -0.06);
     for (let i = 0; i < 3; i++) {
       const k2 = mk(H, rb(8e-3, 0.045, 2e-3, 1e-3), M.metall, -0.175 + i * 6e-3, 5e-3, -0.06);
       k2.rotation.z = (i - 1) * 0.2;
     }
-    mk(Rm, rb(0.38, 0.5, 0.23, 0.07), M.jacke, 0, 0.25, 0);
-    mk(Rm, rb(0.386, 0.085, 0.236, 0.03), M.orange, 0, 0.405, 0);
-    for (const y of [0.15, 0.345]) mk(Rm, rb(0.388, 0.026, 0.238, 0.01), M.reflex, 0, y, 0);
-    mk(Rm, new THREE.BoxGeometry(0.012, 0.47, 4e-3), M.jackeDunkel, 0, 0.25, -0.116);
-    for (const x of [-0.095, 0.095]) {
-      mk(Rm, rb(0.1, 0.11, 0.012, 4e-3), M.jackeDunkel, x, 0.265, -0.116);
-      mk(Rm, rb(0.106, 0.032, 0.016, 5e-3), M.jacke, x, 0.315, -0.118);
-    }
-    mk(Rm, zyl(4e-3, 4e-3, 0.06), M.schwarz, -0.12, 0.33, -0.124);
-    mk(Rm, new THREE.BoxGeometry(3e-3, 0.03, 2e-3), M.metall, -0.12, 0.34, -0.128);
-    this.freiTeile.push(mk(Rm, zyl(0.085, 0.09, 0.06, "y", 18), M.jackeDunkel, 0, 0.52, 0));
-    for (const x of [-0.19, 0.19]) this.freiTeile.push(mk(Rm, new THREE.SphereGeometry(0.075, 14, 10), M.jacke, x, 0.45, 0));
-    const kopf = gruppe(Rm, 0, 0.55, 0);
-    this.freiTeile.push(kopf);
-    mk(kopf, zyl(0.05, 0.055, 0.08), M.haut, 0, 0.04, 0);
-    mk(kopf, new THREE.SphereGeometry(0.1, 18, 14).scale(0.9, 1.1, 1), M.haut, 0, 0.16, -0.01);
-    mk(kopf, new THREE.SphereGeometry(0.112, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.helm, 0, 0.2, -0.01);
-    mk(kopf, zyl(0.13, 0.13, 8e-3, "y", 20).scale(1, 1, 1.15), M.helm, 0, 0.2, -0.03);
-    mk(kopf, rb(0.16, 0.025, 0.02, 8e-3), M.dunkel, 0, 0.16, -0.1);
+    mk(H, rb(0.035, 0.068, 0.068, 0.02), M.gelb, -0.18, 0.02, 0.02);
+    mk(H, zyl(0.022, 0.022, 0.038, "x"), M.schwarz, -0.18, 0.02, 0.02);
+    const RY2 = [0, 0.06, 0.12, 0.18, 0.24, 0.3, 0.36, 0.42, 0.47, 0.485], RR2 = [0.168, 0.16, 0.166, 0.182, 0.198, 0.207, 0.204, 0.185, 0.13, 1e-3];
+    const rad = (y) => {
+      const i = Math.max(0, RY2.findIndex((v) => v >= y) - 1);
+      return RR2[i] + (RR2[i + 1] - RR2[i]) * (y - RY2[i]) / (RY2[i + 1] - RY2[i]);
+    };
+    const an = (x, y) => V(x, y, -Math.sqrt(Math.max(0, 1 - (x / rad(y)) ** 2)) * rad(y) * 0.62 - 2e-3);
+    const naht = (pts, r, m) => mk(Rm, rohr(pts.map(([x, y]) => an(x, y)), r, 24), m);
+    mk(Rm, new THREE.LatheGeometry(RY2.map((y, i) => new THREE.Vector2(RR2[i], y)), 28).scale(1, 1, 0.62), M.jacke);
+    mk(Rm, form([0.166, 0.172, 0.17], -0.012, 0.045, 0.63), M.jackeDunkel);
+    naht([[0, 0.02], [0, 0.12], [0, 0.22], [0, 0.32], [0, 0.42], [0, 0.465]], 36e-4, M.metall);
+    mk(Rm, rb(0.012, 0.03, 5e-3, 2e-3), M.metall, 0, 0.43, an(0, 0.43).z - 4e-3);
     for (const s of [-1, 1]) {
-      const sh = gruppe(Rm, s * 0.215, 0.43, 0);
+      naht([[s * 0.012, 0.02], [s * 0.014, 0.16], [s * 0.016, 0.3], [s * 0.02, 0.45]], 22e-4, M.jackeDunkel);
+      naht([[s * 0.02, 0.35], [s * 0.08, 0.37], [s * 0.17, 0.39]], 2e-3, M.jackeDunkel);
+      naht([[s * 0.085, 0.06], [s * 0.105, 0.11], [s * 0.128, 0.16]], 38e-4, M.stoff);
+      naht([[s * 0.084, 0.058], [s * 0.088, 0.066]], 46e-4, M.metall);
+    }
+    naht([[0.045, 0.31], [0.08, 0.32], [0.125, 0.325]], 34e-4, M.metall);
+    const oben = gelenk(Rm);
+    this.freiTeile.push(oben);
+    mk(oben, form([0.085, 0.078, 0.07], 0.45, 0.53, 0.85), M.jackeDunkel);
+    for (const s of [-1, 1]) {
+      const k2 = mk(oben, rb(0.085, 0.01, 0.055, 4e-3), M.jacke, s * 0.055, 0.468, -0.072);
+      k2.rotation.set(0.6, s * 0.35, -s * 0.35);
+      mk(oben, kugel(0.076).scale(1, 0.85, 0.85), M.jacke, s * 0.18, 0.415, 0);
+    }
+    const kopf = gelenk(Rm, 0, 0.515, 0);
+    this.freiTeile.push(kopf);
+    mk(kopf, zyl(0.052, 0.062, 0.09, "y", 16), M.haut, 0, 0.035, 0);
+    mk(kopf, kugel(0.098).scale(0.92, 1.12, 1), M.haut, 0, 0.155, -8e-3);
+    mk(kopf, kugel(0.052).scale(1.1, 0.8, 0.9), M.haut, 0, 0.098, -0.048);
+    for (const s of [-1, 1]) {
+      mk(kopf, kugel(0.022).scale(0.45, 1.1, 0.8), M.haut, s * 0.091, 0.155, 0);
+      mk(kopf, kugel(0.012).scale(1.2, 0.75, 0.6), M.augweiss, s * 0.033, 0.172, -0.096);
+      mk(kopf, kugel(55e-4), M.dunkel, s * 0.033, 0.172, -0.104);
+      mk(kopf, rb(0.036, 8e-3, 0.01, 3e-3), M.haar, s * 0.034, 0.192, -0.099);
+    }
+    mk(kopf, new THREE.ConeGeometry(0.015, 0.045, 10), M.haut, 0, 0.148, -0.108).rotation.x = -0.25;
+    mk(kopf, rb(0.038, 7e-3, 8e-3, 3e-3), M.lippe, 0, 0.11, -0.095);
+    mk(kopf, new THREE.SphereGeometry(0.102, 18, 12, -0.25, Math.PI + 0.5, 0.5, 1.5).scale(0.95, 1.1, 1), M.haar, 0, 0.158, -4e-3);
+    mk(kopf, new THREE.SphereGeometry(0.108, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2).scale(0.95, 0.82, 1.03), M.muetze, 0, 0.197, -6e-3);
+    mk(kopf, new THREE.CylinderGeometry(0.082, 0.082, 8e-3, 20, 1, false, Math.PI / 2, Math.PI).scale(1, 1, 1.15), M.muetze, 0, 0.2, -0.085).rotation.x = 0.14;
+    mk(kopf, kugel(0.011), M.muetze, 0, 0.286, -6e-3);
+    for (const s of [-1, 1]) {
+      const sh = gelenk(Rm, s * 0.215, 0.43, 0);
       this.freiTeile.push(sh);
       this.armK.push(sh);
-      mk(sh, zyl(0.052, 0.046, 0.28).translate(0, -0.14, 0), M.jacke);
-      const el = gruppe(sh, 0, -0.28, 0);
+      mk(sh, form([0.044, 0.048, 0.052, 0.056, 0.053], -0.28, 0, 1, 16), M.jacke);
+      const el = gelenk(sh, 0, -0.28, 0);
       el.rotation.x = -0.25;
-      mk(el, zyl(0.045, 0.04, 0.24).translate(0, -0.12, 0), M.jacke);
-      mk(el, zyl(0.0465, 0.0465, 0.024), M.reflex, 0, -0.1, 0);
+      mk(el, kugel(0.044), M.jacke);
+      mk(el, form([0.036, 0.04, 0.046, 0.044], -0.23, 0, 1, 16), M.jacke);
+      mk(el, zyl(0.041, 0.041, 0.035, "y", 16), M.jackeDunkel, 0, -0.215, 0);
       const h = baueHand(s < 0);
-      stelle(h, POSE.offen, 1);
+      stelle(h, POSE.locker, 1);
       h.g.position.set(0, -0.25, 0);
       h.g.rotation.set(-Math.PI / 2, s * Math.PI / 2, 0);
+      h.g.userData.gelenk = true;
       el.add(h.g);
       h.g.traverse((o) => {
         o.userData.noHit = true;
@@ -14910,30 +15078,59 @@ class Koerper {
       });
     }
     for (const s of [-1, 1]) {
-      const o = gruppe(H, s * 0.095, -0.02, 0), k2 = gruppe(o, 0, -0.43, 0), f2 = gruppe(k2, 0, -0.42, 0);
-      mk(o, zyl(0.077, 0.062, 0.45).translate(0, -0.215, 0), M.hose);
-      mk(o, rb(0.022, 0.13, 0.1, 8e-3), M.hose, s * 0.072, -0.22, 0);
-      mk(o, rb(0.024, 0.03, 0.104, 8e-3), M.jackeDunkel, s * 0.074, -0.16, 0);
-      mk(k2, rb(0.085, 0.13, 0.032, 0.012), M.knie, 0, -0.02, -0.056);
-      mk(k2, zyl(0.06, 0.05, 0.43).translate(0, -0.21, 0), M.hose);
-      mk(k2, zyl(0.0555, 0.0555, 0.025), M.reflex, 0, -0.3, 0);
+      const o = gelenk(H, s * 0.092, -0.02, 0), k2 = gelenk(o, 0, -0.43, 0), f2 = gelenk(k2, 0, -0.42, 0);
+      const stoff = (teil) => new THREE.MeshStandardMaterial({ map: hosenTex(teil, s), roughness: 0.85 });
+      mk(o, form([0.068, 0.07, 0.076, 0.084, 0.089, 0.088, 0.076], -0.43, 0.02), stoff("ober"));
+      mk(k2, kugel(0.069), M.stoff);
+      mk(k2, form([0.058, 0.06, 0.066, 0.073, 0.07, 0.066, 0.07], -0.42, 0), stoff("unter"));
+      mk(k2, rb(0.092, 0.13, 0.026, 0.012), M.hose, 0, -0.085, -0.062);
+      mk(k2, rb(0.094, 0.012, 0.03, 4e-3), M.stoff, 0, -0.022, -0.065);
+      if (s < 0) {
+        mk(o, rb(0.028, 0.14, 0.105, 0.01), M.hose, -0.084, -0.23, 0);
+        mk(o, rb(0.032, 0.035, 0.11, 8e-3), M.stoff, -0.085, -0.158, 0);
+        mk(o, kugel(5e-3), M.metall, -0.102, -0.168, 0);
+      } else {
+        mk(o, rb(0.02, 0.16, 0.052, 8e-3), M.stoff, 0.085, -0.27, -0.022);
+        mk(o, rb(0.016, 0.15, 0.033, 3e-3), M.gelb, 0.087, -0.175, -0.022);
+        for (const z of [-0.031, -0.022, -0.013]) mk(o, new THREE.BoxGeometry(0.0172, 0.15, 12e-4), M.dunkel, 0.087, -0.175, z);
+        for (const y of [-0.108, -0.17]) mk(o, zyl(4e-3, 4e-3, 0.018, "x", 8), M.metall, 0.087, y, -0.022);
+        mk(o, rb(0.018, 0.012, 0.035, 3e-3), M.metall, 0.087, -0.098, -0.022);
+      }
       mk(f2, rb(0.105, 0.11, 0.25, 0.035), M.schuh, 0, 0, -0.04);
       mk(f2, rb(0.116, 0.03, 0.275, 0.012), M.sohle, 0, -0.065, -0.042);
       mk(f2, rb(0.107, 0.062, 0.075, 0.026), M.kappe, 0, -0.025, -0.13);
-      mk(f2, zyl(0.057, 0.06, 0.05, "y", 16), M.jackeDunkel, 0, 0.065, 0.01);
+      mk(f2, zyl(0.057, 0.06, 0.05, "y", 16), M.stoff, 0, 0.065, 0.01);
       mk(f2, rb(0.04, 0.09, 0.012, 5e-3), M.schuh, 0, 0.03, -0.075).rotation.x = -0.5;
       for (let i = 0; i < 4; i++) mk(f2, new THREE.BoxGeometry(0.06, 3e-3, 4e-3), M.senkel, 0, 0.045 - i * 0.012, -0.04 - i * 0.015);
       this.bein.push({ o, k: k2, f: f2 });
     }
+    const gelenke = [H, Rm];
+    this.body.traverse((o) => {
+      if (o.userData.gelenk && o !== Rm) gelenke.push(o);
+    });
+    for (const g of gelenke) {
+      const teil = new THREE.Group();
+      for (const c of [...g.children]) if (!c.userData.gelenk && c !== H && c !== Rm) teil.add(c);
+      verschmelzen(teil);
+      for (const m of [...teil.children]) {
+        m.userData.noHit = true;
+        m.raycast = () => {
+        };
+        g.add(m);
+      }
+    }
   }
   /** Werkzeug oder Hand stößt kurz vor (Benutzen) */
-  stoss() {
-    if (this.stossT >= 1) this.stossT = 0;
+  stoss(art = "druck") {
+    if (this.gesteT >= 1) {
+      this.geste = art;
+      this.gesteT = 0;
+    }
   }
   update(dt, z) {
     const P = this.player, cam = P.cam, k2 = (r) => Math.min(1, dt * r);
     this.t += dt;
-    const c = Math.max(0, Math.min(1, (1.7 - P.eyeH) / 0.7)), a = P.bobA, back = 0.12 + 0.16 * c + (P.free ? 0 : 0.2 * Math.max(0, -P.pitch));
+    const c = Math.max(0, Math.min(1, (1.7 - P.eyeH) / 0.7)), a = P.bobA, back = 0.13 + 0.16 * c + (P.free ? 0 : 0.12 * Math.max(0, -P.pitch));
     this.body.position.set(P.pos.x + Math.sin(P.yaw) * back, P.pos.y, P.pos.z + Math.cos(P.yaw) * back);
     this.body.rotation.y = P.yaw;
     this.body.visible = P.haltung !== 2;
@@ -14954,16 +15151,16 @@ class Koerper {
       this.wechsel = 0;
     }
     if (this.wechsel < 1) {
-      const vor2 = this.wechsel;
+      const vor = this.wechsel;
       this.wechsel = Math.min(1, this.wechsel + dt * 3.2);
-      if (vor2 < 0.5 && this.wechsel >= 0.5) {
+      if (vor < 0.5 && this.wechsel >= 0.5) {
         this.aktuell = this.ziel;
-        this.werkzeug.forEach((g, i) => {
-          g.visible = i === this.aktuell;
+        this.werkzeug.forEach((g2, i) => {
+          g2.visible = i === this.aktuell;
         });
       }
     }
-    if (this.stossT < 1) this.stossT = Math.min(1, this.stossT + dt / 0.3);
+    if (this.gesteT < 1) this.gesteT = Math.min(1, this.gesteT + dt / DAUER[this.geste]);
     this.sinken += ((z.zoom ? 0.4 : 0) - this.sinken) * k2(10);
     let dy2 = P.yaw - this.yawAlt;
     dy2 = Math.atan2(Math.sin(dy2), Math.cos(dy2));
@@ -14972,55 +15169,92 @@ class Koerper {
     this.pitchAlt = P.pitch;
     this.schwX += (Math.max(-0.05, Math.min(0.05, dy2 * 0.9)) - this.schwX) * k2(9);
     this.schwY += (Math.max(-0.05, Math.min(0.05, -dp * 0.9)) - this.schwY) * k2(9);
-    const T2 = this.aktuell, runter = Math.sin(Math.PI * this.wechsel) * 0.3 + this.sinken, vor = Math.sin(Math.PI * this.stossT) * 0.07 + (z.halten ? 0.045 : 0);
+    const T2 = this.aktuell, runter = Math.sin(Math.PI * this.wechsel) * 0.3 + this.sinken;
     const bx = Math.sin(P.bobT) * 0.012 * a, by = -Math.abs(Math.cos(P.bobT)) * 0.012 * a + Math.sin(this.t * 1.7) * 3e-3;
-    const halt = HALT[T2], pose = T2 === 0 && (z.halten || this.stossT < 1) ? POSE.zeigen : POSE[halt.pose];
-    this.R.arm.position.copy(halt.p).add(V(this.schwX + bx, this.schwY + by - runter, -vor));
-    this.R.arm.quaternion.slerp(halt.q, k2(12));
+    const g = this.gesteT < 1 ? this.geste : null, u = this.gesteT;
+    const s = (von, bis) => {
+      const x = Math.max(0, Math.min(1, (u - von) / (bis - von)));
+      return x * x * (3 - 2 * x);
+    };
+    const nah = !g ? 0 : g === "druck" ? Math.sin(Math.PI * u) : s(0, 0.3) * (1 - s(0.75, 1));
+    const zug = g === "greif" ? 0.08 * s(0.45, 0.7) * (1 - s(0.75, 1)) : 0;
+    const halt = g === "schraub" ? SCHRAUBHALT : HALT[T2];
+    const pose = g === "greif" && T2 === 0 ? POSE[u < 0.35 ? "offen" : "faust"] : T2 === 0 && (z.halten || g === "druck") ? POSE.zeigen : POSE[halt.pose];
+    let winkel = 0, achse = V(0, 0, 1), um = V(0, 0, 0);
+    if (g === "dreh") {
+      winkel = -0.95 * s(0.3, 0.7) * (1 - s(0.8, 1));
+      if (T2 === 3) {
+        achse = V(0, 1, 0);
+        um = V(0, 0, -0.088);
+      }
+    }
+    if (g === "schraub") {
+      winkel = Math.sin(u * Math.PI * 6) * 0.7 * nah;
+      achse = STIFT_D;
+      um = STIFT_P;
+    }
+    const dreh = new THREE.Quaternion().setFromAxisAngle(achse, winkel);
+    this.haltungQ.slerp(halt.q, k2(12));
+    this.R.arm.quaternion.copy(this.haltungQ).multiply(dreh);
+    this.R.arm.position.copy(halt.p).add(V(this.schwX + bx, this.schwY + by - runter, zug - (z.halten ? 0.045 : 0))).add(um.clone().sub(um.clone().applyQuaternion(dreh)).applyQuaternion(this.haltungQ));
+    if (g) this.R.arm.position.addScaledVector(WEG[g], nah);
+    const mit = g ? WEG[g].x * nah * 0.5 : 0;
+    ellbogen(this.R, 0.44 + mit, -0.5 - runter, -0.14);
     stelle(this.R.hand, pose, k2(14));
-    this.Lk.arm.visible = T2 === 1;
+    this.werkzeug.forEach((w, i) => {
+      w.visible = i === T2 && g !== "schraub";
+    });
+    this.dreher.visible = g === "schraub";
+    const beide = T2 === 0 && g === "greif";
+    this.Lk.arm.visible = T2 === 1 || beide;
+    this.nurLinks.visible = T2 === 1;
     if (T2 === 1) {
       this.Lk.arm.position.copy(LINKS.p).add(V(this.schwX * 0.8 - bx, this.schwY + by - runter, 0));
       this.Lk.arm.quaternion.copy(LINKS.q);
       stelle(this.Lk.hand, POSE.halten, k2(14));
+    } else if (beide) {
+      this.Lk.arm.position.set(-0.22, -0.42, -0.3).lerp(V(-0.12, -0.11, -0.44), nah).add(V(0, -runter, zug));
+      this.Lk.arm.quaternion.copy(LINKS_FREI);
+      stelle(this.Lk.hand, pose, k2(14));
     }
+    ellbogen(this.Lk, -0.44 - mit, -0.5 - runter, -0.14);
     if (T2 === 1 && this.meter.alt !== z.anzeige) {
-      const { g, tex: tex2 } = this.meter;
+      const { g: g2, tex: tex2 } = this.meter;
       this.meter.alt = z.anzeige;
-      g.fillStyle = "#b9c7a6";
-      g.fillRect(0, 0, 128, 64);
-      g.fillStyle = "#111";
-      g.font = "bold 38px monospace";
-      g.textAlign = "right";
-      g.fillText(z.anzeige, 110, 46);
-      g.font = "bold 14px sans-serif";
-      g.fillText("V~", 124, 18);
-      g.textAlign = "left";
-      g.fillText("AUTO", 6, 16);
+      g2.fillStyle = "#b9c7a6";
+      g2.fillRect(0, 0, 128, 64);
+      g2.fillStyle = "#111";
+      g2.font = "bold 38px monospace";
+      g2.textAlign = "right";
+      g2.fillText(z.anzeige, 110, 46);
+      g2.font = "bold 14px sans-serif";
+      g2.fillText("V~", 124, 18);
+      g2.textAlign = "left";
+      g2.fillText("AUTO", 6, 16);
       tex2.needsUpdate = true;
     }
     if (T2 === 5 && this.scan.alt !== z.ziel) {
-      const { g, tex: tex2 } = this.scan;
+      const { g: g2, tex: tex2 } = this.scan;
       this.scan.alt = z.ziel;
-      g.fillStyle = "#0d2233";
-      g.fillRect(0, 0, 256, 160);
-      g.fillStyle = "#3fb8ff";
-      g.font = "bold 18px sans-serif";
-      g.fillText("SCANNER", 12, 26);
-      g.fillRect(12, 34, 232, 2);
-      g.fillStyle = "#e8f4ff";
-      g.font = "16px sans-serif";
+      g2.fillStyle = "#0d2233";
+      g2.fillRect(0, 0, 256, 160);
+      g2.fillStyle = "#3fb8ff";
+      g2.font = "bold 18px sans-serif";
+      g2.fillText("SCANNER", 12, 26);
+      g2.fillRect(12, 34, 232, 2);
+      g2.fillStyle = "#e8f4ff";
+      g2.font = "16px sans-serif";
       const w = (z.ziel || "Auf ein Bauteil zielen").split(" ");
       let line = "", y = 62;
-      for (const s of w) {
-        if (g.measureText(line + s).width > 228 && line) {
-          g.fillText(line, 12, y);
+      for (const s2 of w) {
+        if (g2.measureText(line + s2).width > 228 && line) {
+          g2.fillText(line, 12, y);
           y += 22;
           line = "";
         }
-        line += s + " ";
+        line += s2 + " ";
       }
-      g.fillText(line, 12, y);
+      g2.fillText(line, 12, y);
       tex2.needsUpdate = true;
     }
     this.leds[0].emissiveIntensity = z.leuchte ? 2.5 : 0;
@@ -15035,7 +15269,7 @@ class Koerper {
       this.leitung.geometry.dispose();
       this.leitung.geometry = rohr([a1, a1.clone().add(V(0, -0.03, 0.01)), m, b1.clone().add(V(0.01, -0.02, 0.02)), b1], 22e-4, 28);
     }
-    this.leitung.visible = T2 === 1;
+    this.leitung.visible = T2 === 1 && g !== "schraub";
   }
   /** Hände nach der Welt zeichnen, ohne Tiefe der Welt */
   zeichne(r, cam) {
@@ -15047,17 +15281,20 @@ class Koerper {
   }
 }
 const STIFTHALT = { p: V(0.17, -0.2, -0.3), q: lage(V(-0.3, 0.15, -1), V(0.85, 0.5, 0)), pose: "stift" };
+const SCHRAUBHALT = { p: V(0.17, -0.18, -0.34), q: lage(V(-0.85, 0.25, -0.5), V(0.3, 0.95, 0.05)), pose: "stift" };
 const HALT = [
-  { p: V(0.2, -0.205, -0.32), q: lage(V(-0.35, 0.18, -1), V(0.3, 1, 0)), pose: "offen" },
+  { p: V(0.19, -0.19, -0.33), q: lage(V(-0.3, 0.45, -0.85), V(0.8, 0.6, 0.1)), pose: "locker" },
   STIFTHALT,
   STIFTHALT,
-  { p: V(0.16, -0.22, -0.3), q: lage(V(-0.3, 0.95, -0.05), V(0.45, 0.2, 0.87)), pose: "faust" },
-  // Faust schräg, Schaft zeigt nach vorn zur Mitte
+  { p: V(0.15, -0.19, -0.34), q: lage(V(-0.55, 0.8, -0.2), V(0.6, 0.35, 0.72)), pose: "faust" },
+  // Faust schräg, Schaft zeigt nach vorn links
   STIFTHALT,
   { p: V(0.15, -0.28, -0.3), q: lage(V(-0.25, 0.75, -0.6), V(0, 0.6, -0.8)), pose: "halten" }
 ];
-HALT.push(HALT[5], HALT[5]);
+const KNEIF = { ...HALT[5], p: V(0.14, -0.23, -0.32), pose: "kneif" };
+HALT.push(KNEIF, KNEIF);
 const LINKS = { p: V(-0.16, -0.28, -0.3), q: lage(V(0.25, 0.75, -0.6), V(0, 0.6, -0.8)) };
+const LINKS_FREI = lage(V(0.3, 0.45, -0.85), V(-0.8, 0.6, 0.1));
 const Y = new THREE.Vector3(0, 1, 0), TW = 1024, TH = 1024, UW = 512, UH = 640, GRUEN = 4251760, ROT = 14696512;
 const _o = new THREE.Vector3(), _v = new THREE.Vector3(), _a$1 = new THREE.Vector3(), _t = new THREE.Vector3(), _k = new THREE.Vector3(), _e = new THREE.Euler(), _r = new THREE.Ray();
 function zeilen(g, text2, w) {
@@ -16830,8 +17067,8 @@ function aim(hand2 = "right", weit = player.free ? 30 : 2.2) {
   return null;
 }
 function useHand(fromKey) {
-  koerper == null ? void 0 : koerper.stoss();
   const a = aim();
+  koerper == null ? void 0 : koerper.stoss(a ? gesteFuer(a.hit) : "druck");
   if (!a) return;
   const h = a.hit;
   if (h.hold) {
@@ -16877,7 +17114,7 @@ function doorFromShaft(k2) {
   } else toast("Zu weit weg, um hinauszusteigen.");
 }
 function useTool(a = aim()) {
-  koerper == null ? void 0 : koerper.stoss();
+  if (tool) koerper == null ? void 0 : koerper.stoss(tool === 3 && (a == null ? void 0 : a.hit.door) !== void 0 ? "dreh" : tool === 2 || tool === 6 || tool === 7 ? "greif" : "druck");
   switch (tool) {
     case 0:
       return useHand(false);
@@ -16934,6 +17171,7 @@ function klemmePanel(k2) {
   };
   const tun = (d, e, an, steckt) => {
     closePanel();
+    koerper == null ? void 0 : koerper.stoss("schraub");
     toast(aendern(world, sim, d, e, { an, steckt }));
   };
   if (inHand) {
@@ -16976,6 +17214,7 @@ function klemmeTaste(ab) {
   const es2 = anKlemme(world, k2), los = es2.find(({ d, e }) => !wo(d, e).steckt);
   const tun = (d, e, an, steckt) => {
     klick();
+    koerper == null ? void 0 : koerper.stoss("schraub");
     toast(aendern(world, sim, d, e, { an, steckt }));
   };
   const platz = (d, e) => d.art === "kamm" ? wo(d, "a").an : wo(d, e).an;
