@@ -43,6 +43,49 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
     fetch(link.href, fetchOpts);
   }
 })();
+const halten = /* @__PURE__ */ new Map();
+let unten = false, benutzt = false;
+const strgUnten = () => unten;
+const strgWurdeBenutzt = () => benutzt;
+function strgHalten(id, druecken, los, frei2 = false) {
+  benutzt = true;
+  if (halten.has(id)) return true;
+  if (halten.size >= 2 && !frei2) return false;
+  halten.set(id, los);
+  druecken();
+  return true;
+}
+function strgLos() {
+  const alle2 = [...halten.values()];
+  halten.clear();
+  for (const los of alle2) los();
+}
+const PFEILE = ["up", "down", "left", "right"];
+function strgTaste(f2, k2) {
+  return strgHalten(`fst:${k2}`, () => f2.press(k2), () => f2.release(k2), [...f2.down, k2].every((x) => PFEILE.includes(x)));
+}
+if (typeof addEventListener === "function") {
+  addEventListener("keydown", (e) => {
+    if (e.key === "Control" && !e.repeat) {
+      unten = true;
+      benutzt = false;
+    }
+  });
+  addEventListener("keyup", (e) => {
+    if (e.key === "Control") {
+      unten = false;
+      strgLos();
+    }
+  });
+  addEventListener("pointerdown", (e) => {
+    unten = e.ctrlKey;
+    if (!e.ctrlKey) strgLos();
+  }, true);
+  addEventListener("blur", () => {
+    unten = false;
+    strgLos();
+  });
+}
 const N = 6;
 const floorY = (k2) => 1.1 + 3 * k2;
 const PUFFER_UNTEN = floorY(0) - 0.265, PUFFER_OBEN = floorY(N - 1) + 0.14;
@@ -2421,18 +2464,18 @@ function spur(s, id) {
     ueber.unshift(p.bmk);
     n = p.von;
   }
-  const netze = new Set(weg2), unten = [], drin = /* @__PURE__ */ new Set([id]);
+  const netze = new Set(weg2), unten2 = [], drin = /* @__PURE__ */ new Set([id]);
   for (let neu = true; neu; ) {
     neu = false;
     for (const [n, p] of plan) if (p && !drin.has(n) && drin.has(p.von)) {
       drin.add(n);
       netze.add(n);
-      unten.push(n);
+      unten2.push(n);
       neu = true;
     }
   }
   const qn = QUELLEN.find((q) => q.netz === weg2[0]);
-  return { netze, weg: weg2, ueber, quelle: (qn == null ? void 0 : qn.name) ?? weg2[0], unten, live: live2 };
+  return { netze, weg: weg2, ueber, quelle: (qn == null ? void 0 : qn.name) ?? weg2[0], unten: unten2, live: live2 };
 }
 const WANDLER = {
   "USV.L": ["L.F1000", "A1000"],
@@ -3675,7 +3718,7 @@ const ZC = ZR + 0.046;
 const DL$1 = -0.135;
 const R075 = 12e-4, R15 = 15e-4, R25 = 18e-4, R4 = 21e-4;
 const GE = 15057434, GN = 3119685, SW = 1842204, BR = 7159584, GR = 9408395, HB = 4032220, RT = 12853280, WS = 15658730, VI = 8143012, RS = 15769782, GY = -1;
-const KG = 11119526, KB = 3964888, KGY = -2;
+const KG = 11119526, KB$1 = 3964888, KGY = -2;
 const A1TXT = {
   "X1.1": ["+24 V Versorgung vom Netzteil G1", "Blatt 7"],
   "X1.2": ["0 V Versorgung vom Netzteil G1", "Blatt 7"],
@@ -4818,7 +4861,7 @@ function buildCabinet(world2, px2, py, pz) {
     return yTop - cols.length * pitch;
   };
   const KPOS = /* @__PURE__ */ new Map();
-  const kFarbe = (a) => a === "PE" ? KGY : a === "N" ? KB : KG;
+  const kFarbe = (a) => a === "PE" ? KGY : a === "N" ? KB$1 : KG;
   const kPunkt = (kk) => kk.sk === void 0 || kk.sk === "N" ? void 0 : kk.sk === "" ? 0 : s.idx(kk.sk) + 1;
   let hx = 0, hy = 1800;
   const stripH = (labels, x0, y, z, pitch, hh = 8e-3) => {
@@ -6974,15 +7017,15 @@ function aendern(w, s, d, e, x) {
   }
   return t2.join(" ");
 }
-const M$2 = 1600, RAND$1 = 24;
-const xy = (x, z) => [(x - X0$1) * M$2 + RAND$1, (z - Z0) * M$2 + RAND$1];
+const M$2 = 1600, MX = 2400, RAND$1 = 24;
+const xy = (x, z) => [(x - X0$1) * MX + RAND$1, (z - Z0) * M$2 + RAND$1];
 const FARBE = { sw: "#151515", bn: "#7a4520", bu: "#2f78d0", gr: "#7d8085", ws: "#f4f4ee", rt: "#d02020", dbu: "#1c3488", ge: "#e5c21a", gn: "#2f9a45", vi: "#7a4a9e", rs: "#e07ca0", gnye: "#c8d21a" };
 function anschluesse() {
   const m = /* @__PURE__ */ new Map(), setz = (id, x, z, ox, oz) => m.set(id, { p: xy(x, z), o: [ox, oz] });
   for (const s of ST) {
     const k0 = B(s.bu, s.bv), ms = stMass(s), laengs = ms.ax === "x";
     for (let k2 = 1; k2 <= s.n; k2++) {
-      const [off, quer] = stiftOff(s, k2, ms.p), x = k0.x + (laengs ? off : quer), z = k0.z + (laengs ? quer : off);
+      const [off, quer] = stiftOff(s, k2, ms.p), x = k0.x + (laengs ? off : quer) + (s.art === "header" && k2 > 11 ? ms.p / 2 : 0), z = k0.z + (laengs ? quer : off);
       const o = s.dir === "x-" ? [-1, 0] : s.dir === "x+" ? [1, 0] : s.dir === "z-" ? [0, -1] : s.dir === "z+" ? [0, 1] : [0, 0];
       setz(`${s.id}.${k2}`, x + o[0] * ms.D / 2, z + o[1] * ms.D / 2, o[0], o[1]);
     }
@@ -6997,15 +7040,139 @@ function anschluesse() {
   REIHE.forEach(([id, art], i) => {
     if (art !== "end" && art !== "leer") for (const s of [-1, 1]) setz(`K.${id}${s < 0 ? "L" : "R"}`, RX$1 + s * 0.03, -0.2692 + KP * (i + 0.5), s, 0);
   });
-  for (const [nm, x, z, s] of [["NT.P", -0.34, 0.0286, -1], ["NT.M", -0.34, 0.0314, -1], ["NT.L", -0.161, 0.017, 1], ["NT.N", -0.161, 0.0198, 1]]) setz(nm, x, z, s, 0);
-  for (const [nm, x, z] of [["TN.13", -0.1195, 0.072], ["TN.14", -0.1195, 0.084], ["TS.13", -0.1695, 0.072], ["TS.14", -0.1695, 0.084]]) setz(nm, x, z, 0, -1);
-  setz("PE.B", -0.4265, -0.328, 0, 0);
+  for (const [nm, x, z, s] of [["NT.P", -0.34, 0.027, -1], ["NT.M", -0.34, 0.033, -1], ["NT.L", -0.18, 0.012, 1], ["NT.N", -0.18, 0.02, 1]]) setz(nm, x, z, s, 0);
+  for (const [nm, x, z] of [["TN.13", -0.1225, 0.072], ["TN.14", -0.1165, 0.084], ["TS.13", -0.1725, 0.072], ["TS.14", -0.1665, 0.084]]) setz(nm, x, z, 0, -1);
   return m;
 }
-const kabel = () => kabelListe().map((k2) => {
-  const weg2 = [...k2.innen, ...k2.kern ?? []].map((v) => xy(v.x, v.z));
-  return { id: k2.id, name: k2.name, r: k2.r, adern: k2.adern, weg: [[weg2[0][0], xy(0, Z0)[1]], ...weg2] };
+const KANAL = {
+  L: { v: true, c: 92, von: 126, bis: 614 },
+  R: { v: true, c: 990, von: 126, bis: 614 },
+  RR: { v: true, c: 1295, von: 126, bis: 700 },
+  O: { v: false, c: 150, von: 68, bis: 1319 },
+  U: { v: false, c: 590, von: 68, bis: 1014 }
+};
+const KB = 48;
+const ECKEN = [["O", "L"], ["O", "R"], ["O", "RR"], ["U", "L"], ["U", "R"]];
+const verdeckt = ([x, y]) => Object.values(KANAL).some((k2) => {
+  const [q, l] = k2.v ? [x, y] : [y, x];
+  return Math.abs(q - k2.c) <= KB / 2 && l >= k2.von && l <= k2.bis;
 });
+function kanalFuer(id, o) {
+  const s = id.split(".")[0];
+  if (["NT", "TN", "TS", "X21", "X22", "X27", "X32"].includes(s)) return "U";
+  if (s === "K" || s === "K5") return o[0] < 0 ? "R" : "RR";
+  if (s === "X31" || s === "BP") return "R";
+  return o[0] < 0 ? "L" : o[0] > 0 ? "R" : o[1] > 0 ? "U" : "O";
+}
+function stich(s, kn, da, stifte) {
+  const K2 = KANAL[kn], i = K2.v ? 1 : 0, j = 1 - i;
+  const q = [...s.p];
+  if (s.o[i]) q[i] += s.o[i] * 10;
+  const vor = Math.sign(K2.c - q[j]);
+  const hin = (c2, u, v) => ({ v: !K2.v, c: c2, a: Math.min(u, v), b: Math.max(u, v) });
+  const quer = (h, u, v) => ({ v: K2.v, c: h, a: Math.min(u, v), b: Math.max(u, v) });
+  const weg2 = (x, t2) => {
+    const h = q[j] + vor * t2;
+    return x === q[i] ? [hin(x, q[j], K2.c)] : [hin(q[i], q[j], h), quer(h, q[i], x), hin(x, h, K2.c)];
+  };
+  const fremd = (n) => stifte.some((p) => {
+    const k3 = n.v ? 0 : 1, l = Math.max(n.a, Math.min(n.b, p[1 - k3]));
+    return p !== s.p && Math.abs(p[k3] - n.c) < 3.5 && Math.abs(l - p[1 - k3]) < 3.5 && !verdeckt(n.v ? [n.c, l] : [l, n.c]);
+  });
+  const frei2 = (n) => !fremd(n) && !da.some((t2) => t2.v === n.v && Math.abs(t2.c - n.c) < 3.5 && Math.min(t2.b, n.b) - Math.max(t2.a, n.a) > 2);
+  let c = q[i], tief = 6;
+  suche: for (let n = 0; n < 201; n++) {
+    const x = q[i] + (n % 2 ? 1 : -1) * Math.ceil(n / 2);
+    for (const t2 of n ? [6, 10, 14, 18, 2, 22, 26, -6, -10, -14, -18, 30, 34, 40] : [0]) if (weg2(x, t2).every(frei2)) {
+      c = x;
+      tief = t2;
+      break suche;
+    }
+  }
+  da.push(...weg2(c, tief));
+  const ende = [...q];
+  ende[i] = c;
+  ende[j] = K2.c;
+  if (c === q[i]) return s.o[i] ? [s.p, q, ende] : [s.p, ende];
+  const k1 = [...q];
+  k1[j] += vor * tief;
+  const k2 = [...k1];
+  k2[i] = c;
+  return [...s.o[i] ? [s.p, q] : [s.p], k1, k2, ende];
+}
+function imKanal(ka, a, kb, b) {
+  const weit = (p, q) => Math.abs(p[0] - q[0]) + Math.abs(p[1] - q[1]);
+  let best = [], min = Infinity;
+  const such = (k2, p, bisher, lang, weg2) => {
+    if (lang >= min) return;
+    if (k2 === kb && lang + weit(p, b) < min) {
+      min = lang + weit(p, b);
+      best = bisher;
+    }
+    ECKEN.forEach(([h, v], n) => {
+      if (weg2.has(n) || h !== k2 && v !== k2) return;
+      const e = [KANAL[v].c, KANAL[h].c];
+      weg2.add(n);
+      such(h === k2 ? v : h, e, [...bisher, e], lang + weit(p, e), weg2);
+      weg2.delete(n);
+    });
+  };
+  such(ka, a, [], 0, /* @__PURE__ */ new Set());
+  return best;
+}
+function tore(stifte) {
+  const liste = kabelListe().map((k2) => ({ id: k2.id, name: k2.name, r: k2.r, x: k2.adern.length ? k2.adern.reduce((s, a) => s + (stifte.get(a.an) ?? stifte.get(`${a.an}L`)).p[0], 0) / k2.adern.length : xy(k2.xe, Z0)[0] })).sort((a, b) => a.x - b.x);
+  const AB = 66, MIN = 60, MAX = (X1 - X0$1) * MX + 2 * RAND$1 - 60;
+  liste.forEach((t2, i) => {
+    t2.x = Math.max(t2.x, i ? liste[i - 1].x + AB : MIN);
+  });
+  for (let i = liste.length - 1; i >= 0; i--) liste[i].x = Math.min(liste[i].x, i < liste.length - 1 ? liste[i + 1].x - AB : MAX);
+  return liste;
+}
+function verlegen(adern, stifte) {
+  const tor = new Map(tore(stifte).map((t2) => [t2.id, t2.x])), da = [];
+  const bruecke = (a) => a.art === "bruecke" && a.a.split(".")[0] === a.b.split(".")[0];
+  const enden2 = adern.flatMap((a, i) => a.art === "bahn" || a.art === "durch" || bruecke(a) ? [] : [a.a, a.b].map((id, e) => ({ i, e, id })));
+  const pins = [...stifte.values()].map((s) => s.p);
+  const nah = (id) => {
+    const s = stifte.get(id);
+    if (!s) return 0;
+    const K2 = KANAL[kanalFuer(id, s.o)];
+    return Math.abs(s.p[K2.v ? 0 : 1] - K2.c);
+  };
+  let kamm = 0;
+  const bruecken = new Map(adern.flatMap((a, i) => {
+    if (!bruecke(a)) return [];
+    const A = stifte.get(a.a), Z2 = stifte.get(a.b).p, d = a.a.startsWith("K.") ? /^K\.(45|38|PE)/.test(a.a) ? 26 : kamm++ % 2 ? 18 : 11 : 11;
+    const p1 = [A.p[0] + A.o[0] * d, A.p[1] + A.o[1] * d], w = [A.p, p1, [A.o[0] ? p1[0] : Z2[0], A.o[1] ? p1[1] : Z2[1]], Z2];
+    w.slice(1).forEach((b, n) => {
+      const v = w[n][0] === b[0], q = v ? 1 : 0;
+      da.push({ v, c: b[1 - q], a: Math.min(w[n][q], b[q]), b: Math.max(w[n][q], b[q]) });
+    });
+    return [[i, w]];
+  }));
+  const stiche = /* @__PURE__ */ new Map();
+  for (const { i, e, id } of enden2.sort((x, y) => nah(x.id) - nah(y.id))) {
+    if (id.startsWith("W:")) {
+      const x = tor.get(id.slice(2));
+      stiche.set(`${i}.${e}`, { kn: "O", weg: [[x, KANAL.O.c]] });
+      continue;
+    }
+    const s = stifte.get(id), kn = kanalFuer(id, s.o);
+    stiche.set(`${i}.${e}`, { kn, weg: stich(s, kn, da, pins) });
+  }
+  return adern.map((a, i) => {
+    if (a.art === "bahn") {
+      const A = stifte.get(a.a).p, Z2 = stifte.get(a.b).p;
+      return [A, [Z2[0], A[1]], Z2];
+    }
+    if (a.art === "durch") return [stifte.get(a.a).p, stifte.get(a.b).p];
+    if (bruecke(a)) return bruecken.get(i);
+    const x = stiche.get(`${i}.0`), y = stiche.get(`${i}.1`);
+    return [...x.weg, ...imKanal(x.kn, x.weg.at(-1), y.kn, y.weg.at(-1)), ...y.weg.slice().reverse()];
+  });
+}
+const pfadD$1 = (w) => `M${w.map((p) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join("L")}`;
 function kastenAdern() {
   const out = [], dazu = (a, b, f2, art, k2) => out.push({ a, b, f: f2, art, kabel: k2, net: netzAn(a) ?? netzAn(b) });
   const stifte = anschluesse(), stift = (id) => stifte.has(id) ? id : `${id}L`;
@@ -7067,10 +7234,11 @@ const zeile = (id) => {
 };
 const kurz$1 = (id) => id.startsWith("W:") ? id.slice(2) : id.replace(/^K\.(.+?)[LR]$/, "-X200.$1");
 class Kasten2D {
-  constructor(root, sim2, spannung2, zieh) {
+  constructor(root, sim2, brille, spannung2, zieh) {
     __publicField(this, "adern", kastenAdern());
     __publicField(this, "stifte", anschluesse());
-    __publicField(this, "leitungen", kabel());
+    __publicField(this, "leitungen", tore(this.stifte));
+    __publicField(this, "wege", verlegen(this.adern, this.stifte));
     __publicField(this, "fest", null);
     __publicField(this, "schwebt", null);
     __publicField(this, "los", /* @__PURE__ */ new Set());
@@ -7081,12 +7249,14 @@ class Kasten2D {
     __publicField(this, "stand", "");
     __publicField(this, "root");
     __publicField(this, "sim");
+    __publicField(this, "brille");
     __publicField(this, "spannung");
     this.root = root;
     this.sim = sim2;
+    this.brille = brille;
     this.spannung = spannung2;
     this.zieh = zieh;
-    root.innerHTML = `<div class="kk-kopf"><b>Inspektionskasten auf dem Kabinendach (A20)</b><button class="kk-deckel">Deckel drauf</button><button class="kk-zoom">🔍 Zoom</button><button class="kk-x" title="Schließen">✕</button></div><div class="kk-bild"><svg viewBox="0 0 ${(X1 - X0$1) * M$2 + 2 * RAND$1} ${(Z1 - Z0) * M$2 + 2 * RAND$1}">${this.zeichnung()}</svg></div><div class="kk-info"></div>`;
+    root.innerHTML = `<div class="kk-kopf"><b>Inspektionskasten auf dem Kabinendach (A20)</b><button class="kk-deckel">Deckel drauf</button><button class="kk-zoom">🔍 Zoom</button><button class="kk-x" title="Schließen">✕</button></div><div class="kk-bild"><svg viewBox="0 0 ${(X1 - X0$1) * MX + 2 * RAND$1} ${(Z1 - Z0) * M$2 + 2 * RAND$1}">${this.zeichnung()}</svg></div><div class="kk-info"></div>`;
     this.svg = root.querySelector("svg");
     this.info = root.querySelector(".kk-info");
     const q = (s) => root.querySelector(s);
@@ -7174,16 +7344,23 @@ class Kasten2D {
       wahl2 = i < 0 ? this.adern.findIndex((x) => x.a === st || x.b === st) : i;
       if (wahl2 < 0) wahl2 = null;
     }
+    if (!this.brille()) wahl2 = null;
     this.schwebt = wahl2;
     this.neu();
     if (wahl2 === null && this.fest === null) {
-      this.info.innerHTML = st ? `<b>${kurz$1(st)}</b> ${zeile(st)}<br><small>keine Ader</small>` : tip2 ? `<b>${tip2}: ${TITEL[tip2] ?? ""}</b><br><small>${ZWECK[tip2] ?? (PINS[tip2] ?? []).map((t2, i) => `${i + 1} ${t2}`).join(" · ")}</small>` : this.hinweis();
+      this.info.innerHTML = st ? `<b>${kurz$1(st)}</b> ${zeile(st)}${this.brille() ? "<br><small>keine Ader</small>" : ""}` : tip2 ? `<b>${tip2}: ${TITEL[tip2] ?? ""}</b><br><small>${ZWECK[tip2] ?? (PINS[tip2] ?? []).map((t2, i) => `${i + 1} ${t2}`).join(" · ")}</small>` : this.hinweis();
       this.stand = "";
     }
     return wahl2;
   }
   hinweis() {
-    return this.svg.classList.contains("zu") ? "Der blaue Deckel ist zu. <b>Antippen</b>, um den Kasten zu öffnen." : "Auf eine Ader oder einen Anschluss zeigen (am Handy antippen): nur ihr Weg leuchtet.";
+    return this.svg.classList.contains("zu") ? "Der blaue Deckel ist zu. <b>Antippen</b>, um den Kasten zu öffnen." : this.brille() ? "Auf eine Ader oder einen Anschluss zeigen (am Handy antippen): nur ihr Weg leuchtet." : "<b>👓 Brille</b> aufsetzen (oben oder Taste B), um Adern zu verfolgen und abzuziehen.";
+  }
+  /** Brille auf- oder abgesetzt: Auswahl weg, Text neu */
+  brilleNeu() {
+    this.fest = this.schwebt = null;
+    this.stand = "";
+    this.neu();
   }
   /** Markierung und Text neu, wenn sich Auswahl oder Spannung geändert haben */
   neu() {
@@ -7201,7 +7378,8 @@ class Kasten2D {
     if (stand === this.stand) return;
     this.stand = stand;
     this.svg.classList.add("spur");
-    oben.innerHTML = kastenWeg(this.adern, i).map((j) => `<path d="${this.pfad(j)}" class="${an ? "live" : "dead"}${j === i ? " sel" : ""}"/>`).join("");
+    const ganz = (j) => this.adern[j].a.startsWith("W:") ? [[this.wege[j][0][0], 24], ...this.wege[j]] : this.wege[j];
+    oben.innerHTML = kastenWeg(this.adern, i).map((j) => `<path d="${pfadD$1(ganz(j))}" class="${an ? "live" : "dead"}${j === i ? " sel" : ""}"/>`).join("");
     const n = x.net ? NETZE.get(x.net) : void 0, k2 = this.leitungen.find((l) => l.id === x.kabel);
     const ende = (id) => id.startsWith("W:") ? `Leitung ${id.slice(2)}` : `<b>${kurz$1(id)}</b> ${zeile(id)}`;
     let kette2 = "";
@@ -7211,20 +7389,6 @@ class Kasten2D {
     }
     const knopf = i !== this.fest ? "" : x.art === "bahn" ? "<br><small>Leiterbahn auf der Platine: lässt sich nicht abziehen.</small>" : !x.net ? "<br><small>Signalader: hier nicht als Fehler einbaubar.</small>" : `<br><button class="zieh">${this.los.has(i) ? "🔌 Ader wieder anklemmen" : "✂ Ader abziehen"}</button>`;
     this.info.innerHTML = `${ende(x.a)} → ${ende(x.b)}${knopf}<br>${k2 ? `<small>${k2.name}</small><br>` : ""}` + (n ? `<b>${n.name}</b> · ${this.spannung(s, n, an)}${kette2}` : "<small>Signalader (steht nicht in der Netzliste).</small>");
-  }
-  pfad(i) {
-    const x = this.adern[i];
-    const stift = (id) => this.stifte.get(id);
-    if (x.art === "kabel") {
-      const k2 = this.leitungen.find((l) => l.id === x.kabel), F = k2.weg.at(-1), E = stift(x.b);
-      const mantel = k2.weg.map((p, j) => `${j ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join("");
-      return `${mantel}C${F[0] + (E.p[0] - F[0]) * 0.3} ${F[1] + (E.p[1] - F[1]) * 0.3} ${E.p[0] + E.o[0] * 34} ${E.p[1] + E.o[1] * 34} ${E.p[0]} ${E.p[1]}`;
-    }
-    const A = stift(x.a), Z2 = stift(x.b);
-    if (x.art === "bahn") return `M${A.p}L${Z2.p[0]} ${A.p[1]}L${Z2.p}`;
-    if (x.art === "durch") return `M${A.p}L${Z2.p}`;
-    const d = x.art === "bruecke" ? 14 : Math.min(70, Math.hypot(Z2.p[0] - A.p[0], Z2.p[1] - A.p[1]) / 2);
-    return `M${A.p}C${A.p[0] + A.o[0] * d} ${A.p[1] + A.o[1] * d} ${Z2.p[0] + Z2.o[0] * d} ${Z2.p[1] + Z2.o[1] * d} ${Z2.p}`;
   }
   zeichnung() {
     const rechteck = (x0, z0, x1, z1, attr) => {
@@ -7242,7 +7406,7 @@ class Kasten2D {
       if (art === "end") s += rechteck(RX$1 - 0.025, z, RX$1 + 0.025, z + KP - 8e-4, 'class="kk-end"');
       else s += rechteck(RX$1 - 0.03, z, RX$1 + 0.03, z + KP - 4e-4, `class="kk-kl ${art}"`) + (id ? text2(xy(RX$1, z + KP * 0.72), id, "kk-nr") : "");
     });
-    s += rechteck(-0.3155, -0.0163, -0.1855, 0.0437, 'class="kk-nt"') + text2(xy(-0.25, 0.018), "Netzteil 24 V", "kk-bez w");
+    s += rechteck(-0.34, -1e-3, -0.18, 0.043, 'class="kk-nt"') + text2(xy(-0.26, 0.023), "Netzteil 24 V", "kk-bez w");
     for (const [x, t2] of [[-0.1195, "NOTRUF"], [-0.1695, "SCHACHTLICHT"]]) s += rechteck(x - 0.012, 0.064, x + 0.012, 0.094, 'class="kk-ta"') + text2(xy(x, 0.103), t2, "kk-nr");
     for (const [id, bu, bv, quer] of RELAIS) {
       const p = B(bu, bv), [w, d2] = quer ? [0.0102, 0.02] : [0.029, 0.0127];
@@ -7252,20 +7416,22 @@ class Kasten2D {
       const k2 = B(st.bu, st.bv), m = stMass(st);
       s += rechteck(k2.x - m.w / 2, k2.z - m.d / 2, k2.x + m.w / 2, k2.z + m.d / 2, `class="kk-st ${st.art}" data-st="${st.id}"`) + text2(xy(k2.x, k2.z + 22e-4), st.id, "kk-bez");
     }
-    let oben = 0;
-    for (const k2 of [...this.leitungen].sort((a2, b2) => a2.weg[0][0] - b2.weg[0][0])) {
-      const d2 = k2.weg.map((p, j) => `${j ? "L" : "M"}${p[0]} ${p[1]}`).join("");
-      s += `<path d="${d2}" class="kk-mantel" style="stroke-width:${Math.max(7, k2.r * 1.6 * M$2)}"/>` + text2([k2.weg[0][0], RAND$1 - 3 - oben++ % 3 * 7], k2.id, "kk-nr kk-kabel");
+    for (const k2 of this.leitungen) {
+      s += `<path d="M${k2.x} 24V${KANAL.O.c}" class="kk-mantel" style="stroke-width:${Math.max(8, Math.min(12, k2.r * 1700))}"/>` + text2([k2.x, 17], k2.id, "kk-nr kk-kabel");
     }
     this.adern.forEach((a2, i) => {
-      if (a2.art === "durch") return;
-      const d2 = this.pfad(i);
-      s += `<path d="${d2}" data-i="${i}" class="kk-a ${a2.art}" style="stroke:${a2.art === "bahn" ? "#d9b44a" : FARBE[a2.f]}"/>` + (a2.f === "gnye" && a2.art !== "bahn" ? `<path d="${d2}" class="kk-a gnye"/>` : "") + `<path d="${d2}" class="kk-hit" data-a="${i}"/>`;
+      if (a2.art === "durch" || a2.art === "bahn") return;
+      const d2 = pfadD$1(this.wege[i]);
+      s += `<path d="${d2}" data-i="${i}" class="kk-a ${a2.art}" style="stroke:${FARBE[a2.f]}"/>` + (a2.f === "gnye" ? `<path d="${d2}" class="kk-a gnye"/>` : "") + `<path d="${d2}" class="kk-hit" data-a="${i}"/>`;
     });
+    for (const k2 of Object.values(KANAL)) {
+      const l = k2.bis - k2.von, a2 = k2.c - KB / 2, [x, y, w, h] = k2.v ? [a2, k2.von, KB, l] : [k2.von, a2, l, KB];
+      s += `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="4" class="kk-kanal"/>` + (k2.v ? `<path d="M${x + 4} ${y}v${h}M${x + w - 4} ${y}v${h}" class="kk-schlitz"/>` : `<path d="M${x} ${y + 4}h${w}M${x} ${y + h - 4}h${w}" class="kk-schlitz"/>`);
+    }
     for (const [id, st] of this.stifte) {
-      s += `<circle cx="${st.p[0]}" cy="${st.p[1]}" r="3" class="kk-stift" data-stift="${id}"/>`;
+      s += `<circle cx="${st.p[0]}" cy="${st.p[1]}" r="3.5" class="kk-stift" data-stift="${id}"/>`;
       const [kl, nr] = id.split(".");
-      if (nr && ST.some((x) => x.id === kl) && kl !== "X30") s += text2([st.p[0] - st.o[0] * 7, st.p[1] - st.o[1] * 7 + 2], nr, "kk-pin");
+      if (nr && ST.some((x) => x.id === kl) && kl !== "X30") s += text2([st.p[0] - st.o[0] * 8, st.p[1] - st.o[1] * 8 + 2], nr, "kk-pin");
     }
     s += `<g class="kk-hl"></g>`;
     const [a, b] = xy(X0$1, Z0), [c, d] = xy(X1, Z1);
@@ -7276,25 +7442,25 @@ const netz230 = (s) => s.netz && s.sich.F9 && s.ok("LICHT.L", "LICHT.N", "L.F9",
 const g2 = (s) => s.ok("DC.G2", "GND.G2");
 const ab = (s) => s.gsmAn();
 const NR_ADERN = [
-  { kette: "Hausverteilung (Licht, vor Q1) → F9 → -X5.25 → Steckdose X600 L → Netzstecker → Netzteil L", f: "#151515", p: "M70 60H150V54H236V70H290V190", an: (s) => netz230(s) },
-  { kette: "Hausverteilung (Licht, vor Q1) → F9 N → -X5.24 → Steckdose X600 N → Netzstecker → Netzteil N", f: "#2f78d0", p: "M70 80H140V90H222V102H304V190", an: (s) => netz230(s) },
-  { kette: "Schutzleiter → -X5.23 → Steckdose X600 PE → Netzstecker → Netzteil", f: "#3f9a3a", p: "M70 100H130V120H318V190", an: () => false, still: "Schutzleiter: führt im Normalfall keinen Strom" },
-  { kette: "Akku + (rot) → Feinsicherung F1 → Platine", f: "#d02020", p: "M300 470V420H380V390", an: (s) => s.gsm.akkuDran },
-  { kette: "Akku − (schwarz) → Platine", f: "#151515", p: "M360 470V434H396V390", an: (s) => s.gsm.akkuDran },
-  { kette: "Gateway NRT a → Schrank → Hängekabel (weiß) → -X30.8 → -X17.4 → Sprechstelle a", f: "#f4f4ee", p: "M420 560V600H700V150H800", f2: "#151515", p2: "M800 150H860V200H905", an: ab },
-  { kette: "Gateway NRT b → Schrank → Hängekabel (braun) → -X30.20 → -X17.3 → Sprechstelle b", f: "#8a5428", p: "M440 560V588H688V190H800", f2: "#151515", p2: "M800 190H848V220H905", an: ab },
-  { kette: "Gateway MRT a (blau) → Telefon beim Schrank", f: "#2f78d0", p: "M500 560V668H560", an: ab },
-  { kette: "Gateway MRT b (grau) → Telefon beim Schrank", f: "#8a8f96", p: "M520 560V692H560", an: ab },
-  { kette: "Alarmkontakt (gelb) → FST Eingang PORT5 (X1.9)", f: "#e5c21a", p: "M580 560V620H200V360H150", an: (s) => !s.gsmAlarm() },
-  { kette: "-X24.15 (GND) → Alarmkontakt (grün)", f: "#2f9a45", p: "M150 320H216V634H600V560", an: (s) => s.ok("GND.G1") },
-  { kette: "Hausverteilung (Licht, vor Q1) → F21 → G2 → -X25.1 → Hängekabel → -X30.10 → -X13.1 → Sprechstelle +24 V", f: "#d02020", p: "M70 210H150V230H676V280H800", f2: "#2f9a45", p2: "M800 280H870V250H905", an: g2 },
-  { kette: "Hausverteilung (Licht, vor Q1) → F21 → G2 − → -X25.6 → Hängekabel → -X30.11 → -X13.2 → Sprechstelle 0 V", f: "#1c3488", p: "M70 230H136V246H664V320H800", f2: "#e5c21a", p2: "M800 320H884V270H905", an: g2 },
-  { kette: "Taster am Inspektionskasten → -X26.1 → -X13.3 → Sprechstelle", f: "#8a5428", p: "M800 380H892V290H905", an: (s) => s.nrtAn() },
-  { kette: "Taster am Inspektionskasten → -X26.2 → -X13.4 → Sprechstelle", f: "#f4f4ee", p: "M800 410H896V300H905", an: (s) => s.nrtAn() },
-  { kette: "Kabinen-Notruftaster (Tableau) → Fahrkorbsteuerung → Sprechstelle", f: "#e5c21a", p: "M910 490H858V310H905", an: (s) => s.nrtAn() },
-  { kette: "Notruftaster Schachtgrube S24 → -X40.6 → Hängekabel → -X30.13 → Sprechstelle", f: "#7a4a9e", p: "M915 606H210V420H150", p2: "M150 420H224V642H652V350H830V330H905", an: (s) => s.nrtAn() },
-  { kette: "Notruftaster Schachtgrube S24 → -X40.7 (Gegenader; ihr weiterer Weg steht nicht im Klemmenplan)", f: "#7a4a9e", p: "M915 616H180V450H150", an: (s) => s.nrtAn() },
-  { ab: ["NR.koax", "Antennenkabel ab: kein Empfang, GSM blinkt. Nach 30 s öffnet der Alarmkontakt."], kette: "Koaxkabel: Funkmodul → FME-Buchse → Stabantenne", f: "#2b2d31", p: "M560 190V150H640V60", an: (s) => s.gsmBereit() }
+  { kette: "Hausverteilung (Licht, vor Q1) → F9 → -X5.25 → Steckdose X600 L → Netzstecker → Netzteil L", f: "#151515", p: "M70 102H320V230", an: (s) => netz230(s) },
+  { kette: "Hausverteilung (Licht, vor Q1) → F9 N → -X5.24 → Steckdose X600 N → Netzstecker → Netzteil N", f: "#2f78d0", p: "M70 126H305V230", an: (s) => netz230(s) },
+  { kette: "Schutzleiter → -X5.23 → Steckdose X600 PE → Netzstecker → Netzteil", f: "#3f9a3a", p: "M70 150H290V230", an: () => false, still: "Schutzleiter: führt im Normalfall keinen Strom" },
+  { kette: "Akku + (rot) → Stecker BAT → Feinsicherung F1 → Platine", f: "#d02020", p: "M312 470V446", p2: "M312 428V411H356", an: (s) => s.gsm.akkuDran },
+  { kette: "Akku − (schwarz) → Stecker BAT → Platine", f: "#151515", p: "M334 470V446", an: (s) => s.gsm.akkuDran },
+  { kette: "Gateway NRT a → Schrank → Hängekabel (weiß) → -X30.8 → -X17.4 → Sprechstelle a", f: "#f4f4ee", p: "M486 572V614H698V260H800", p2: "M800 260H850V230H905", f2: "#151515", an: ab },
+  { kette: "Gateway NRT b → Schrank → Hängekabel (braun) → -X30.20 → -X17.3 → Sprechstelle b", f: "#8a5428", p: "M506 572V606H692V220H800", p2: "M800 220H842V210H905", f2: "#151515", an: ab },
+  { kette: "Gateway MRT a (blau) → Telefon beim Schrank", f: "#2f78d0", p: "M414 572V684H480", an: ab },
+  { kette: "Gateway MRT b (grau) → Telefon beim Schrank", f: "#8a8f96", p: "M434 572V664H480", an: ab },
+  { kette: "Alarmkontakt (gelb) → FST Eingang PORT5 (X1.9)", f: "#e5c21a", p: "M605 572V594H212V360H170", an: (s) => !s.gsmAlarm() },
+  { kette: "-X24.15 (GND) → Alarmkontakt (grün)", f: "#2f9a45", p: "M170 320H222V586H590V572", an: (s) => s.ok("GND.G1") },
+  { kette: "Hausverteilung (Licht, vor Q1) → F21 → G2 → -X25.1 → Hängekabel → -X30.10 → -X13.1 → Sprechstelle +24 V", f: "#d02020", p: "M70 36H716V130H800", p2: "M800 130H878V160H905", f2: "#2f9a45", an: g2 },
+  { kette: "Hausverteilung (Licht, vor Q1) → F21 → G2 − → -X25.6 → Hängekabel → -X30.11 → -X13.2 → Sprechstelle 0 V", f: "#1c3488", p: "M70 62H710V170H800", p2: "M800 170H868V180H905", f2: "#e5c21a", an: g2 },
+  { kette: "Taster am Inspektionskasten → -X26.1 → -X13.3 → Sprechstelle", f: "#8a5428", p: "M770 497V360H800", p2: "M800 360H886V280H905", an: (s) => s.nrtAn() },
+  { kette: "Taster am Inspektionskasten → -X26.2 → -X13.4 → Sprechstelle", f: "#f4f4ee", p: "M778 497V390H800", p2: "M800 390H894V300H905", an: (s) => s.nrtAn() },
+  { kette: "Kabinen-Notruftaster (Tableau) → Fahrkorbsteuerung → Sprechstelle", f: "#e5c21a", p: "M947 476V350", an: (s) => s.nrtAn() },
+  { kette: "Notruftaster Schachtgrube S24 → -X40.6 → Hängekabel → -X30.13 → Sprechstelle", f: "#7a4a9e", p: "M120 617V450H170", p2: "M170 450H200V626H704V300H858V250H905", an: (s) => s.nrtAn() },
+  { kette: "Notruftaster Schachtgrube S24 → -X40.7 (Gegenader; ihr weiterer Weg steht nicht im Klemmenplan)", f: "#7a4a9e", p: "M100 617V420H170", an: (s) => s.nrtAn() },
+  { ab: ["NR.koax", "Antennenkabel ab: kein Empfang, GSM blinkt. Nach 30 s öffnet der Alarmkontakt."], kette: "Koaxkabel: Funkmodul → FME-Buchse → Stabantenne", f: "#2b2d31", p: "M558 216V190H640V168", an: (s) => s.gsmBereit() }
 ];
 const NETZ_AB = ["NR.netz", "Netzteil ohne 230 V: das Gateway läuft auf Akku (POWER blinkt grün)."];
 const AKKU_AB = ["NR.akku", "Akku abgeklemmt: bei Stromausfall fällt das Gateway sofort aus. POWER rot, der Alarmkontakt öffnet."];
@@ -7326,7 +7492,7 @@ const taste = (n) => [`NR.${n}`, "Dieser Notruftaster löst nichts mehr aus."];
 });
 const PHASE = { aus: "kein Notruf", wahl: "Sprechstelle wählt …", spricht: "Sprechverbindung zur Zentrale", gespeichert: "Notruf gespeichert (12 Versuche ohne Verbindung)" };
 class Notruf2D {
-  constructor(root, sim2, meldung, zieh) {
+  constructor(root, sim2, brille, meldung, zieh) {
     __publicField(this, "root");
     __publicField(this, "sim");
     __publicField(this, "meldung");
@@ -7337,11 +7503,14 @@ class Notruf2D {
     __publicField(this, "schwebt", null);
     __publicField(this, "stand", "");
     __publicField(this, "phase", "aus");
-    __publicField(this, "halt", null);
+    __publicField(this, "halt", /* @__PURE__ */ new Map());
+    // gedrückte Notruftaster
+    __publicField(this, "brille");
     __publicField(this, "svg");
     __publicField(this, "info");
     this.root = root;
     this.sim = sim2;
+    this.brille = brille;
     this.meldung = meldung;
     this.zieh = zieh;
     root.innerHTML = `<div class="kk-kopf"><b>Notruf: Gateway B60, Sprechstelle, Taster</b><button class="kk-zoom">🔍 Zoom</button><button class="kk-x" title="Schließen">✕</button></div><div class="kk-bild nr-bild"><svg viewBox="0 0 1025 720">${zeichnung()}</svg></div><div class="kk-info"></div>`;
@@ -7355,7 +7524,7 @@ class Notruf2D {
     const ader2 = (e) => {
       var _a3;
       const i = (_a3 = e.target.closest("[data-a]")) == null ? void 0 : _a3.dataset.a;
-      return i === void 0 ? null : +i;
+      return i === void 0 || !this.brille() ? null : +i;
     };
     this.svg.addEventListener("pointermove", (e) => {
       if (e.pointerType === "mouse") {
@@ -7365,7 +7534,7 @@ class Notruf2D {
     });
     this.svg.addEventListener("pointerleave", () => {
       this.schwebt = null;
-      this.abbrechen();
+      this.fingerLos();
       this.neu();
     });
     this.svg.addEventListener("click", (e) => {
@@ -7379,18 +7548,10 @@ class Notruf2D {
       const el = e.target.closest("[data-halt]");
       if (!el) return;
       e.preventDefault();
-      const von = el.dataset.halt, sek = von === "kabine" ? 5 : 3;
-      this.abbrechen();
-      el.classList.add("haelt");
-      this.meldung(`Notruf: ${sek} Sekunden gedrückt halten …`);
-      this.halt = { el, timer: setTimeout(() => {
-        this.halt = null;
-        el.classList.remove("haelt");
-        this.meldung(notrufMeldung(this.sim().notrufTaster(von)));
-        this.neu();
-      }, sek * 1e3) };
+      if (!e.ctrlKey) this.druecken(el, true);
+      else if (!strgHalten(el, () => this.druecken(el, false), () => this.abbrechen(el))) this.meldung("Mit Strg höchstens zwei Taster gleichzeitig.");
     });
-    for (const art of ["pointerup", "pointercancel"]) this.svg.addEventListener(art, () => this.abbrechen());
+    for (const art of ["pointerup", "pointercancel"]) this.svg.addEventListener(art, () => this.fingerLos());
     this.svg.addEventListener("contextmenu", (e) => e.preventDefault());
   }
   schalte(i) {
@@ -7409,12 +7570,28 @@ class Notruf2D {
     this.stand = "";
     for (const p of this.svg.querySelectorAll(".nr-a.los")) p.classList.remove("los");
   }
-  abbrechen() {
-    if (!this.halt) return;
-    clearTimeout(this.halt.timer);
-    this.halt.el.classList.remove("haelt");
-    this.halt = null;
+  druecken(el, finger) {
+    this.abbrechen(el);
+    const von = el.dataset.halt, sek = von === "kabine" ? 5 : 3;
+    el.classList.add("haelt");
+    this.meldung(`Notruf: ${sek} Sekunden gedrückt halten …`);
+    this.halt.set(el, { finger, timer: setTimeout(() => {
+      this.halt.delete(el);
+      el.classList.remove("haelt");
+      this.meldung(notrufMeldung(this.sim().notrufTaster(von)));
+      this.neu();
+    }, sek * 1e3) });
+  }
+  abbrechen(el) {
+    const h = this.halt.get(el);
+    if (!h) return;
+    clearTimeout(h.timer);
+    el.classList.remove("haelt");
+    this.halt.delete(el);
     this.meldung("Zu kurz gedrückt: Notruf nicht ausgelöst.");
+  }
+  fingerLos() {
+    for (const [el, h] of this.halt) if (h.finger) this.abbrechen(el);
   }
   auf() {
     this.root.classList.remove("hidden");
@@ -7423,8 +7600,14 @@ class Notruf2D {
     this.neu();
   }
   zu() {
-    this.abbrechen();
+    for (const el of this.halt.keys()) this.abbrechen(el);
     this.root.classList.add("hidden");
+  }
+  /** Brille auf- oder abgesetzt: Auswahl weg, Text neu */
+  brilleNeu() {
+    this.fest = this.schwebt = null;
+    this.stand = "";
+    this.neu();
   }
   get offen() {
     return !this.root.classList.contains("hidden");
@@ -7437,7 +7620,7 @@ class Notruf2D {
       this.phase = nr.phase;
     }
     const live2 = NR_ADERN.map((a) => +a.an(s)).join(""), akku = !g.akkuDran ? "abgeklemmt" : g.akkuAlt ? "VERBRAUCHT" : `${Math.round(g.akku * 100)} %`;
-    const stand = [i, this.fest, this.los.size, live2, g.stecker, g.akkuDran, g.simKarte, g.antenne, p, l, nr.phase, nr.versuch, s.fernAus, akku].join();
+    const stand = [i, this.fest, this.brille(), this.los.size, live2, g.stecker, g.akkuDran, g.simKarte, g.antenne, p, l, nr.phase, nr.versuch, s.fernAus, akku].join();
     if (stand === this.stand) return;
     this.stand = stand;
     const q = (sel) => this.svg.querySelector(sel);
@@ -7451,7 +7634,7 @@ class Notruf2D {
     q(".nr-gruen").classList.toggle("an", nr.phase === "spricht");
     q(".nr-akkutext").textContent = `12 V 1,2 Ah · ${akku}`;
     const zustand = !s.gsmAn() ? "AUS (kein Netz, kein Akku)" : `${s.gsmNetz() ? "Netzbetrieb" : "AKKUBETRIEB"} · ${s.gsmBereit() ? "eingebucht, bereit" : "sucht das Mobilfunknetz"}`;
-    this.info.innerHTML = i !== null ? `<b>${NR_ADERN[i].kette}</b><br>${this.los.has(i) ? "ABGEZOGEN" : NR_ADERN[i].an(s) ? "in Betrieb" : NR_ADERN[i].still ?? "ohne Spannung oder unterbrochen"}${i === this.fest ? `<br><button class="zieh">${this.los.has(i) ? "🔌 Ader wieder anklemmen" : "✂ Ader abziehen"}</button>` : ""}` : `<b>Gateway:</b> ${zustand}<br><b>Alarmkontakt zur FST:</b> ${s.gsmAlarm() ? "OFFEN" : "geschlossen"}${s.fernAus ? " → <b>Fernabschaltung: Aufzug gesperrt</b>" : ""}<br><b>Notruf:</b> ${PHASE[nr.phase]}<br><small>Ader antippen: nur sie leuchtet. Netzstecker, Akku, SIM und Antenne antippen. Notruftaster gedrückt halten.</small>`;
+    this.info.innerHTML = i !== null ? `<b>${NR_ADERN[i].kette}</b><br>${this.los.has(i) ? "ABGEZOGEN" : NR_ADERN[i].an(s) ? "in Betrieb" : NR_ADERN[i].still ?? "ohne Spannung oder unterbrochen"}${i === this.fest ? `<br><button class="zieh">${this.los.has(i) ? "🔌 Ader wieder anklemmen" : "✂ Ader abziehen"}</button>` : ""}` : `<b>Gateway:</b> ${zustand}<br><b>Alarmkontakt zur FST:</b> ${s.gsmAlarm() ? "OFFEN" : "geschlossen"}${s.fernAus ? " → <b>Fernabschaltung: Aufzug gesperrt</b>" : ""}<br><b>Notruf:</b> ${PHASE[nr.phase]}<br><small>${this.brille() ? "Ader antippen: nur sie leuchtet." : "👓 Brille aufsetzen, um Adern zu verfolgen und abzuziehen."} Netzstecker, Akku, SIM und Antenne antippen. Notruftaster gedrückt halten.</small>`;
   }
 }
 function zeichnung() {
@@ -7459,32 +7642,33 @@ function zeichnung() {
   const t2 = (x, y, s2, c = "") => `<text x="${x}" y="${y}" class="${c}">${s2}</text>`;
   const kl = (x, y, name2) => `<circle cx="${x}" cy="${y}" r="5" class="nr-kl"/>` + t2(x, y - 8, name2, "kl");
   const taster = (x, y, von, name2, sek) => `<g data-halt="${von}" class="nr-taster"><circle cx="${x}" cy="${y}" r="24" class="nr-knopf"/><circle cx="${x}" cy="${y}" r="29" pathLength="100" class="nr-ring" style="animation-duration:${sek}s"/>` + t2(x, y + 6, "🔔", "gross") + t2(x, y + 46, `${name2} (${sek} s halten)`) + "</g>";
-  let s = r(10, 20, 186, 450, "nr-feld") + t2(100, 14, "Schaltschrank", "kopf") + r(232, 34, 90, 100, "nr-dose") + t2(277, 30, "Steckdose X600", "kopf") + r(240, 160, 390, 400, "nr-gw") + t2(435, 156, "Notruf-Gateway B60 (Deckel ab)", "kopf") + r(755, 110, 100, 330, "nr-feld") + t2(805, 104, "Inspektionskasten", "kopf") + r(905, 170, 85, 180, "nr-nrt") + t2(947, 164, "Sprechstelle FK-B60", "kopf") + t2(700, 712, "Hängekabel zum Fahrkorb", "kopf") + '<path d="M672 130V700M720 130V700" class="nr-mantel"/>';
-  s += r(20, 46, 50, 70, "nr-bau") + t2(45, 40, "F9") + r(20, 196, 50, 50, "nr-bau") + t2(45, 190, "G2 (aus F21)") + r(560, 652, 90, 56, "nr-bau") + t2(605, 677, "Telefon", "w") + t2(605, 693, "Triebwerksraum", "w");
-  s += r(262, 190, 84, 100, "nr-netzteil") + t2(304, 244, "Netzteil", "w") + t2(304, 260, "230/12 V", "w") + r(530, 186, 82, 66, "nr-funk") + t2(571, 224, "Funkmodul", "w") + r(356, 372, 58, 18, "nr-f1") + t2(385, 366, "F1 T1A", "w") + r(470, 372, 60, 22, "nr-x") + t2(500, 366, "X402", "w") + r(548, 372, 22, 22, "nr-x") + t2(559, 366, "SW401", "w");
+  let s = r(10, 6, 186, 464, "nr-feld") + t2(100, 248, "Schaltschrank", "kopf") + r(260, 80, 90, 90, "nr-dose") + t2(305, 75, "Steckdose X600", "kopf") + r(240, 200, 370, 375, "nr-gw") + t2(520, 505, "Notruf-Gateway B60", "kopf") + t2(520, 522, "(Deckel ab)", "kopf") + r(760, 105, 102, 302, "nr-feld") + t2(811, 100, "Inspektionskasten", "kopf") + r(905, 145, 85, 205, "nr-nrt") + t2(947, 139, "Sprechstelle FK-B60", "kopf") + r(688, 24, 32, 612, "nr-mantel") + t2(704, 656, "Hängekabel zum Fahrkorb", "kopf");
+  s += r(20, 96, 50, 60, "nr-bau") + t2(45, 91, "F9") + r(20, 24, 50, 46, "nr-bau") + t2(45, 19, "G2 (aus F21)") + r(480, 648, 104, 48, "nr-bau") + t2(532, 669, "Telefon", "w") + t2(532, 685, "Triebwerksraum", "w");
+  s += r(262, 230, 84, 100, "nr-netzteil") + t2(304, 284, "Netzteil", "w") + t2(304, 300, "230/12 V", "w") + r(520, 216, 76, 66, "nr-funk") + t2(558, 254, "Funkmodul", "w") + r(356, 402, 58, 18, "nr-f1") + t2(385, 396, "F1 T1A", "w") + r(455, 402, 60, 22, "nr-x") + t2(485, 396, "X402", "w") + r(296, 428, 54, 18, "nr-x") + t2(368, 441, "BAT", "w") + r(548, 402, 22, 22, "nr-x") + t2(559, 396, "SW401", "w");
   const zug = (p, f2, i) => `<path d="${p}" data-i="${i}" class="nr-a" style="stroke:${f2}"/><path d="${p}" class="nr-hit" data-a="${i}"/>`;
   s += NR_ADERN.map((a, i) => zug(a.p, a.f, i) + (a.p2 ? zug(a.p2, a.f2 ?? a.f, i) : "")).join("");
   for (const [x, y, n] of [
-    [150, 54, "-X5.25"],
-    [150, 90, "-X5.24"],
-    [150, 120, "-X5.23"],
-    [150, 230, "-X25.1"],
-    [110, 230, "-X25.6"],
-    [150, 320, "-X24.15"],
-    [150, 360, "FST X1.9"],
-    [150, 420, "-X40.6"],
-    [150, 450, "-X40.7"],
-    [800, 150, "-X30.8 / X17.4"],
-    [800, 190, "-X30.20 / X17.3"],
-    [800, 280, "-X13.1"],
-    [800, 320, "-X13.2"],
-    [800, 380, "-X13.3"],
-    [800, 410, "-X13.4"]
+    [170, 36, "-X25.1"],
+    [170, 62, "-X25.6"],
+    [170, 102, "-X5.25"],
+    [170, 126, "-X5.24"],
+    [170, 150, "-X5.23"],
+    [170, 320, "-X24.15"],
+    [170, 360, "FST X1.9"],
+    [170, 420, "-X40.7"],
+    [170, 450, "-X40.6"],
+    [800, 130, "-X13.1"],
+    [800, 170, "-X13.2"],
+    [800, 220, "-X30.20 / X17.3"],
+    [800, 260, "-X30.8 / X17.4"],
+    [800, 300, "-X30.13"],
+    [800, 360, "-X13.3"],
+    [800, 390, "-X13.4"]
   ]) s += kl(x, y, n);
-  s += r(400, 540, 60, 24, "nr-klemme") + t2(430, 533, "NRT", "w") + r(486, 540, 48, 24, "nr-klemme") + t2(510, 533, "MRT", "w") + r(566, 540, 48, 24, "nr-klemme") + t2(590, 533, "ALARM", "w");
-  s += `<g data-griff="stecker" class="nr-griff nr-stecker">${r(248, 48, 58, 74, "nr-plug")}${t2(277, 142, "Netzstecker", "kl")}</g><g data-griff="akku" class="nr-griff nr-akku">${r(262, 456, 130, 80, "nr-bat")}${t2(327, 492, "Akku", "w")}<text x="327" y="512" class="w nr-akkutext"></text></g><g data-griff="sim" class="nr-griff nr-sim">${r(540, 290, 66, 44, "nr-simk")}${t2(573, 317, "SIM")}${t2(573, 350, "SIM-Halter", "kl w")}</g><g data-griff="antenne" class="nr-griff nr-ant"><path d="M640 60V14" class="nr-stab"/>${r(626, 56, 28, 22, "nr-fme")}${t2(674, 40, "Antenne", "kl")}</g>`;
-  s += `<circle cx="420" cy="200" r="11" class="nr-led nr-power"/>` + t2(420, 230, "POWER", "w") + `<circle cx="480" cy="200" r="11" class="nr-led nr-gsm"/>` + t2(480, 230, "GSM", "w");
-  s += `<circle cx="928" cy="190" r="10" class="nr-gelb"/><circle cx="966" cy="190" r="10" class="nr-gruen"/>` + taster(947, 390, "dach", "Dach", 3) + taster(947, 500, "kabine", "Kabine", 5) + taster(947, 612, "grube", "Grube", 3);
+  s += r(402, 548, 46, 24, "nr-klemme") + t2(425, 541, "MRT", "w") + r(470, 548, 52, 24, "nr-klemme") + t2(496, 541, "NRT", "w") + r(574, 548, 46, 24, "nr-klemme") + t2(584, 541, "ALARM", "w");
+  s += `<g data-griff="stecker" class="nr-griff nr-stecker">${r(277, 92, 56, 66, "nr-plug")}${t2(385, 124, "Netzstecker", "kl")}</g><g data-griff="akku" class="nr-griff nr-akku">${r(262, 470, 130, 80, "nr-bat")}${t2(327, 506, "Akku", "w")}<text x="327" y="526" class="w nr-akkutext"></text></g><g data-griff="sim" class="nr-griff nr-sim">${r(528, 308, 66, 44, "nr-simk")}${t2(561, 335, "SIM")}${t2(561, 368, "SIM-Halter", "kl w")}</g><g data-griff="antenne" class="nr-griff nr-ant"><path d="M640 146V100" class="nr-stab"/>${r(626, 146, 28, 22, "nr-fme")}${t2(640, 92, "Antenne", "kl")}</g>`;
+  s += `<circle cx="400" cy="300" r="11" class="nr-led nr-power"/>` + t2(400, 328, "POWER", "w") + `<circle cx="470" cy="300" r="11" class="nr-led nr-gsm"/>` + t2(470, 328, "GSM", "w");
+  s += `<circle cx="928" cy="165" r="10" class="nr-gelb"/><circle cx="966" cy="165" r="10" class="nr-gruen"/>` + taster(774, 520, "dach", "Dach", 3) + taster(947, 500, "kabine", "Kabine", 5) + taster(110, 640, "grube", "Grube", 3);
   return s + '<g class="nr-hl"></g>';
 }
 const DET_TABS = [["gb", "Begrenzer"], ["sa", "Seilaufhängung"], ["fh", "Fanghebel"], ["sg", "Spanngewicht"], ["es", "Notendschalter"]];
@@ -7694,7 +7878,7 @@ class Details {
         break;
       }
       case "es": {
-        const oben = s.carY - floorY(N - 1), unten = floorY(0) - s.carY, obenNah = oben >= unten, u = obenNah ? oben : unten;
+        const oben = s.carY - floorY(N - 1), unten2 = floorY(0) - s.carY, obenNah = oben >= unten2, u = obenNah ? oben : unten2;
         const T2 = Math.max(-2e3, Math.min(2e3, obenNah ? RY0 + (u - 0.12) * 400 : RY0 - (u - 0.12) * 400));
         this.set("d-kurve", "transform", obenNah ? `translate(0 ${T2.toFixed(1)})` : `translate(0 ${T2.toFixed(1)}) scale(1 -1)`);
         this.es += ((s.glied("S6.1").closed ? 0 : 1) - this.es) * k2;
@@ -8717,19 +8901,13 @@ function weg(a, b, net2) {
       const y = Math.min(pa2[1], pb[1]) - 10 - (lane(net2) + 14) * 0.9;
       return [[pa2, [pa2[0], y], [pb[0], y], pb]];
     }
-    const x = za === "car" ? PBX : RX$2;
+    const x = za === "car" ? PBX : za === "usv" ? USVX : RX$2;
     return [[pa2, [x, pa2[1]], [x, pb[1]], pb]];
   }
   return rev(feld(za, pa2, net2)).concat(feld(zb, pb, net2));
 }
 const KANAELE = [["x", VL], ["x", VR$1], ["x", RX$2], ["x", PBX], ["x", USVX], ["y", BAND], ["y", USVY], ...DUCT.map((y) => ["y", y])];
 const kanalVon = (achse, v) => KANAELE.findIndex(([a, c]) => a === achse && Math.abs(c - v) < 0.01);
-function inSpur(w, net2) {
-  return w.map((stueck, i) => stueck.map(([x, y], j) => {
-    if (i === 0 && j === 0 || i === w.length - 1 && j === stueck.length - 1) return [x, y];
-    return [x + (LAGE.get(kanalVon("x", x) + "|" + net2) ?? 0), y + (LAGE.get(kanalVon("y", y) + "|" + net2) ?? 0)];
-  }));
-}
 function verlegeSpuren(ks) {
   const belegt = KANAELE.map(() => /* @__PURE__ */ new Map()), jetzt = S.carY;
   for (const carY of [floorY(0), jetzt, floorY(N - 1)]) {
@@ -8746,7 +8924,7 @@ function verlegeSpuren(ks) {
   S.carY = jetzt;
   LAGE.clear();
   const korb = [...new Set(ks.filter((k2) => k2.a.d.zone === "car" || k2.b.d.zone === "car").map((k2) => k2.net))];
-  korb.forEach((n, i) => LAGE.set("hk|" + n, (i - (korb.length - 1) / 2) * Math.min(0.8, 24 / korb.length)));
+  korb.forEach((n, i) => LAGE.set("hk|" + n, (i - (korb.length - 1) / 2) * Math.min(0.8, 6 / korb.length)));
   const breite = belegt.map((netze, kan) => {
     const enden2 = [], nr = /* @__PURE__ */ new Map();
     for (const [net2, [von2, bis]] of [...netze].sort((a, b) => a[1][0] - b[1][0])) {
@@ -8768,7 +8946,12 @@ function verlegeSpuren(ks) {
   for (const [key2, v] of LAGE) if (key2.startsWith(kanalVon("y", BAND) + "|")) LAGE.set(key2, v + mitte - BAND);
   OBEN$1 = Math.min(0, mitte - band / 2 - 34);
 }
-const gezeichnet = (w, net2) => inSpur(w, net2).map((p) => p.map(([x, y]) => Z(x, y)));
+const gezeichnet = (w, net2) => w.map((stueck, i) => stueck.map(([x, y], j) => {
+  const [X, Y2] = Z(x, y);
+  if (i === 0 && j === 0 || i === w.length - 1 && j === stueck.length - 1) return [X, Y2];
+  const quer = x < 890 && DUCT.includes(y) ? 0 : LAGE.get(kanalVon("y", y) + "|" + net2) ?? 0;
+  return [X + (LAGE.get(kanalVon("x", x) + "|" + net2) ?? 0), Y2 + quer];
+}));
 function kanten() {
   var _a3;
   const ends = /* @__PURE__ */ new Map();
@@ -9034,13 +9217,13 @@ function schrank() {
 function deckel() {
   const k2 = (x, y, w, h, id, tip2, c = "deckel") => `<rect x="${x}" y="${y}" width="${w}" height="${h}" class="${c}" data-deckel="${id}" data-tip="${tip2}"/>`;
   const hoch = (i) => Math.max(22, EY$1[i] + 16), vl = Math.max(22, EX$2[0] + 18), vr2 = Math.max(22, EX$2[1] + 18);
-  const x0 = Z(914, 0)[0], x1 = Z(1446, 0)[0], oben = Z(VL, DUCT[0])[1], unten = Z(VL, DUCT[8])[1];
+  const x0 = Z(914, 0)[0], x1 = Z(1446, 0)[0], oben = Z(VL, DUCT[0])[1], unten2 = Z(VL, DUCT[8])[1];
   let s = "";
   DUCT.forEach((y, i) => {
     s += k2(x0, Z(VL, y)[1] - hoch(i) / 2, x1 - x0, hoch(i), "h" + i, "Verdrahtungskanal: Klick nimmt den Deckel ab");
   });
-  s += k2(Z(VL, 0)[0] - vl / 2, oben - 11, vl, unten - oben + 22, "vl", "Verdrahtungskanal links");
-  s += k2(Z(VR$1, 0)[0] - vr2 / 2, oben - 11, vr2, unten - oben + 22, "vr", "Verdrahtungskanal rechts");
+  s += k2(Z(VL, 0)[0] - vl / 2, oben - 11, vl, unten2 - oben + 22, "vl", "Verdrahtungskanal links");
+  s += k2(Z(VR$1, 0)[0] - vr2 / 2, oben - 11, vr2, unten2 - oben + 22, "vr", "Verdrahtungskanal rechts");
   s += k2(RX$2 - 16, OBEN$1 + 24, Z(VL, 0)[0] - RX$2 + 34, 38 - OBEN$1 - 24, "band", "Kabelweg vom Schrank in den Schachtkopf", "deckel kk");
   s += k2(RX$2 - 16, 30, 32, Y$1(0.2) - 30, "riser", "Schachtleitung an der Wand", "deckel kk");
   s += k2(XV(PBX) - 24, CAB.y0 + 14, 48, 1040, "bus", "Adern aus dem Hängekabel im Inspektionskasten", "deckel kk");
@@ -9076,7 +9259,7 @@ function startLab(exit) {
     <button id="labzieh" class="zieh hidden"></button><div id="labtoast" class="hidden"></div><div id="labkasten" class="hidden"></div><div id="labnotruf" class="hidden"></div><div id="labdet" class="hidden"><div class="dt-tabs">${DET_TABS.map(([k2, n]) => `<button data-tab="${k2}">${n}</button>`).join("")}<button class="dt-x" title="Schließen">✕</button></div><svg id="detsvg" viewBox="0 0 420 320"></svg></div>
     <div id="labside"><div class="sec"><h3>Info</h3><div id="labinfo"></div></div>
       <div class="sec" id="labprsec"><h3 id="labprt">Prüfung</h3><ol id="labsteps"></ol></div>
-      <div class="sec"><h3>Steuerung FST</h3><canvas id="labfst"></canvas><div id="labfstkey">Klick = Taste. Strg halten: Tasten rasten (Shift, dann ▲).</div></div></div></div>
+      <div class="sec"><h3>Steuerung FST</h3><canvas id="labfst"></canvas><div id="labfstkey">Klick = Taste. Strg halten und klicken: bis zu zwei Tasten bleiben gedrückt (Shift, dann ▲).</div></div></div></div>
     <div id="labtip" class="hidden"></div>`;
   document.body.append(root);
   const $2 = (id) => root.querySelector("#" + id);
@@ -9098,8 +9281,8 @@ function startLab(exit) {
     zeigeDet(b.classList.contains("dt-x") ? null : b.dataset.tab);
   });
   $2("lb-det").onclick = () => zeigeDet(detBox.classList.contains("hidden") ? det.tab : null);
-  const kasten = new Kasten2D($2("labkasten"), () => sim2, spannung, zieheDort);
-  const notruf = new Notruf2D($2("labnotruf"), () => sim2, meldung, zieheDort);
+  const kasten = new Kasten2D($2("labkasten"), () => sim2, () => brille, spannung, zieheDort);
+  const notruf = new Notruf2D($2("labnotruf"), () => sim2, () => brille, meldung, zieheDort);
   $2("lb-kasten").onclick = () => {
     notruf.zu();
     if (kasten.offen) kasten.zu();
@@ -9178,7 +9361,7 @@ function startLab(exit) {
     zoomAt(e.clientX, e.clientY, e.deltaY > 0 ? 1.15 : 1 / 1.15);
   }, { passive: false });
   const ptr = /* @__PURE__ */ new Map();
-  const holds = /* @__PURE__ */ new Map(), gerastet = /* @__PURE__ */ new Set();
+  const holds = /* @__PURE__ */ new Map();
   let moved = false, pinch = 0, downEl = null;
   const ziel = (e) => e.target.closest("[data-act],[data-id],[data-net],[data-deckel],[data-tip]");
   const holdDev = (el) => {
@@ -9193,16 +9376,14 @@ function startLab(exit) {
     }
     const el = ziel(e), d = holdDev(el);
     if (d) {
-      if (e.ctrlKey || gerastet.has(d)) {
-        const an = !gerastet.has(d);
-        an ? gerastet.add(d) : gerastet.delete(d);
-        d.hold(sim2, an);
-        meldung(`${d.id} ${an ? "eingerastet (Strg+Klick)" : "losgelassen"}`);
-      } else {
+      if (!e.ctrlKey) {
         holds.set(e.pointerId, d);
         d.hold(sim2, true);
-        zeigeInfo(el);
-      }
+      } else if (!strgHalten(d, () => d.hold(sim2, true), () => {
+        d.hold(sim2, false);
+        neuRechnen();
+      })) meldung("Mit Strg höchstens zwei Taster gleichzeitig.");
+      zeigeInfo(el);
       neuRechnen();
       return;
     }
@@ -9243,7 +9424,7 @@ function startLab(exit) {
     const h = holds.get(e.pointerId);
     if (h) {
       holds.delete(e.pointerId);
-      if (!gerastet.has(h)) h.hold(sim2, false);
+      h.hold(sim2, false);
       neuRechnen();
       return;
     }
@@ -9312,7 +9493,7 @@ function startLab(exit) {
         return ((_a4 = NETZE.get(n)) == null ? void 0 : _a4.art) !== "PE" && ((_b3 = NETZE.get(n)) == null ? void 0 : _b3.art) !== "N" && ((_c2 = NETZE.get(n)) == null ? void 0 : _c2.art) !== "GND";
       });
       const sp = ein.length ? `<br>Eingang: ${ein.some((n) => liveNetze(sim2).has(n)) ? '<span class="ok">Spannung da</span>' : '<span class="no">0 V</span>'}` : "";
-      return `<b>${d.name}</b>${z ? `<br>Zustand: ${z}` : ""}${sp}${d.zweck ? `<br><small>${d.zweck}</small>` : ""}${d.click || d.hold ? '<br><small class="hint">' + (d.hold ? "gedrückt halten (Handy: mit zwei Fingern zwei Taster; PC: Strg+Klick rastet ein)" : "Klick = schalten") + "</small>" : ""}`;
+      return `<b>${d.name}</b>${z ? `<br>Zustand: ${z}` : ""}${sp}${d.zweck ? `<br><small>${d.zweck}</small>` : ""}${d.click || d.hold ? '<br><small class="hint">' + (d.hold ? "gedrückt halten (Handy: mit zwei Fingern zwei Taster; PC: Strg halten und klicken, höchstens zwei)" : "Klick = schalten") + "</small>" : ""}`;
     }
     return ((_c = el.closest("[data-tip]")) == null ? void 0 : _c.dataset.tip) ?? "";
   }
@@ -9382,9 +9563,6 @@ function startLab(exit) {
     schwebt = null;
     spurT = 0;
     zeichneSpur();
-    if (d) {
-      root.classList.remove("side-off");
-    }
   }
   function klick2(el, e) {
     var _a3, _b2, _c;
@@ -9478,6 +9656,8 @@ function startLab(exit) {
       svg.style.cursor = "";
       halte(null);
     }
+    kasten.brilleNeu();
+    notruf.brilleNeu();
   };
   $2("lb-brille").onclick = () => setBrille(!brille);
   $2("lb-netz").onclick = () => {
@@ -9510,6 +9690,7 @@ function startLab(exit) {
   const szenSel = $2("lb-szen");
   szenSel.onchange = () => neu(szenSel.value);
   function neu(id) {
+    strgLos();
     sim2 = S = new Sim();
     fst2 = new Fst(sim2);
     ablauf2 = null;
@@ -9522,7 +9703,6 @@ function startLab(exit) {
     gezogen.clear();
     kasten.stecken();
     notruf.stecken();
-    gerastet.clear();
     holds.clear();
     const p = PRUEFUNGEN.find((x) => x.id === id), st = STOERUNGEN.find((x) => x.id === id);
     if (p) {
@@ -9540,15 +9720,13 @@ function startLab(exit) {
   }
   $2("labprsec").classList.add("hidden");
   const onKey = (e) => {
-    if (e.code === "KeyB" && !(e.target instanceof HTMLInputElement)) setBrille(!brille);
-    if (e.key === "Control") fst2.releaseAll();
+    if (e.code === "KeyB" && !e.repeat && !(e.target instanceof HTMLInputElement)) setBrille(!brille);
   };
   addEventListener("keydown", onKey);
-  addEventListener("keyup", onKey);
   $2("lb-exit").onclick = () => {
     cancelAnimationFrame(raf);
     removeEventListener("keydown", onKey);
-    removeEventListener("keyup", onKey);
+    strgLos();
     root.remove();
     exit();
   };
@@ -9564,8 +9742,7 @@ function startLab(exit) {
     if (!k2) return;
     e.preventDefault();
     if (e.ctrlKey) {
-      if (fst2.down.has(k2)) fst2.release(k2);
-      else fst2.press(k2);
+      if (!strgTaste(fst2, k2)) meldung("Mit Strg höchstens zwei Tasten gleichzeitig.");
       return;
     }
     if (fst2.down.size && !fingers2.size) fst2.releaseAll();
@@ -13236,8 +13413,8 @@ class World {
         for (let r = 0; r < rows2; r++) for (let k2 = 0; k2 < 3; k2++) q.fillRect(6 + k2 * 13, 6 + r * (h * 1e3 - 8) / rows2, 9, 5);
       })
     });
-    const oben = schlitze(40, 0.6), unten = schlitze(16, 0.22);
-    for (const sgn of [1, -1]) for (const x of [CX - DOOR_W / 2 - 0.0225, CX + DOOR_W / 2 + 0.0225]) for (const [m, y, h] of [[oben, 1.75, 0.6], [unten, 0.24, 0.22]]) {
+    const oben = schlitze(40, 0.6), unten2 = schlitze(16, 0.22);
+    for (const sgn of [1, -1]) for (const x of [CX - DOOR_W / 2 - 0.0225, CX + DOOR_W / 2 + 0.0225]) for (const [m, y, h] of [[oben, 1.75, 0.6], [unten2, 0.24, 0.22]]) {
       const o = new THREE.Mesh(new THREE.PlaneGeometry(0.03, h), m);
       o.position.set(x, y, sgn * (D / 2 - 0.0405));
       o.rotation.y = sgn > 0 ? Math.PI : 0;
@@ -14169,14 +14346,14 @@ class World {
       mg.add(o);
       this.cyl(mg, M$1.galv, 0.84, TOP - 4e-3, z, 0.022, 8e-3, "y", 16);
     }
-    const kabel2 = (p, r, c) => {
+    const kabel = (p, r, c) => {
       const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p.map((q) => V3(q[0], q[1], q[2]))), 48, r, 6, false), c < 0 ? gnGe() : new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
       mg.add(m);
     };
-    kabel2([[SH_X, my + 0.02, -0.61], [0.76, my + 0.2, -0.6], [0.93, 19.46, -0.3], [0.93, 19.46, 0.3], [0.93, 19.42, 0.62], [0.952, 19.3, 0.88], [0.952, 18.9, 0.92], [0.952, 18.66, 0.93], [0.952, 18.62, 0.955]], 45e-4, 7323450);
-    kabel2([[SH_X - 0.05, my + 0.16, -0.52], [0.73, my + 0.24, -0.5], [0.94, 19.45, -0.25], [0.94, 19.45, 0.3], [0.943, 19.4, 0.66], [0.943, 19.28, 0.89], [0.943, 18.9, 0.917], [0.943, 18.66, 0.927], [0.943, 18.62, 0.955]], 4e-3, 10132896);
-    kabel2([[SH_X, my + 0.19, -0.36], [0.78, 19.45, -0.3], [0.92, 19.44, -0.1], [0.92, 19.42, 0.58], [0.944, 19.3, 0.88], [0.944, 18.9, 0.93], [0.944, 18.66, 0.932], [0.944, 18.62, 0.955]], 7e-3, 14181418);
-    kabel2([[SH_X + 0.05, my + 0.13, -0.34], [SH_X + 0.12, my + 0.1, -0.24], [0.88, my - 0.05, -0.16], [0.89, bt - 0.02, -0.15]], 35e-4, -1);
+    kabel([[SH_X, my + 0.02, -0.61], [0.76, my + 0.2, -0.6], [0.93, 19.46, -0.3], [0.93, 19.46, 0.3], [0.93, 19.42, 0.62], [0.952, 19.3, 0.88], [0.952, 18.9, 0.92], [0.952, 18.66, 0.93], [0.952, 18.62, 0.955]], 45e-4, 7323450);
+    kabel([[SH_X - 0.05, my + 0.16, -0.52], [0.73, my + 0.24, -0.5], [0.94, 19.45, -0.25], [0.94, 19.45, 0.3], [0.943, 19.4, 0.66], [0.943, 19.28, 0.89], [0.943, 18.9, 0.917], [0.943, 18.66, 0.927], [0.943, 18.62, 0.955]], 4e-3, 10132896);
+    kabel([[SH_X, my + 0.19, -0.36], [0.78, 19.45, -0.3], [0.92, 19.44, -0.1], [0.92, 19.42, 0.58], [0.944, 19.3, 0.88], [0.944, 18.9, 0.93], [0.944, 18.66, 0.932], [0.944, 18.62, 0.955]], 7e-3, 14181418);
+    kabel([[SH_X + 0.05, my + 0.13, -0.34], [SH_X + 0.12, my + 0.1, -0.24], [0.88, my - 0.05, -0.16], [0.89, bt - 0.02, -0.15]], 35e-4, -1);
     verschmelzen(mg);
     this.hit(mg, { label: "Treibwerk", info: () => motorInfo() });
     this.box(s, M$1.blue, ROPE_L - 0.015, TOP - 0.28, CAR_RZ + 0.03, 0.15, 0.06, 0.36);
@@ -16748,7 +16925,7 @@ class VR {
     const alle2 = teile.join("|");
     if (alle2 === this.uhrAlt) return;
     this.uhrAlt = alle2;
-    const { g, tex: tex2 } = u, rand = 18, unten = UH - 96;
+    const { g, tex: tex2 } = u, rand = 18, unten2 = UH - 96;
     let y = rand;
     g.fillStyle = "#10161d";
     g.fillRect(0, 0, UW, UH);
@@ -16759,7 +16936,7 @@ class VR {
       g.font = font;
       g.fillStyle = farbe2;
       for (const z of zeilen(g, s, UW - 2 * rand)) {
-        if (y + zh > unten) return;
+        if (y + zh > unten2) return;
         g.fillText(z, rand, y += zh);
       }
       y += 8;
@@ -16771,7 +16948,7 @@ class VR {
     if (teile[4]) block(teile[4], "19px sans-serif", "#c8d0d8", 23);
     g.font = "17px sans-serif";
     g.fillStyle = "#8fa3b6";
-    y = unten;
+    y = unten2;
     for (const z of ["Abzug: Werkzeug · Griff: Hand (halten = Taster)", "A: Messgerät · B: Brücke · X: Brille · Y: Stopper", "Am Bein greifen: rechts Dreikant, links Lampe", "Stick vor: Teleport · seitlich: drehen · drücken: Fehler"]) g.fillText(z, rand, y += 22);
     tex2.needsUpdate = true;
   }
@@ -17782,21 +17959,31 @@ addEventListener("keydown", (e) => {
   if (e.code === "KeyM") toast(umschalten$1() ? "Ton aus (M)" : "Ton an (M)");
   if (e.code === "KeyQ") klemmeTaste(true);
   if (e.code === "KeyI") klemmeTaste(false);
-  if (!player.free && (e.code === "ControlLeft" || e.code === "ControlRight")) player.soll = player.soll === 1 ? 0 : 1;
+  if (!player.free && (e.code === "ControlLeft" || e.code === "ControlRight")) hockeWartet = true;
   if (!player.free && e.code === "KeyC") player.soll = player.soll === 2 ? 0 : 2;
   if (e.code === "KeyE") useHand(true);
 });
 addEventListener("beforeunload", (e) => {
   if (state !== "menu") e.preventDefault();
 });
-function loslassen() {
+function handLos() {
   const h = holding;
   holding = null;
   h == null ? void 0 : h.hold(false);
 }
+function loslassen() {
+  handLos();
+  strgLos();
+}
 addEventListener("blur", loslassen);
 addEventListener("keyup", (e) => {
-  if (e.code === "KeyE") loslassen();
+  if (e.code === "KeyE") handLos();
+});
+let hockeWartet = false;
+addEventListener("keyup", (e) => {
+  if (e.code !== "ControlLeft" && e.code !== "ControlRight") return;
+  if (hockeWartet && state === "play" && !player.free && !strgWurdeBenutzt()) player.soll = player.soll === 1 ? 0 : 1;
+  hockeWartet = false;
 });
 let zoom = false;
 canvas.addEventListener("mousedown", (e) => {
@@ -17810,7 +17997,7 @@ canvas.addEventListener("mousedown", (e) => {
 });
 addEventListener("mouseup", (e) => {
   if (e.button === 2) zoom = false;
-  else loslassen();
+  else handLos();
 });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 const isTouch = () => document.body.classList.contains("touch");
@@ -17917,7 +18104,7 @@ const btnUp = (e) => {
   b.classList.remove("down");
   if (b.dataset.t === "jump") player.keys.delete("Space");
   if (b.dataset.t === "crouch") player.keys.delete("ControlLeft");
-  if (b.dataset.t === "tool" || b.dataset.t === "use") loslassen();
+  if (b.dataset.t === "tool" || b.dataset.t === "use") handLos();
 };
 $("tbtns").addEventListener("pointerup", btnUp);
 $("tbtns").addEventListener("pointercancel", btnUp);
@@ -17940,7 +18127,7 @@ function vrTasten() {
   if (state !== "play") return;
   if (vr.gedrueckt("right", 0)) useTool();
   if (vr.gedrueckt("right", 1) && !vr.inHand("right")) useHand(true);
-  if (vr.los("right", 0) || vr.los("right", 1)) loslassen();
+  if (vr.los("right", 0) || vr.los("right", 1)) handLos();
   if (vr.gedrueckt("right", 4)) selectTool(tool === 1 ? 0 : 1);
   if (vr.gedrueckt("right", 5)) selectTool(tool === 2 ? 0 : 2);
   if (vr.gedrueckt("left", 5)) selectTool(tool === 6 ? 7 : tool === 7 ? 0 : 6);
@@ -18022,9 +18209,14 @@ function useHand(fromKey) {
   if (!a) return;
   const h = a.hit;
   if (h.hold) {
-    h.hold(true);
-    holding = h;
-    klick();
+    if (!strgUnten()) {
+      h.hold(true);
+      holding = h;
+      klick();
+    } else if (!strgHalten(h.hold, () => {
+      h.hold(true);
+      klick();
+    }, () => h.hold(false))) toast("Mit Strg höchstens zwei Taster gleichzeitig.");
     return;
   }
   if (h.door !== void 0) return doorFromShaft(h.door);
@@ -18383,8 +18575,7 @@ fstc.addEventListener("pointerdown", (e) => {
   if (!k2 || state !== "fst" || e.button !== 0) return;
   e.preventDefault();
   if (e.ctrlKey) {
-    if (f2.down.has(k2)) f2.release(k2);
-    else f2.press(k2);
+    if (!strgTaste(f2, k2)) toast("Mit Strg höchstens zwei Tasten gleichzeitig.");
     return;
   }
   if (f2.down.size && !fingers.size) f2.releaseAll();
@@ -18413,9 +18604,6 @@ fstc.addEventListener("pointermove", (e) => {
 fstc.addEventListener("pointerleave", () => {
   fstHover = null;
   $("fstkey").textContent = "";
-});
-addEventListener("keyup", (e) => {
-  if (e.key === "Control" && state === "fst") world.fst.releaseAll();
 });
 addEventListener("blur", () => {
   zoom = false;
@@ -18539,7 +18727,7 @@ function menu() {
     <p class="pc-only"><small>WASD laufen, Maus umsehen, E benutzen (Taster: halten), Linksklick = Werkzeug.
     1 Hand, 2 Multimeter, 3 Brückenkabel, 4 Dreikantschlüssel, 5 Stromfluss-Tester, 6 Bauteil-Scanner (5+6 nur mit Brille, Taste B), 7 Türstopper (3 Stück, in die Nut der Schachttür, wo es gelb leuchtet: an den offenen Türblättern hält er sie offen, an der Schließkante 5 cm Spalt, in Etage 00 von der Grube aus hinter das Türblatt, dann geht sie nicht mehr auf), 8 Aufkleber „Aufzug außer Betrieb“ (an einen Außenruf kleben, dann klebt er an allen Etagen und niemand ruft mehr). Abziehen mit der Hand (E).
     Rechte Maustaste halten = genau hinsehen (Zoom). Was du mit dem Werkzeug in der Hand bedienen kannst, leuchtet gelb, wenn das Fadenkreuz darauf zeigt.
-    Strg hocken (bleibt), C am Boden liegen, Leertaste springen, G Taschenlampe, M Ton an/aus, Q Ader an der Klemme abziehen, I wieder anklemmen, F FreeCam (Leertaste hoch, Strg runter, Shift langsam). Achtung: Die Anlage verhält sich wie in echt.</small></p></details></div>`;
+    Strg kurz drücken = hocken (bleibt), Strg halten und Taster anklicken = bleibt gedrückt (höchstens zwei), C am Boden liegen, Leertaste springen, G Taschenlampe, M Ton an/aus, Q Ader an der Klemme abziehen, I wieder anklemmen, F FreeCam (Leertaste hoch, Strg runter, Shift langsam). Achtung: Die Anlage verhält sich wie in echt.</small></p></details></div>`;
   const box2 = $("panel").querySelector(".box");
   [...box2.children, ...box2.querySelectorAll(".karten > *, .liste > *")].forEach((c, i) => c.style.setProperty("--i", String(i % 24)));
   box2.querySelectorAll("button, summary").forEach((el) => {

@@ -113,10 +113,12 @@ body.touch #flow { top: 56px; font-size: 9px; }
 #labbar input[type=range] { width: 90px; }
 #labmain { flex: 1; display: flex; min-height: 0; position: relative; }
 #labsvg { flex: 1; min-width: 0; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; background: #14191e; }
-#labside { width: 330px; overflow: auto; background: #181d23; border-left: 1px solid #333; padding: 8px 10px; }
-#labside .sec { margin-bottom: 12px; }
+#labside { width: 330px; overflow: auto; background: #181d23; border-left: 1px solid #333; padding: 8px 10px; display: flex; flex-direction: column; }
+#labside .sec { margin-bottom: 12px; flex: none; }
+/* Info füllt den freien Platz und rollt in sich: so springt das Bedienteil darunter nie */
+#labside .sec:first-child { flex: 1 0 180px; display: flex; flex-direction: column; }
 #labside h3 { margin: 4px 0 6px; font-size: 14px; color: #f2c200; }
-#labinfo { line-height: 1.45; }
+#labinfo { line-height: 1.45; flex: 1 1 0; min-height: 0; overflow: auto; }
 #labinfo small { color: #aab; }
 #labinfo ul { margin: 4px 0; padding-left: 18px; }
 #labfst { width: 100%; display: block; touch-action: none; border-radius: 4px; }
@@ -139,7 +141,7 @@ body.touch #flow { top: 56px; font-size: 9px; }
 #lab.side-off #labside { display: none; }
 #labbar .lb-ans { display: inline-flex; } #labbar .lb-ans button { border-radius: 0; margin-left: -1px; } #labbar .lb-ans button:first-child { border-radius: 6px 0 0 6px; } #labbar .lb-ans button:last-child { border-radius: 0 6px 6px 0; }
 @media (max-width: 1000px) {
-  #lab.side-off #labside { display: block; }
+  #lab.side-off #labside { display: flex; }
   #labside { position: absolute; right: 0; top: 0; bottom: 0; width: min(330px, 80vw); z-index: 2; transform: translateX(100%); transition: transform .2s; }
   #lab.side-on #labside { transform: none; }
   #labbar { gap: 4px; padding: 4px 6px; flex-wrap: nowrap; overflow-x: auto; } #labbar > * { flex: none; }
@@ -163,7 +165,7 @@ body.touch #flow { top: 56px; font-size: 9px; }
 .gb-pl { fill: #1b1b1b; } .gb-s { fill: #e8c000; stroke: #7a6500; stroke-width: 1.5; } .flieh { fill: #b02020; } .gb-deckel { fill: none; stroke: #c9cdd1; stroke-width: 3; }
 .sperr { fill: #8a3a20; transition: transform .2s; } .stoessel { fill: #c9cdd1; transition: transform .1s; } .feder { fill: none; stroke: #222; stroke-width: 1.4; }
 .gbseil { stroke: #b8b8b8; stroke-width: 1.4; } .arm { stroke: #2b62b8; stroke-width: 4; } .gewicht { fill: #2b62b8; stroke: #123; }
-.hk-schelle { fill: #ef7d1a; } .hkj { fill: none; stroke: #111; stroke-width: 26; stroke-linejoin: round; opacity: .92; }
+.hk-schelle { fill: #ef7d1a; } .hkj { fill: none; stroke: #111; stroke-width: 9; stroke-linejoin: round; opacity: .92; }
 .zarge { fill: none; stroke: #9aa0a6; stroke-width: 3; } .ldB .zarge { stroke-dasharray: 5 4; stroke: #6a7076; }
 .blatt { fill: #b7bcc2; fill-opacity: .55; stroke: #6a7076; stroke-width: 1; } .ldB .blatt { fill: none; stroke-dasharray: 4 3; }
 .dreikant { fill: #c9cdd1; stroke: #333; cursor: pointer; } .ruf-p { fill: #c9cdd1; } .ruf { fill: #555; cursor: pointer; } .ruf.an { fill: #ffe14a; }
@@ -254,17 +256,18 @@ body.touch #flow { top: 56px; font-size: 9px; }
 .kk-bild { flex: 1; min-height: 0; overflow: auto; } .kk-bild svg { display: block; width: 100%; height: 100%; }
 #labkasten.gross .kk-bild svg, #labnotruf.gross .kk-bild svg { width: 260%; height: 260%; }
 @media (max-width: 500px) { .kk-kopf { gap: 5px; padding: 5px 6px; } .kk-kopf b { font-size: 12px; min-width: 0; } .kk-kopf button { padding: 6px 7px; font-size: 12px; } }
-.kk-info { max-height: 34%; overflow: auto; padding: 6px 10px; border-top: 1px solid #333; font-size: 13px; line-height: 1.45; }
+.kk-info { flex: none; height: min(140px, 34%); overflow: auto; padding: 6px 10px; border-top: 1px solid #333; font-size: 13px; line-height: 1.45; }
 .kk-boden { fill: #93a7c2; stroke: #1f4e8c; stroke-width: 8; } .kk-pcb { fill: #1d6b38; } .kk-schiene { fill: #c9cdd1; }
 .kk-kl { fill: #c4c7c2; stroke: #555; stroke-width: .6; } .kk-kl.blau { fill: #4d8ae0; } .kk-kl.pe { fill: #6cb45a; } .kk-end { fill: #777; }
 .kk-k5 { fill: #2456b0; } .kk-nt { fill: #232323; } .kk-ta { fill: #222; } .kk-rel { fill: #151515; }
 .kk-st { fill: #3fae6c; stroke: #0d3; stroke-width: .5; } .kk-st.orange { fill: #e8761e; } .kk-st.hebel { fill: #b6b9b5; } .kk-st.stift, .kk-st.header { fill: #e8e8e2; }
 .kk-mantel { fill: none; stroke: #2b2d31; stroke-linejoin: round; opacity: .75; pointer-events: none; }
 .kk-a { fill: none; stroke-width: 2; stroke-linecap: round; pointer-events: none; } .kk-a.bahn { stroke-width: 1; opacity: .7; } .kk-a.gnye { stroke: #2f9a45; stroke-dasharray: 5 5; }
+.kk-kanal { fill: #b9bfc4; stroke: #6f777e; stroke-width: 1.5; } .kk-schlitz { fill: none; stroke: #6f777e; stroke-width: 7; stroke-dasharray: 3 7; pointer-events: none; }
 .kk-hit { fill: none; stroke: transparent; stroke-width: 7; pointer-events: stroke; cursor: pointer; }
 .kk-stift { fill: #ddd; stroke: #333; stroke-width: .8; cursor: pointer; }
 .kk-bild text { font: 700 8px 'Segoe UI', Arial, sans-serif; fill: #111; text-anchor: middle; pointer-events: none; }
-.kk-bild text.kk-nr { font-size: 7px; } .kk-bild text.kk-pin { font-size: 5.5px; fill: #fff; } .kk-bild text.kk-bez.w, .kk-bild text.kk-gross { fill: #fff; } .kk-bild text.kk-gross { font-size: 14px; } .kk-bild text.kk-kabel { fill: #cde; }
+.kk-bild text.kk-nr { font-size: 7px; } .kk-bild text.kk-pin { font-size: 5.5px; fill: #fff; } .kk-bild text.kk-bez.w, .kk-bild text.kk-gross { fill: #fff; } .kk-bild text.kk-gross { font-size: 14px; } .kk-bild text.kk-kabel { font-size: 12px; fill: #fff; }
 .kk-bild svg.spur .kk-a { opacity: .15; } .kk-bild svg.spur .kk-mantel { opacity: .35; }
 .kk-hl path { fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; stroke-width: 4; }
 .kk-hl .live { stroke: #ffe14a; stroke-dasharray: 9 6; animation: fluss .6s linear infinite; filter: drop-shadow(0 0 4px #ffb800); }
@@ -278,7 +281,7 @@ body.touch #flow { top: 56px; font-size: 9px; }
 .nr-bild { background: #3a4049; }
 .nr-feld { fill: #2a3038; stroke: #6a727c; } .nr-dose { fill: #d8d8d2; } .nr-gw { fill: #1d5a33; stroke: #d8d8d2; stroke-width: 10; } .nr-nrt { fill: #8d949c; stroke: #c9cdd1; stroke-width: 3; }
 .nr-bau { fill: #565d66; stroke: #aaa; } .nr-netzteil { fill: #222; } .nr-funk { fill: #9a9ea4; } .nr-f1 { fill: #c9a64b; } .nr-x { fill: #111; } .nr-klemme { fill: #2f8a4c; } .nr-kl { fill: #c4c7c2; stroke: #333; }
-.nr-mantel { fill: none; stroke: #222; stroke-width: 2; stroke-dasharray: 10 6; }
+.nr-mantel { fill: #23272d; stroke: #111; stroke-width: 2; }
 .nr-a { fill: none; stroke-width: 3; stroke-linejoin: round; pointer-events: none; }
 .nr-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
 .kk-bild svg.spur .nr-a { opacity: .18; }
