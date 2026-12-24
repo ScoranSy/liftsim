@@ -75,7 +75,7 @@ function kette$2() {
 }
 const LEDS = ["FKNHLT", "NHLT", "TKC", "TKB", "TKA", "SPA", "SPB", "SKZU"];
 const FELDER = ["tuer", "buendig", "fz", "bs", "v", "p", "pd"];
-const notrufMeldung = (r) => r === "gefiltert" ? "Kein Notruf: Die Kabine steht mit ganz offener Tür in der Haltestelle (Notruffilter, man kann aussteigen)." : r === "tot" ? "Keine Reaktion: Die Sprechstelle hat keine Spannung." : r === "laeuft" ? "Der Notruf läuft schon." : "Notruf abgesetzt: Das gelbe Symbol leuchtet, die Sprechstelle wählt die Notrufzentrale …";
+const notrufMeldung = (r) => r === "gefiltert" ? "Kein Notruf: Die Kabine steht mit ganz offener Tür in der Haltestelle (Notruffilter, man kann aussteigen)." : r === "tot" ? "Keine Reaktion: Taster oder Sprechstelle ohne Verbindung oder ohne Spannung." : r === "laeuft" ? "Der Notruf läuft schon." : "Notruf abgesetzt: Das gelbe Symbol leuchtet, die Sprechstelle wählt die Notrufzentrale …";
 const zentraleText = (von) => von === "dach" || von === "grube" ? `Alhamdan Notrufzentrale, guten Tag. Wir sehen einen Notruf ${von === "dach" ? "vom Fahrkorbdach" : "aus der Schachtgrube"}, Aufzug Alhamdan-Haus. Ist das ein Probenotruf? Danke, die Prüfung ist eingetragen.` : "Alhamdan Notrufzentrale, guten Tag. Wir haben Ihren Notruf erhalten. Bitte bleiben Sie ruhig in der Kabine, ein Techniker ist unterwegs.";
 const _Sim = class _Sim {
   constructor() {
@@ -99,6 +99,8 @@ const _Sim = class _Sim {
     // umgesteckte Ader verbindet zwei Messpunkte
     __publicField(this, "ab", /* @__PURE__ */ new Set());
     // unterbrochene Netze (Netzliste circuits.ts)
+    __publicField(this, "gezogen", /* @__PURE__ */ new Set());
+    // 2D: in Kasten oder Notruf abgezogene Adern, '<Ansicht>:<Netz oder NR.…>'
     __publicField(this, "adernLos", 0);
     // Aderenden, die nicht mehr an ihrem Platz stecken
     __publicField(this, "carY", floorY(2));
@@ -340,10 +342,10 @@ const _Sim = class _Sim {
   }
   /** Gateway hat Netz: Stecker in X600, Lichteinspeisung über F9 */
   gsmNetz() {
-    return this.gsm.stecker && this.netz && this.sich.F9 && this.ok("LICHT.L", "LICHT.N", "L.F9", "N.F9");
+    return this.gsm.stecker && this.netz && this.sich.F9 && this.ok("LICHT.L", "LICHT.N", "L.F9", "N.F9", "NR.netz");
   }
   gsmAkkuOk() {
-    return this.gsm.akkuDran && !this.gsm.akkuAlt;
+    return this.gsm.akkuDran && !this.gsm.akkuAlt && this.ok("NR.akku");
   }
   /** Gateway läuft: am Netz oder auf Akku (Tiefentladeschutz bei 9,6 V = akku 0) */
   gsmAn() {
@@ -351,11 +353,11 @@ const _Sim = class _Sim {
   }
   /** im Mobilfunknetz eingebucht */
   gsmBereit() {
-    return this.gsmAn() && this.gsm.antenne && this.gsm.simKarte && this.gsm.an >= 20;
+    return this.gsmAn() && this.gsm.antenne && this.gsm.simKarte && this.gsm.an >= 20 && this.ok("NR.koax");
   }
   /** Alarmausgang meldet: Notruf nicht möglich oder Akku defekt */
   gsmAlarm() {
-    return !this.gsmBereit() || !this.gsmAkkuOk();
+    return !this.gsmBereit() || !this.gsmAkkuOk() || !this.ok("NR.alarm");
   }
   /** POWER-LED des Gateways */
   gsmPower() {
@@ -405,7 +407,7 @@ const _Sim = class _Sim {
       this.filterT = this.t;
       return "gefiltert";
     }
-    if (!this.nrtAn()) return "tot";
+    if (!this.nrtAn() || !this.ok(`NR.${von}`)) return "tot";
     if (this.notruf.phase === "wahl" || this.notruf.phase === "spricht") return "laeuft";
     this.notruf = { phase: "wahl", t: this.t, versuch: 1, von };
     this.addLog("Notruf");
@@ -698,7 +700,7 @@ const _Sim = class _Sim {
     }
     const nr = this.notruf;
     if ((nr.phase === "wahl" || nr.phase === "spricht") && !this.nrtAn()) nr.phase = "aus";
-    if (nr.phase === "wahl" && this.t - nr.t >= 6 && this.gsmBereit()) {
+    if (nr.phase === "wahl" && this.t - nr.t >= 6 && this.gsmBereit() && this.ok("NR.nrt")) {
       nr.phase = "spricht";
       nr.t = this.t;
       this.gespraeche++;
@@ -6908,11 +6910,16 @@ function auswerten(w, s) {
     }
   }
   for (const f2 of kurzschluss) f2(s);
+  for (const g of s.gezogen) {
+    const n = g.slice(g.indexOf(":") + 1);
+    if (n.startsWith("SK.")) offen.add(+n.slice(3));
+    else ab2.add(n);
+  }
   s.offen = offen;
   s.ab = ab2;
   s.drahtBr = drahtBr;
   w.schrank.tot = tot;
-  s.adernLos = ds.reduce((a, d) => a + (verlegt(d, "a") || verlegt(d, "b") ? 1 : 0), 0);
+  s.adernLos = ds.reduce((a, d) => a + (verlegt(d, "a") || verlegt(d, "b") ? 1 : 0), 0) + s.gezogen.size;
   return fiel;
 }
 const bild = (s) => ({ offen: new Set(s.offen), kurz: kurzschluss.length, br: s.drahtBr.length, L: s.live(), on: s.on(), licht: s.carLight(), schacht: s.schachtLicht(), tuer: s.antrieb(), fahrt: s.antriebOk(), usv: s.usvOut(), usvEin: s.usvIn(), netz: s.k1002() });
@@ -6938,6 +6945,13 @@ const unterschied = (s, v, n) => {
   if (v.usv !== n.usv) t2.push(n.usv ? "Die USV liefert wieder Strom." : "Der USV-Ausgang hat keine Spannung mehr.");
   return t2;
 };
+function ziehen(w, s, name2, ab2) {
+  const vor = bild(s);
+  if (ab2) s.gezogen.add(name2);
+  else s.gezogen.delete(name2);
+  auswerten(w, s);
+  return unterschied(s, vor, bild(s)).join(" ") || (ab2 ? "Im Moment keine Wirkung: es fällt erst auf, wenn dieser Abzweig gebraucht wird." : "Ader wieder angeklemmt.");
+}
 function aendern(w, s, d, e, x) {
   var _a3;
   const vor = bild(s);
@@ -7053,12 +7067,15 @@ const zeile = (id) => {
 };
 const kurz$1 = (id) => id.startsWith("W:") ? id.slice(2) : id.replace(/^K\.(.+?)[LR]$/, "-X200.$1");
 class Kasten2D {
-  constructor(root, sim2, spannung2) {
+  constructor(root, sim2, spannung2, zieh) {
     __publicField(this, "adern", kastenAdern());
     __publicField(this, "stifte", anschluesse());
     __publicField(this, "leitungen", kabel());
     __publicField(this, "fest", null);
     __publicField(this, "schwebt", null);
+    __publicField(this, "los", /* @__PURE__ */ new Set());
+    __publicField(this, "zieh");
+    // abgezogene Adern
     __publicField(this, "svg");
     __publicField(this, "info");
     __publicField(this, "stand", "");
@@ -7068,6 +7085,7 @@ class Kasten2D {
     this.root = root;
     this.sim = sim2;
     this.spannung = spannung2;
+    this.zieh = zieh;
     root.innerHTML = `<div class="kk-kopf"><b>Inspektionskasten auf dem Kabinendach (A20)</b><button class="kk-deckel">Deckel drauf</button><button class="kk-zoom">🔍 Zoom</button><button class="kk-x" title="Schließen">✕</button></div><div class="kk-bild"><svg viewBox="0 0 ${(X1 - X0$1) * M$2 + 2 * RAND$1} ${(Z1 - Z0) * M$2 + 2 * RAND$1}">${this.zeichnung()}</svg></div><div class="kk-info"></div>`;
     this.svg = root.querySelector("svg");
     this.info = root.querySelector(".kk-info");
@@ -7075,6 +7093,9 @@ class Kasten2D {
     q(".kk-x").onclick = () => this.zu();
     q(".kk-zoom").onclick = () => root.classList.toggle("gross");
     q(".kk-deckel").onclick = () => this.deckel(!this.svg.classList.contains("zu"));
+    this.info.addEventListener("click", (e) => {
+      if (e.target.closest(".zieh") && this.fest !== null) this.schalte(this.fest);
+    });
     this.svg.addEventListener("pointermove", (e) => {
       if (e.pointerType === "mouse") this.zeigen(e.target);
     });
@@ -7106,6 +7127,41 @@ class Kasten2D {
     this.stand = "";
     this.neu();
     this.root.querySelector(".kk-deckel").textContent = zu ? "Deckel abnehmen" : "Deckel drauf";
+  }
+  /** Ader abziehen oder wieder anklemmen: das Netz ist unterbrochen, wenn ihre Enden sonst nicht mehr verbunden sind */
+  schalte(i) {
+    var _a3;
+    const x = this.adern[i];
+    if (this.los.has(i)) this.los.delete(i);
+    else this.los.add(i);
+    (_a3 = this.svg.querySelector(`.kk-a[data-i="${i}"]`)) == null ? void 0 : _a3.classList.toggle("los", this.los.has(i));
+    const getrennt = [...this.los].some((j) => {
+      const y = this.adern[j];
+      if (y.net !== x.net) return false;
+      const da = /* @__PURE__ */ new Set([y.a]), q = [y.a];
+      while (q.length) {
+        const k2 = q.pop();
+        this.adern.forEach((z, n) => {
+          if (z.net === x.net && !this.los.has(n) && (z.a === k2 || z.b === k2)) {
+            const m = z.a === k2 ? z.b : z.a;
+            if (!da.has(m)) {
+              da.add(m);
+              q.push(m);
+            }
+          }
+        });
+      }
+      return !da.has(y.b);
+    });
+    this.zieh(`kk:${x.net}`, getrennt);
+    this.stand = "";
+    this.neu();
+  }
+  /** neue Anlage: alles steckt wieder */
+  stecken() {
+    this.los.clear();
+    this.stand = "";
+    for (const p of this.svg.querySelectorAll(".kk-a.los")) p.classList.remove("los");
   }
   /** Zeiger über Ader, Anschluss oder Stecker: Info zeigen, bei einer Ader ihren Weg */
   zeigen(el) {
@@ -7141,7 +7197,7 @@ class Kasten2D {
       }
       return;
     }
-    const x = this.adern[i], s = this.sim(), L = liveNetze(s), an = !!x.net && L.has(x.net), stand = `${i}${an}`;
+    const x = this.adern[i], s = this.sim(), L = liveNetze(s), an = !!x.net && L.has(x.net) && !this.los.has(i), stand = `${i}${an}${this.fest}${this.los.has(i)}`;
     if (stand === this.stand) return;
     this.stand = stand;
     this.svg.classList.add("spur");
@@ -7153,7 +7209,8 @@ class Kasten2D {
       const sp = spur(s, x.net);
       kette2 = `<div class="chips"><span class="chip q">${sp.quelle}</span>${sp.ueber.map((u, j) => `<span class="pf">➜</span><span class="chip b ${L.has(sp.weg[j + 1]) ? "zu" : "auf"}">${u}</span>`).join("")}</div>`;
     }
-    this.info.innerHTML = `${ende(x.a)} → ${ende(x.b)}<br>${k2 ? `<small>${k2.name}</small><br>` : ""}` + (n ? `<b>${n.name}</b> · ${this.spannung(s, n, an)}${kette2}` : "<small>Signalader (steht nicht in der Netzliste).</small>");
+    const knopf = i !== this.fest ? "" : x.art === "bahn" ? "<br><small>Leiterbahn auf der Platine: lässt sich nicht abziehen.</small>" : !x.net ? "<br><small>Signalader: hier nicht als Fehler einbaubar.</small>" : `<br><button class="zieh">${this.los.has(i) ? "🔌 Ader wieder anklemmen" : "✂ Ader abziehen"}</button>`;
+    this.info.innerHTML = `${ende(x.a)} → ${ende(x.b)}${knopf}<br>${k2 ? `<small>${k2.name}</small><br>` : ""}` + (n ? `<b>${n.name}</b> · ${this.spannung(s, n, an)}${kette2}` : "<small>Signalader (steht nicht in der Netzliste).</small>");
   }
   pfad(i) {
     const x = this.adern[i];
@@ -7203,7 +7260,7 @@ class Kasten2D {
     this.adern.forEach((a2, i) => {
       if (a2.art === "durch") return;
       const d2 = this.pfad(i);
-      s += `<path d="${d2}" class="kk-a ${a2.art}" style="stroke:${a2.art === "bahn" ? "#d9b44a" : FARBE[a2.f]}"/>` + (a2.f === "gnye" && a2.art !== "bahn" ? `<path d="${d2}" class="kk-a gnye"/>` : "") + `<path d="${d2}" class="kk-hit" data-a="${i}"/>`;
+      s += `<path d="${d2}" data-i="${i}" class="kk-a ${a2.art}" style="stroke:${a2.art === "bahn" ? "#d9b44a" : FARBE[a2.f]}"/>` + (a2.f === "gnye" && a2.art !== "bahn" ? `<path d="${d2}" class="kk-a gnye"/>` : "") + `<path d="${d2}" class="kk-hit" data-a="${i}"/>`;
     });
     for (const [id, st] of this.stifte) {
       s += `<circle cx="${st.p[0]}" cy="${st.p[1]}" r="3" class="kk-stift" data-stift="${id}"/>`;
@@ -7237,14 +7294,45 @@ const NR_ADERN = [
   { kette: "Kabinen-Notruftaster (Tableau) → Fahrkorbsteuerung → Sprechstelle", f: "#e5c21a", p: "M910 490H858V310H905", an: (s) => s.nrtAn() },
   { kette: "Notruftaster Schachtgrube S24 → -X40.6 → Hängekabel → -X30.13 → Sprechstelle", f: "#7a4a9e", p: "M915 606H210V420H150", p2: "M150 420H224V642H652V350H830V330H905", an: (s) => s.nrtAn() },
   { kette: "Notruftaster Schachtgrube S24 → -X40.7 (Gegenader; ihr weiterer Weg steht nicht im Klemmenplan)", f: "#7a4a9e", p: "M915 616H180V450H150", an: (s) => s.nrtAn() },
-  { kette: "Koaxkabel: Funkmodul → FME-Buchse → Stabantenne", f: "#2b2d31", p: "M560 190V150H640V60", an: (s) => s.gsmBereit() }
+  { ab: ["NR.koax", "Antennenkabel ab: kein Empfang, GSM blinkt. Nach 30 s öffnet der Alarmkontakt."], kette: "Koaxkabel: Funkmodul → FME-Buchse → Stabantenne", f: "#2b2d31", p: "M560 190V150H640V60", an: (s) => s.gsmBereit() }
 ];
+const NETZ_AB = ["NR.netz", "Netzteil ohne 230 V: das Gateway läuft auf Akku (POWER blinkt grün)."];
+const AKKU_AB = ["NR.akku", "Akku abgeklemmt: bei Stromausfall fällt das Gateway sofort aus. POWER rot, der Alarmkontakt öffnet."];
+const NRT_AB = ["NR.nrt", "Sprechleitung unterbrochen: die Sprechstelle wählt vergeblich, kein Notruf kommt an."];
+const MRT_AB = ["NR.mrt", "Das Telefon beim Schrank ist stumm. Der Notruf geht weiterhin raus."];
+const ALARM_AB = ["NR.alarm", "Die FST sieht den Alarmkontakt offen: nach 30 s Fernabschaltung."];
+const taste = (n) => [`NR.${n}`, "Dieser Notruftaster löst nichts mehr aus."];
+[
+  NETZ_AB,
+  NETZ_AB,
+  ["NR.pe", "Schutzleiter ab: alles läuft weiter, aber bei einem Isolationsfehler stünde das Gehäuse unter Spannung. Lebensgefährlich!"],
+  AKKU_AB,
+  AKKU_AB,
+  NRT_AB,
+  NRT_AB,
+  MRT_AB,
+  MRT_AB,
+  ALARM_AB,
+  ALARM_AB,
+  ["DC.G2", "24 V zur Sprechstelle unterbrochen: sie läuft nur noch auf ihrem Pufferakku."],
+  ["GND.G2", "0 V zur Sprechstelle unterbrochen: sie läuft nur noch auf ihrem Pufferakku."],
+  taste("dach"),
+  taste("dach"),
+  taste("kabine"),
+  taste("grube"),
+  taste("grube")
+].forEach((a, i) => {
+  NR_ADERN[i].ab = a;
+});
 const PHASE = { aus: "kein Notruf", wahl: "Sprechstelle wählt …", spricht: "Sprechverbindung zur Zentrale", gespeichert: "Notruf gespeichert (12 Versuche ohne Verbindung)" };
 class Notruf2D {
-  constructor(root, sim2, meldung) {
+  constructor(root, sim2, meldung, zieh) {
     __publicField(this, "root");
     __publicField(this, "sim");
     __publicField(this, "meldung");
+    __publicField(this, "los", /* @__PURE__ */ new Set());
+    __publicField(this, "zieh");
+    // abgezogene Adern
     __publicField(this, "fest", null);
     __publicField(this, "schwebt", null);
     __publicField(this, "stand", "");
@@ -7255,11 +7343,15 @@ class Notruf2D {
     this.root = root;
     this.sim = sim2;
     this.meldung = meldung;
+    this.zieh = zieh;
     root.innerHTML = `<div class="kk-kopf"><b>Notruf: Gateway B60, Sprechstelle, Taster</b><button class="kk-zoom">🔍 Zoom</button><button class="kk-x" title="Schließen">✕</button></div><div class="kk-bild nr-bild"><svg viewBox="0 0 1025 720">${zeichnung()}</svg></div><div class="kk-info"></div>`;
     this.svg = root.querySelector("svg");
     this.info = root.querySelector(".kk-info");
     root.querySelector(".kk-x").onclick = () => this.zu();
     root.querySelector(".kk-zoom").onclick = () => root.classList.toggle("gross");
+    this.info.addEventListener("click", (e) => {
+      if (e.target.closest(".zieh") && this.fest !== null) this.schalte(this.fest);
+    });
     const ader2 = (e) => {
       var _a3;
       const i = (_a3 = e.target.closest("[data-a]")) == null ? void 0 : _a3.dataset.a;
@@ -7273,7 +7365,7 @@ class Notruf2D {
     });
     this.svg.addEventListener("pointerleave", () => {
       this.schwebt = null;
-      this.los();
+      this.abbrechen();
       this.neu();
     });
     this.svg.addEventListener("click", (e) => {
@@ -7288,7 +7380,7 @@ class Notruf2D {
       if (!el) return;
       e.preventDefault();
       const von = el.dataset.halt, sek = von === "kabine" ? 5 : 3;
-      this.los();
+      this.abbrechen();
       el.classList.add("haelt");
       this.meldung(`Notruf: ${sek} Sekunden gedrückt halten …`);
       this.halt = { el, timer: setTimeout(() => {
@@ -7298,10 +7390,26 @@ class Notruf2D {
         this.neu();
       }, sek * 1e3) };
     });
-    for (const art of ["pointerup", "pointercancel"]) this.svg.addEventListener(art, () => this.los());
+    for (const art of ["pointerup", "pointercancel"]) this.svg.addEventListener(art, () => this.abbrechen());
     this.svg.addEventListener("contextmenu", (e) => e.preventDefault());
   }
-  los() {
+  schalte(i) {
+    const [name2, folge] = NR_ADERN[i].ab;
+    if (this.los.has(i)) this.los.delete(i);
+    else this.los.add(i);
+    for (const p of this.svg.querySelectorAll(`.nr-a[data-i="${i}"]`)) p.classList.toggle("los", this.los.has(i));
+    this.zieh(`nr:${name2}`, NR_ADERN.some((a, j) => this.los.has(j) && a.ab[0] === name2));
+    this.meldung(this.los.has(i) ? folge : "Ader wieder angeklemmt.");
+    this.stand = "";
+    this.neu();
+  }
+  /** neue Anlage: alles steckt wieder */
+  stecken() {
+    this.los.clear();
+    this.stand = "";
+    for (const p of this.svg.querySelectorAll(".nr-a.los")) p.classList.remove("los");
+  }
+  abbrechen() {
     if (!this.halt) return;
     clearTimeout(this.halt.timer);
     this.halt.el.classList.remove("haelt");
@@ -7315,7 +7423,7 @@ class Notruf2D {
     this.neu();
   }
   zu() {
-    this.los();
+    this.abbrechen();
     this.root.classList.add("hidden");
   }
   get offen() {
@@ -7329,13 +7437,13 @@ class Notruf2D {
       this.phase = nr.phase;
     }
     const live2 = NR_ADERN.map((a) => +a.an(s)).join(""), akku = !g.akkuDran ? "abgeklemmt" : g.akkuAlt ? "VERBRAUCHT" : `${Math.round(g.akku * 100)} %`;
-    const stand = [i, live2, g.stecker, g.akkuDran, g.simKarte, g.antenne, p, l, nr.phase, nr.versuch, s.fernAus, akku].join();
+    const stand = [i, this.fest, this.los.size, live2, g.stecker, g.akkuDran, g.simKarte, g.antenne, p, l, nr.phase, nr.versuch, s.fernAus, akku].join();
     if (stand === this.stand) return;
     this.stand = stand;
     const q = (sel) => this.svg.querySelector(sel);
     this.svg.classList.toggle("spur", i !== null);
     const x = i === null ? null : NR_ADERN[i];
-    q(".nr-hl").innerHTML = !x ? "" : [x.p, x.p2].filter(Boolean).map((p22) => `<path d="${p22}" class="${x.an(s) ? "live" : "dead"}"/>`).join("");
+    q(".nr-hl").innerHTML = !x ? "" : [x.p, x.p2].filter(Boolean).map((p22) => `<path d="${p22}" class="${x.an(s) && !this.los.has(i) ? "live" : "dead"}"/>`).join("");
     for (const [sel, an] of [[".nr-stecker", g.stecker], [".nr-akku", g.akkuDran], [".nr-sim", g.simKarte], [".nr-ant", g.antenne]]) q(sel).classList.toggle("ab", !an);
     q(".nr-power").setAttribute("class", `nr-led nr-power ${p}`);
     q(".nr-gsm").setAttribute("class", `nr-led nr-gsm ${l}`);
@@ -7343,7 +7451,7 @@ class Notruf2D {
     q(".nr-gruen").classList.toggle("an", nr.phase === "spricht");
     q(".nr-akkutext").textContent = `12 V 1,2 Ah · ${akku}`;
     const zustand = !s.gsmAn() ? "AUS (kein Netz, kein Akku)" : `${s.gsmNetz() ? "Netzbetrieb" : "AKKUBETRIEB"} · ${s.gsmBereit() ? "eingebucht, bereit" : "sucht das Mobilfunknetz"}`;
-    this.info.innerHTML = i !== null ? `<b>${NR_ADERN[i].kette}</b><br>${NR_ADERN[i].an(s) ? "in Betrieb" : NR_ADERN[i].still ?? "ohne Spannung oder unterbrochen"}` : `<b>Gateway:</b> ${zustand}<br><b>Alarmkontakt zur FST:</b> ${s.gsmAlarm() ? "OFFEN" : "geschlossen"}${s.fernAus ? " → <b>Fernabschaltung: Aufzug gesperrt</b>" : ""}<br><b>Notruf:</b> ${PHASE[nr.phase]}<br><small>Ader antippen: nur sie leuchtet. Netzstecker, Akku, SIM und Antenne antippen. Notruftaster gedrückt halten.</small>`;
+    this.info.innerHTML = i !== null ? `<b>${NR_ADERN[i].kette}</b><br>${this.los.has(i) ? "ABGEZOGEN" : NR_ADERN[i].an(s) ? "in Betrieb" : NR_ADERN[i].still ?? "ohne Spannung oder unterbrochen"}${i === this.fest ? `<br><button class="zieh">${this.los.has(i) ? "🔌 Ader wieder anklemmen" : "✂ Ader abziehen"}</button>` : ""}` : `<b>Gateway:</b> ${zustand}<br><b>Alarmkontakt zur FST:</b> ${s.gsmAlarm() ? "OFFEN" : "geschlossen"}${s.fernAus ? " → <b>Fernabschaltung: Aufzug gesperrt</b>" : ""}<br><b>Notruf:</b> ${PHASE[nr.phase]}<br><small>Ader antippen: nur sie leuchtet. Netzstecker, Akku, SIM und Antenne antippen. Notruftaster gedrückt halten.</small>`;
   }
 }
 function zeichnung() {
@@ -7354,7 +7462,7 @@ function zeichnung() {
   let s = r(10, 20, 186, 450, "nr-feld") + t2(100, 14, "Schaltschrank", "kopf") + r(232, 34, 90, 100, "nr-dose") + t2(277, 30, "Steckdose X600", "kopf") + r(240, 160, 390, 400, "nr-gw") + t2(435, 156, "Notruf-Gateway B60 (Deckel ab)", "kopf") + r(755, 110, 100, 330, "nr-feld") + t2(805, 104, "Inspektionskasten", "kopf") + r(905, 170, 85, 180, "nr-nrt") + t2(947, 164, "Sprechstelle FK-B60", "kopf") + t2(700, 712, "Hängekabel zum Fahrkorb", "kopf") + '<path d="M672 130V700M720 130V700" class="nr-mantel"/>';
   s += r(20, 46, 50, 70, "nr-bau") + t2(45, 40, "F9") + r(20, 196, 50, 50, "nr-bau") + t2(45, 190, "G2 (aus F21)") + r(560, 652, 90, 56, "nr-bau") + t2(605, 677, "Telefon", "w") + t2(605, 693, "Triebwerksraum", "w");
   s += r(262, 190, 84, 100, "nr-netzteil") + t2(304, 244, "Netzteil", "w") + t2(304, 260, "230/12 V", "w") + r(530, 186, 82, 66, "nr-funk") + t2(571, 224, "Funkmodul", "w") + r(356, 372, 58, 18, "nr-f1") + t2(385, 366, "F1 T1A", "w") + r(470, 372, 60, 22, "nr-x") + t2(500, 366, "X402", "w") + r(548, 372, 22, 22, "nr-x") + t2(559, 366, "SW401", "w");
-  const zug = (p, f2, i) => `<path d="${p}" class="nr-a" style="stroke:${f2}"/><path d="${p}" class="nr-hit" data-a="${i}"/>`;
+  const zug = (p, f2, i) => `<path d="${p}" data-i="${i}" class="nr-a" style="stroke:${f2}"/><path d="${p}" class="nr-hit" data-a="${i}"/>`;
   s += NR_ADERN.map((a, i) => zug(a.p, a.f, i) + (a.p2 ? zug(a.p2, a.f2 ?? a.f, i) : "")).join("");
   for (const [x, y, n] of [
     [150, 54, "-X5.25"],
@@ -8990,8 +9098,8 @@ function startLab(exit) {
     zeigeDet(b.classList.contains("dt-x") ? null : b.dataset.tab);
   });
   $2("lb-det").onclick = () => zeigeDet(detBox.classList.contains("hidden") ? det.tab : null);
-  const kasten = new Kasten2D($2("labkasten"), () => sim2, spannung);
-  const notruf = new Notruf2D($2("labnotruf"), () => sim2, meldung);
+  const kasten = new Kasten2D($2("labkasten"), () => sim2, spannung, zieheDort);
+  const notruf = new Notruf2D($2("labnotruf"), () => sim2, meldung, zieheDort);
   $2("lb-kasten").onclick = () => {
     notruf.zu();
     if (kasten.offen) kasten.zu();
@@ -9256,6 +9364,12 @@ function startLab(exit) {
     tip2.classList.add("hidden");
     meldung(m);
   }
+  function zieheDort(name2, ab2) {
+    const m = ziehen(modell2, sim2, name2, ab2);
+    neuRechnen();
+    if (name2.startsWith("kk:")) meldung(m);
+    return m;
+  }
   function zeige(d) {
     if (d !== schwebt) {
       schwebt = d;
@@ -9406,6 +9520,8 @@ function startLab(exit) {
       delete modell2.schrank.draehte[i].eb;
     }
     gezogen.clear();
+    kasten.stecken();
+    notruf.stecken();
     gerastet.clear();
     holds.clear();
     const p = PRUEFUNGEN.find((x) => x.id === id), st = STOERUNGEN.find((x) => x.id === id);

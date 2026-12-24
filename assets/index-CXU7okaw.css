@@ -298,6 +298,7 @@ body.touch #flow { top: 56px; font-size: 9px; }
 #labtoast { display: none; }
 @media (max-width: 1000px) { #labtoast { display: block; position: absolute; left: 8px; right: 8px; top: 52px; z-index: 6; padding: 8px 10px; background: rgba(14,19,24,.96); border: 1px solid #f2c200; border-radius: 8px; font-size: 13px; line-height: 1.4; pointer-events: none; } #labtoast.hidden { display: none; } }
 button.zieh { padding: 8px 12px; background: #5a1f16; color: #fff; border: 1px solid #ff5a3c; border-radius: 6px; cursor: pointer; }
+.kk-bild .kk-a.los, .kk-bild svg.spur .kk-a.los, .nr-a.los, .kk-bild svg.spur .nr-a.los { stroke: #ff5a3c !important; stroke-dasharray: 6 5; opacity: 1; }
 #labdet { position: absolute; left: 8px; bottom: 8px; z-index: 3; width: min(470px, calc(100% - 16px)); background: rgba(14,19,24,.97); border: 1px solid #3fd0ff; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.6); }
 .dt-tabs { display: flex; flex-wrap: wrap; gap: 3px; padding: 5px; border-bottom: 1px solid #2c3640; }
 .dt-tabs button { background: #232a31; color: #ccd; border: 1px solid #444; border-radius: 5px; padding: 5px 7px; font-size: 12px; cursor: pointer; }
