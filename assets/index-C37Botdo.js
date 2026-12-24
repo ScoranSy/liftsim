@@ -6946,11 +6946,11 @@ const unterschied = (s, v, n) => {
   return t2;
 };
 function ziehen(w, s, name2, ab2) {
-  const vor = bild(s);
+  const vor = bild(s), war = s.gezogen.has(name2);
   if (ab2) s.gezogen.add(name2);
   else s.gezogen.delete(name2);
   auswerten(w, s);
-  return unterschied(s, vor, bild(s)).join(" ") || (ab2 ? "Im Moment keine Wirkung: es fällt erst auf, wenn dieser Abzweig gebraucht wird." : "Ader wieder angeklemmt.");
+  return unterschied(s, vor, bild(s)).join(" ") || (ab2 ? "Im Moment keine Wirkung: es fällt erst auf, wenn dieser Abzweig gebraucht wird." : war ? "Ader wieder angeklemmt." : "Die Anlage merkt nichts: das Netz ist noch über eine zweite Ader verbunden.");
 }
 function aendern(w, s, d, e, x) {
   var _a3;
