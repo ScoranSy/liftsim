@@ -142,14 +142,18 @@ body.touch #flow { top: 56px; font-size: 9px; }
   #lab.side-off #labside { display: block; }
   #labside { position: absolute; right: 0; top: 0; bottom: 0; width: min(330px, 80vw); z-index: 2; transform: translateX(100%); transition: transform .2s; }
   #lab.side-on #labside { transform: none; }
-  #labbar { gap: 4px; padding: 4px 6px; } #labbar button, #labbar select { padding: 5px 7px; font-size: 12px; } #labbar select { max-width: 150px; }
+  #labbar { gap: 4px; padding: 4px 6px; flex-wrap: nowrap; overflow-x: auto; } #labbar > * { flex: none; }
+  #labbar button, #labbar select { padding: 7px 9px; font-size: 13px; white-space: nowrap; } #labbar select { max-width: 150px; }
+}
+@media (max-width: 700px) and (orientation: portrait) {
+  #labside { top: auto; left: 0; width: auto; height: 45%; border-left: 0; border-top: 1px solid #333; transform: translateY(100%); }
 }
 
 /* Zeichnung */
 #labsvg text { font-family: 'Segoe UI', Arial, sans-serif; pointer-events: none; }
-#labsvg .ti { font-size: 13px; font-weight: 700; fill: #f2c200; text-anchor: middle; letter-spacing: .5px; }
-#labsvg .et { font-size: 22px; font-weight: 700; fill: #e6e6e6; } #labsvg .et2 { font-size: 10px; fill: #aab; } #labsvg .et2c { font-size: 10px; fill: #aab; text-anchor: middle; }
-#labsvg .bl, #labsvg .lbl { font-size: 8px; font-weight: 600; fill: #222; text-anchor: middle; } #labsvg .lbl.r { text-anchor: end; }
+#labsvg .ti { font-size: 17px; font-weight: 700; fill: #f2c200; text-anchor: middle; letter-spacing: .5px; }
+#labsvg .et { font-size: 22px; font-weight: 700; fill: #e6e6e6; } #labsvg .et2 { font-size: 13px; fill: #aab; } #labsvg .et2c { font-size: 12px; fill: #aab; text-anchor: middle; }
+#labsvg .bl, #labsvg .lbl { font-size: 9.5px; font-weight: 600; fill: #222; text-anchor: middle; } #labsvg .lbl.r { text-anchor: end; }
 #labsvg .bs { font-size: 7px; fill: #333; text-anchor: middle; } #labsvg .tw { font-size: 9px; fill: #fff; text-anchor: middle; font-weight: 600; }
 .sch-in { fill: #2a2f35; } .wand { fill: #6d7177; } .decke { fill: #8a8d90; } .schiene { fill: #9aa0a6; }
 .kurve { fill: #e0e0e0; stroke: #777; stroke-width: .6; } .kurve2 { fill: #f2c200; opacity: .8; }
@@ -159,7 +163,7 @@ body.touch #flow { top: 56px; font-size: 9px; }
 .gb-pl { fill: #1b1b1b; } .gb-s { fill: #e8c000; stroke: #7a6500; stroke-width: 1.5; } .flieh { fill: #b02020; } .gb-deckel { fill: none; stroke: #c9cdd1; stroke-width: 3; }
 .sperr { fill: #8a3a20; transition: transform .2s; } .stoessel { fill: #c9cdd1; transition: transform .1s; } .feder { fill: none; stroke: #222; stroke-width: 1.4; }
 .gbseil { stroke: #b8b8b8; stroke-width: 1.4; } .arm { stroke: #2b62b8; stroke-width: 4; } .gewicht { fill: #2b62b8; stroke: #123; }
-.hk-schelle { fill: #ef7d1a; } .hkj { fill: none; stroke: #111; stroke-width: 12; stroke-linejoin: round; opacity: .92; }
+.hk-schelle { fill: #ef7d1a; } .hkj { fill: none; stroke: #111; stroke-width: 26; stroke-linejoin: round; opacity: .92; }
 .zarge { fill: none; stroke: #9aa0a6; stroke-width: 3; } .ldB .zarge { stroke-dasharray: 5 4; stroke: #6a7076; }
 .blatt { fill: #b7bcc2; fill-opacity: .55; stroke: #6a7076; stroke-width: 1; } .ldB .blatt { fill: none; stroke-dasharray: 4 3; }
 .dreikant { fill: #c9cdd1; stroke: #333; cursor: pointer; } .ruf-p { fill: #c9cdd1; } .ruf { fill: #555; cursor: pointer; } .ruf.an { fill: #ffe14a; }
@@ -180,13 +184,11 @@ body.touch #flow { top: 56px; font-size: 9px; }
 #lab.brille #labsvg { box-shadow: inset 0 0 80px rgba(63,208,255,.35); }
 
 /* Adern */
-.w { fill: none; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.w { fill: none; stroke-width: 1.2; stroke-linejoin: round; stroke-linecap: round; }
 .w.pe2 { stroke: #f2d000 !important; stroke-dasharray: 3 3; }
 /* Trefferbreite in Bildschirm-Pixeln: beim Hineinzoomen trennen sich die Adern im Bündel */
-.hit { fill: none; stroke: transparent; stroke-width: 9px; vector-effect: non-scaling-stroke; pointer-events: stroke; }
-#lab:not(.brille) #hits .hit { pointer-events: none; }
-#lab.brille .w { stroke-width: 2; }
-#labsvg.spur .w { opacity: .18; }
+#lab.brille .w { stroke-width: 1.4; }
+#labsvg.spur .w { opacity: .09; }
 .hl { fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .hl.live { stroke: #ffe14a; stroke-width: 3.4; stroke-dasharray: 8 6; animation: fluss .6s linear infinite; filter: drop-shadow(0 0 3px #ffb800); }
 .hl.dead { stroke: #a9b6c0; stroke-width: 2.6; stroke-dasharray: 3 5; }
@@ -244,6 +246,58 @@ body.touch #flow { top: 56px; font-size: 9px; }
 .wahl { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; } .wahl button { text-align: left; background: #232a31; color: #eee; border: 1px solid #555; border-radius: 5px; padding: 7px 8px; font-size: 12px; cursor: pointer; } .wahl button:hover { border-color: #3fd0ff; }
 
 /* Detail-Lupe */
+/* Inspektionskasten offen */
+#labkasten, #labnotruf { position: absolute; inset: 8px; z-index: 4; display: flex; flex-direction: column; background: rgba(14,19,24,.98); border: 1px solid #3fd0ff; border-radius: 8px; }
+#labkasten.hidden, #labnotruf.hidden { display: none; }
+.kk-kopf { display: flex; gap: 8px; align-items: center; padding: 6px 10px; flex-wrap: wrap; } .kk-kopf b { flex: 1; color: #f2c200; }
+.kk-kopf button { background: #2a2f36; color: #eee; border: 1px solid #555; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+.kk-bild { flex: 1; min-height: 0; overflow: auto; } .kk-bild svg { display: block; width: 100%; height: 100%; }
+#labkasten.gross .kk-bild svg, #labnotruf.gross .kk-bild svg { width: 260%; height: 260%; }
+@media (max-width: 500px) { .kk-kopf { gap: 5px; padding: 5px 6px; } .kk-kopf b { font-size: 12px; min-width: 0; } .kk-kopf button { padding: 6px 7px; font-size: 12px; } }
+.kk-info { max-height: 34%; overflow: auto; padding: 6px 10px; border-top: 1px solid #333; font-size: 13px; line-height: 1.45; }
+.kk-boden { fill: #93a7c2; stroke: #1f4e8c; stroke-width: 8; } .kk-pcb { fill: #1d6b38; } .kk-schiene { fill: #c9cdd1; }
+.kk-kl { fill: #c4c7c2; stroke: #555; stroke-width: .6; } .kk-kl.blau { fill: #4d8ae0; } .kk-kl.pe { fill: #6cb45a; } .kk-end { fill: #777; }
+.kk-k5 { fill: #2456b0; } .kk-nt { fill: #232323; } .kk-ta { fill: #222; } .kk-rel { fill: #151515; }
+.kk-st { fill: #3fae6c; stroke: #0d3; stroke-width: .5; } .kk-st.orange { fill: #e8761e; } .kk-st.hebel { fill: #b6b9b5; } .kk-st.stift, .kk-st.header { fill: #e8e8e2; }
+.kk-mantel { fill: none; stroke: #2b2d31; stroke-linejoin: round; opacity: .75; pointer-events: none; }
+.kk-a { fill: none; stroke-width: 2; stroke-linecap: round; pointer-events: none; } .kk-a.bahn { stroke-width: 1; opacity: .7; } .kk-a.gnye { stroke: #2f9a45; stroke-dasharray: 5 5; }
+.kk-hit { fill: none; stroke: transparent; stroke-width: 7; pointer-events: stroke; cursor: pointer; }
+.kk-stift { fill: #ddd; stroke: #333; stroke-width: .8; cursor: pointer; }
+.kk-bild text { font: 700 8px 'Segoe UI', Arial, sans-serif; fill: #111; text-anchor: middle; pointer-events: none; }
+.kk-bild text.kk-nr { font-size: 7px; } .kk-bild text.kk-pin { font-size: 5.5px; fill: #fff; } .kk-bild text.kk-bez.w, .kk-bild text.kk-gross { fill: #fff; } .kk-bild text.kk-gross { font-size: 14px; } .kk-bild text.kk-kabel { fill: #cde; }
+.kk-bild svg.spur .kk-a { opacity: .15; } .kk-bild svg.spur .kk-mantel { opacity: .35; }
+.kk-hl path { fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; stroke-width: 4; }
+.kk-hl .live { stroke: #ffe14a; stroke-dasharray: 9 6; animation: fluss .6s linear infinite; filter: drop-shadow(0 0 4px #ffb800); }
+.kk-hl .dead { stroke: #fff; stroke-dasharray: 3 4; } .kk-hl .sel { stroke-width: 6; }
+.kk-klappe { display: none; cursor: pointer; } .kk-bild svg.zu .kk-klappe { display: block; }
+.kk-klappe rect { fill: #1f4e8c; stroke: #16385f; stroke-width: 8; } .kk-bild .kk-klappe text { font-size: 30px; fill: #fff; }
+.ibox, .ibox-gross { cursor: pointer; }
+/* Notruf-Ansicht */
+.kk-bild.nr-bild text { font: 600 13px 'Segoe UI', Arial, sans-serif; fill: #cfd6de; pointer-events: none; }
+.kk-bild.nr-bild text.w { fill: #fff; font-size: 11px; } .kk-bild.nr-bild text.kl { font-size: 11px; } .kk-bild.nr-bild text.kopf { font-weight: 700; fill: #f2c200; } .kk-bild.nr-bild text.gross { font-size: 18px; } .kk-bild.nr-bild .nr-sim text { fill: #222; } .kk-bild.nr-bild .nr-sim text.w { fill: #fff; }
+.nr-bild { background: #3a4049; }
+.nr-feld { fill: #2a3038; stroke: #6a727c; } .nr-dose { fill: #d8d8d2; } .nr-gw { fill: #1d5a33; stroke: #d8d8d2; stroke-width: 10; } .nr-nrt { fill: #8d949c; stroke: #c9cdd1; stroke-width: 3; }
+.nr-bau { fill: #565d66; stroke: #aaa; } .nr-netzteil { fill: #222; } .nr-funk { fill: #9a9ea4; } .nr-f1 { fill: #c9a64b; } .nr-x { fill: #111; } .nr-klemme { fill: #2f8a4c; } .nr-kl { fill: #c4c7c2; stroke: #333; }
+.nr-mantel { fill: none; stroke: #222; stroke-width: 2; stroke-dasharray: 10 6; }
+.nr-a { fill: none; stroke-width: 3; stroke-linejoin: round; pointer-events: none; }
+.nr-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+.kk-bild svg.spur .nr-a { opacity: .18; }
+.nr-hl path { fill: none; stroke-width: 6; stroke-linejoin: round; pointer-events: none; }
+.nr-hl .live { stroke: #ffe14a; stroke-dasharray: 12 8; animation: fluss .6s linear infinite; filter: drop-shadow(0 0 5px #ffb800); } .nr-hl .dead { stroke: #fff; stroke-dasharray: 4 6; }
+.nr-griff, .nr-taster { cursor: pointer; } .nr-taster { touch-action: none; user-select: none; }
+.nr-plug { fill: #202226; stroke: #888; } .nr-bat { fill: #14161a; stroke: #c9cdd1; stroke-width: 2; } .nr-simk { fill: #d9b44a; stroke: #fff; } .nr-fme { fill: #c9a64b; } .nr-stab { stroke: #c9cdd1; stroke-width: 6; fill: none; }
+.nr-griff.ab rect { fill: none; stroke: #ff7a5a; stroke-width: 3; stroke-dasharray: 7 5; } .nr-ant.ab .nr-stab { stroke: #ff7a5a; stroke-dasharray: 5 5; }
+.nr-led { fill: #333; stroke: #fff; } .nr-led.gruen, .nr-led.an, .nr-led.gruenBlink { fill: #35ff5a; } .nr-led.rot, .nr-led.rotBlink { fill: #ff3020; }
+.nr-led.gruenBlink, .nr-led.rotBlink, .nr-led.blink { animation: nrblink 1s steps(1) infinite; } .nr-led.blink { fill: #35ff5a; } .nr-led.blitz { fill: #35ff5a; animation: nrblitz 3s steps(1) infinite; }
+@keyframes nrblink { 50% { fill: #333; } } @keyframes nrblitz { 5% { fill: #333; } }
+.nr-gelb { fill: #55491a; } .nr-gelb.an { fill: #ffd21a; } .nr-gruen { fill: #1a4424; } .nr-gruen.an { fill: #35ff5a; }
+.nr-knopf { fill: #f2c200; stroke: #7a6200; stroke-width: 3; } .nr-ring { fill: none; stroke: #35ff5a; stroke-width: 5; stroke-dasharray: 100; stroke-dashoffset: 100; }
+.nr-taster.haelt .nr-ring { animation-name: nrhalt; animation-timing-function: linear; animation-fill-mode: forwards; } @keyframes nrhalt { to { stroke-dashoffset: 0; } }
+#labsvg .w.los { stroke: #ff5a3c !important; stroke-dasharray: 5 4; opacity: 1; } .losx { fill: none; stroke: #ff5a3c; stroke-width: 2.5; pointer-events: none; }
+#labzieh { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 3; white-space: nowrap; max-width: 96%; overflow: hidden; text-overflow: ellipsis; } #labzieh.hidden { display: none; }
+#labtoast { display: none; }
+@media (max-width: 1000px) { #labtoast { display: block; position: absolute; left: 8px; right: 8px; top: 52px; z-index: 6; padding: 8px 10px; background: rgba(14,19,24,.96); border: 1px solid #f2c200; border-radius: 8px; font-size: 13px; line-height: 1.4; pointer-events: none; } #labtoast.hidden { display: none; } }
+button.zieh { padding: 8px 12px; background: #5a1f16; color: #fff; border: 1px solid #ff5a3c; border-radius: 6px; cursor: pointer; }
 #labdet { position: absolute; left: 8px; bottom: 8px; z-index: 3; width: min(470px, calc(100% - 16px)); background: rgba(14,19,24,.97); border: 1px solid #3fd0ff; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.6); }
 .dt-tabs { display: flex; flex-wrap: wrap; gap: 3px; padding: 5px; border-bottom: 1px solid #2c3640; }
 .dt-tabs button { background: #232a31; color: #ccd; border: 1px solid #444; border-radius: 5px; padding: 5px 7px; font-size: 12px; cursor: pointer; }

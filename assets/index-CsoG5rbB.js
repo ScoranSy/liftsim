@@ -50,7 +50,7 @@ const SEIL_BILD = 0.5;
 const seilVersatz = (strang, carY, l) => [0, -carY, -2 * carY, -l][strang] / SEIL_BILD;
 const sideOf = (k2) => k2 % 2 === 0 ? "B" : "A";
 function kette$2() {
-  const g = (bmk, name, ort, blatt, zweck, extra = {}) => ({ bmk, name, ort, blatt, zweck, closed: true, ...extra });
+  const g = (bmk, name2, ort, blatt, zweck, extra = {}) => ({ bmk, name: name2, ort, blatt, zweck, closed: true, ...extra });
   return [
     g("F4.1", "Sicherung Sicherheitskreis B2A", "Schaltschrank", "Blatt 16", "Schützt den 230-V-Sicherheitskreis gegen Kurz- und Erdschluss."),
     g("S77", "NOT-STOP Schachtgrube", "Grube", "Blatt 16", "Erster Kontakt im Sicherheitskreis. Wird vor dem Betreten der Grube gedrückt."),
@@ -75,6 +75,8 @@ function kette$2() {
 }
 const LEDS = ["FKNHLT", "NHLT", "TKC", "TKB", "TKA", "SPA", "SPB", "SKZU"];
 const FELDER = ["tuer", "buendig", "fz", "bs", "v", "p", "pd"];
+const notrufMeldung = (r) => r === "gefiltert" ? "Kein Notruf: Die Kabine steht mit ganz offener Tür in der Haltestelle (Notruffilter, man kann aussteigen)." : r === "tot" ? "Keine Reaktion: Die Sprechstelle hat keine Spannung." : r === "laeuft" ? "Der Notruf läuft schon." : "Notruf abgesetzt: Das gelbe Symbol leuchtet, die Sprechstelle wählt die Notrufzentrale …";
+const zentraleText = (von) => von === "dach" || von === "grube" ? `Alhamdan Notrufzentrale, guten Tag. Wir sehen einen Notruf ${von === "dach" ? "vom Fahrkorbdach" : "aus der Schachtgrube"}, Aufzug Alhamdan-Haus. Ist das ein Probenotruf? Danke, die Prüfung ist eingetragen.` : "Alhamdan Notrufzentrale, guten Tag. Wir haben Ihren Notruf erhalten. Bitte bleiben Sie ruhig in der Kabine, ein Techniker ist unterwegs.";
 const _Sim = class _Sim {
   constructor() {
     __publicField(this, "t", 0);
@@ -365,6 +367,30 @@ const _Sim = class _Sim {
   gsmLed() {
     return !this.gsmAn() ? "aus" : !this.gsmBereit() ? "blink" : this.notruf.phase === "spricht" ? "an" : "blitz";
   }
+  /** Handgriff am Notruf-Gateway (3D und 2D); gibt die Meldung zurück */
+  gsmGriff(was) {
+    const g = this.gsm;
+    if (was === "stecker") {
+      g.stecker = !g.stecker;
+      return g.stecker ? `Netzstecker gesteckt${this.gsmNetz() ? ": POWER leuchtet grün, der Akku lädt." : ", aber die Steckdose hat keine Spannung (F9 prüfen)."}` : this.gsmAn() ? "Netzstecker gezogen: das Gateway läuft auf Akku (POWER blinkt grün)." : "Netzstecker gezogen: das Gateway ist aus.";
+    }
+    if (was === "akku") {
+      if (g.akkuDran && g.stecker) return "Erst den Netzstecker an der Steckdose X600 ziehen: Akku nur ohne Netz tauschen (Kurzanleitung im Deckel).";
+      if (g.akkuDran) {
+        g.akkuDran = false;
+        return `Akku abgeklemmt: rot und schwarz abgezogen.${this.gsmAn() ? "" : " Das Gateway ist jetzt aus (POWER dunkel)."}`;
+      }
+      if (!g.akkuAlt && g.akku > 0.3) this.unnoetig++;
+      g.akkuAlt = false;
+      g.akku = 0.9;
+      g.akkuDran = true;
+      return "Neuer Akku eingesetzt: rot an +, schwarz an −, mit dem Klettband festgemacht. Jetzt den Netzstecker wieder stecken.";
+    }
+    const dran = was === "sim" ? g.simKarte = !g.simKarte : g.antenne = !g.antenne;
+    if (dran) g.an = Math.min(g.an, 0);
+    if (was === "sim") return dran ? "SIM-Karte eingesteckt: das Gateway bucht sich neu ein (GSM blinkt, nach ca. 20 s kurze Blitze)." : "SIM-Karte herausgenommen: kein Notruf mehr möglich!";
+    return dran ? "Antenne angeschraubt: das Gateway bucht sich neu ein (ca. 20 s)." : "Antennenkabel abgeschraubt: kein Empfang, GSM blinkt. Nach 30 s öffnet der Alarmkontakt!";
+  }
   /** Sprechstelle versorgt: gepufferte 24 V (G2 über das Hängekabel) oder ihr eigener Akku */
   nrtAn() {
     return this.ok("DC.G2") || !this.nrtAkkuAlt;
@@ -630,7 +656,6 @@ const _Sim = class _Sim {
   bremsLueftung(dt) {
     const a = (0.5 - this.last) * 0.6;
     this.v += a * dt;
-    if (this.fangY !== null && this.v < 0) this.v = 0;
     if (Math.abs(this.v) > 1.15 && (this.v < 0 || this.glied("S3.1").closed)) this.begrenzer();
     this.carY += this.v * dt;
   }
@@ -687,6 +712,7 @@ const _Sim = class _Sim {
       this.fangY = null;
       this.glied("S7.1").closed = true;
     }
+    const y0 = this.carY, fest = this.fangY !== null;
     this.riegeln(dt);
     this.syncContacts();
     const L = this.live(), sk = L[this.chain.length];
@@ -713,8 +739,6 @@ const _Sim = class _Sim {
         const want = this.held === "up" ? 1 : this.held === "down" ? -1 : 0;
         const ziel = sk && !(want < 0 && this.fangY !== null) ? want * 0.3 : 0, a = (ziel ? 0.5 : 1.2) * dt;
         this.v += Math.max(-a, Math.min(a, ziel - this.v));
-        if (this.fangY !== null && this.v < 0) this.v = 0;
-        if (this.v < -0.05 && !this.glied("S3.1").closed) this.begrenzer();
         const top = m === "insp" ? floorY(N - 1) - 1.2 : floorY(N - 1), bot = floorY(0);
         const ny = this.carY + this.v * dt;
         const y = this.v > 0 ? Math.min(ny, Math.max(top, this.carY)) : this.v < 0 ? Math.max(ny, Math.min(bot, this.carY)) : this.carY;
@@ -852,6 +876,12 @@ const _Sim = class _Sim {
           break;
       }
     }
+    if (this.fangY === null && this.v < -0.05 && !this.glied("S3.1").closed) this.begrenzer();
+    if (fest && this.carY !== y0 && !(this.mode() !== "normal" && !(this.k140() && this.k141()) && this.carY > y0)) {
+      this.carY = y0;
+      this.v = 0;
+      if (this.phase === "run") this.stoerung("LSU-Laufzeitueberwch.");
+    }
     const imWeg = Math.max(PUFFER_UNTEN, Math.min(PUFFER_OBEN, this.carY));
     if (imWeg !== this.carY) {
       this.carY = imWeg;
@@ -860,9 +890,9 @@ const _Sim = class _Sim {
     if (this.antrieb()) this.handKabine = -1;
     this.doors.forEach((d, k2) => {
       const hand2 = this.handKabine === k2 && !this.antrieb();
-      const fest = f2 === k2 && !hand2 && !this.v;
+      const fest2 = f2 === k2 && !hand2 && !this.v;
       const dran = !hand2 && this.near() === k2 && this.inZone();
-      const coupled = fest ? this.carDoor[sideOf(k2)] : dran ? Math.min(d.open, this.carDoor[sideOf(k2)]) : 0;
+      const coupled = fest2 ? this.carDoor[sideOf(k2)] : dran ? Math.min(d.open, this.carDoor[sideOf(k2)]) : 0;
       const min = Math.max(this.jam === k2 ? Math.max(coupled, d.open > 0.1 ? 0.12 : 0) : coupled, Math.min(d.open, this.halt(k2)));
       if (d.manual) {
         if (d.holdT > 0 || this.doorBlocked(k2)) {
@@ -877,7 +907,7 @@ const _Sim = class _Sim {
             if (!d.open) d.riegel = 0;
           }
         }
-      } else d.open = fest ? min : Math.max(min, d.open - dt * 0.5);
+      } else d.open = fest2 ? min : Math.max(min, d.open - dt * 0.5);
       if (hand2) {
         if (!d.manual) {
           d.open = 0;
@@ -2146,7 +2176,7 @@ function drawScreen(g, f2) {
 const NETZE = /* @__PURE__ */ new Map();
 const VERB = [];
 const QUELLEN = [];
-const FARBE = {
+const FARBE$1 = {
   L: 7159584,
   N: 4032220,
   PE: -1,
@@ -2160,16 +2190,16 @@ const FARBE = {
 };
 const farbe = (id) => {
   const n = NETZE.get(id);
-  return !n ? 8947848 : n.fremd && n.art === "L" ? FARBE.fremd : FARBE[n.art];
+  return !n ? 8947848 : n.fremd && n.art === "L" ? FARBE$1.fremd : FARBE$1[n.art];
 };
-const net = (id, name, art, o = {}) => {
-  NETZE.set(id, { id, name, art, ...o });
+const net = (id, name2, art, o = {}) => {
+  NETZE.set(id, { id, name: name2, art, ...o });
 };
 const verb = (a, b, bmk, zu = () => true, neben = false) => {
   VERB.push({ a, b, bmk, zu, neben });
 };
-const quelle = (netz, name, live2) => {
-  QUELLEN.push({ netz, name, live: live2 });
+const quelle = (netz, name2, live2) => {
+  QUELLEN.push({ netz, name: name2, live: live2 });
 };
 for (const p of ["L1", "L2", "L3"]) {
   net(`NETZ.${p}`, `Zuleitung ${p} (Hausverteilung → -X1)`, "L", { fremd: true });
@@ -2229,7 +2259,7 @@ const SK_NETZ = (p) => p === 0 ? "L1.F4" : `SK.${p}`;
 kette$1.forEach((g, i) => {
   const p = i + 1;
   net(SK_NETZ(p), `Sicherheitskreis nach ${g.bmk} (${g.name})`, "SK", p === kette$1.length ? { ende: "K14 „SK geschlossen“, Freigabe der Fahr- und Bremsschütze (FST 20.1–20.5)" } : {});
-  verb(SK_NETZ(i), SK_NETZ(p), g.bmk, (s) => s.leitet(i));
+  verb(SK_NETZ(i), SK_NETZ(p), g.bmk, (s) => s.leitet(i) && !s.offen.has(i));
 });
 const skNach = (bmk) => SK_NETZ(kette$1.findIndex((g) => g.bmk === bmk) + 1);
 verb(skNach("S77.5"), skNach("S3.1"), "S21", (s) => s.umgehung(), true);
@@ -2322,15 +2352,15 @@ const pe$1 = [
   ["PE.E72", "PE Schachtleuchten", "Schachtleuchten"]
 ];
 net("PE.E123", "Potentialausgleich E123 (Schienen, Maschinenrahmen, -XP.1)", "PE", { ende: "Führungsschienen, Maschinenrahmen, Begrenzer" });
-for (const [id, name, ende] of pe$1) {
-  net(id, name, "PE", { ende });
+for (const [id, name2, ende] of pe$1) {
+  net(id, name2, "PE", { ende });
   verb("PE.ein", id, "PE-Schiene");
 }
 verb("PE.F120", "PE.E123", "F120");
 net("PE.M1", "PE Motor (in der Motorleitung)", "PE", { ende: "Motorgehäuse" });
 verb("PE.FU", "PE.M1", "Umrichter PE");
 function alle(s) {
-  return VERB.concat(s.bridges.map(([a, b]) => ({ a: SK_NETZ(Math.min(a, b)), b: SK_NETZ(Math.max(a, b)), bmk: "Brücke", zu: () => true })));
+  return VERB.concat([...s.bridges, ...s.drahtBr].map(([a, b]) => ({ a: SK_NETZ(Math.min(a, b)), b: SK_NETZ(Math.max(a, b)), bmk: "Brücke", zu: () => true })));
 }
 const weiter$1 = (c, n) => c.a === n || c.b === n && c.a.startsWith("SK.") && n.startsWith("SK.");
 let cacheT = NaN, cacheSim = null, cache$1 = /* @__PURE__ */ new Set();
@@ -2340,8 +2370,9 @@ function liveNetze(s) {
   cacheT = s.t;
   cache$1 = /* @__PURE__ */ new Set();
   const out = cache$1, v = alle(s), todo = [];
+  const tot = (n) => s.ab.has(n) || n === SK_NETZ(s.chain.length) && s.offen.has(s.chain.length);
   const add2 = (n) => {
-    if (!out.has(n)) {
+    if (!out.has(n) && !tot(n)) {
       out.add(n);
       todo.push(n);
     }
@@ -2400,6 +2431,96 @@ function spur(s, id) {
   }
   const qn = QUELLEN.find((q) => q.netz === weg2[0]);
   return { netze, weg: weg2, ueber, quelle: (qn == null ? void 0 : qn.name) ?? weg2[0], unten, live: live2 };
+}
+const WANDLER = {
+  "USV.L": ["L.F1000", "A1000"],
+  "N.USV": ["NETZ.N", "A1000"],
+  "USV2.L": ["L.Lo", "USV2"],
+  "N.USV2": ["N.USV", "USV2"],
+  "DC.G1": ["L1.F4", "G1"],
+  "GND.G1": ["N.F4", "G1"],
+  "DC.G2": ["L.F21", "G2"],
+  "GND.G2": ["N.F21", "G2"],
+  "DC.A7.1": ["L.K7", "A7.1"],
+  "DC.A7.2": ["L.K7", "A7.2"],
+  "GND.Y1.1": ["N.F4", "A7.1"],
+  "GND.Y1.2": ["N.F4", "A7.2"],
+  "DC.STO": ["L1.FU", "N1"],
+  "MOT.UVW": ["L1.FU", "N1"],
+  "SIG.BUS": ["DC.G1", "A1"]
+};
+const ENDET_A1 = /* @__PURE__ */ new Set(["DC.G1", "N.F4"]);
+function aderWeg(s, ader2, adern, ist2) {
+  const an = (k22, bmk) => bmk === "Brücke" ? /^X100(\.|$)/.test(k22) : ist2(k22, bmk);
+  const netz = /* @__PURE__ */ new Map();
+  for (const d of adern) {
+    let a = netz.get(d.net);
+    if (!a) netz.set(d.net, a = []);
+    a.push(d);
+  }
+  const knotenVon = (n2) => (netz.get(n2) ?? []).flatMap((d) => [d.a, d.b]);
+  const strecke = (n2, von2, zu, ohne) => {
+    const q = [...new Set(knotenVon(n2))].filter((k22) => an(k22, von2)), weg2 = new Map(q.map((k22) => [k22, []]));
+    while (q.length) {
+      const k22 = q.shift();
+      if (zu(k22)) return { teile: weg2.get(k22), k: k22 };
+      for (const d of netz.get(n2)) if (d !== ohne) {
+        for (const [x, y] of [[d.a, d.b], [d.b, d.a]]) if (x === k22 && !weg2.has(y)) {
+          weg2.set(y, [...weg2.get(k22), d]);
+          q.push(y);
+        }
+      }
+    }
+    return null;
+  };
+  let { weg: netze, ueber } = spur(s, ader2.net);
+  while (WANDLER[netze[0]]) {
+    const [n2, bmk] = WANDLER[netze[0]], v = spur(s, n2);
+    netze = [...v.weg, ...netze];
+    ueber = [...v.ueber, bmk, ...ueber];
+  }
+  const quelle2 = QUELLE[netze[0]] ?? "", teile = [], abzweige = [], luecken = [];
+  let von = quelle2;
+  for (let i = 0; i < netze.length - 1; i++) {
+    const x = strecke(netze[i], von, (k22) => an(k22, ueber[i]));
+    if (x) teile.push(...x.teile);
+    else luecken.push(netze[i]);
+    von = ueber[i];
+  }
+  const st = strecke(ader2.net, von, (k22) => k22 === ader2.a || k22 === ader2.b, ader2), nah = (st == null ? void 0 : st.k) ?? (ist2(ader2.b, von) ? ader2.b : ader2.a);
+  if (!st && !an(ader2.a, von) && !an(ader2.b, von)) luecken.push(ader2.net);
+  teile.push(...(st == null ? void 0 : st.teile) ?? [], ader2);
+  let k2 = nah === ader2.a ? ader2.b : ader2.a, n = ader2.net;
+  const fertig = new Set(netze), da = /* @__PURE__ */ new Set([nah, k2, ...teile.filter((d) => d.net === n).flatMap((d) => [d.a, d.b])]);
+  let draussen = st !== null && !!ader2.kabel && k2 === ader2.b;
+  for (; ; ) {
+    const hier = (netz.get(n) ?? []).filter((d) => !teile.includes(d) && (d.a === k2 && !da.has(d.b) || d.b === k2 && !da.has(d.a) && !(draussen && d.kabel)));
+    const v = VERB.filter((c) => c.a === n && !fertig.has(c.b) && (!c.neben || c.zu(s)) && !(c.bmk === "-A1" && ENDET_A1.has(n)) && ist2(k2, c.bmk) && knotenVon(c.b).some((x) => ist2(x, c.bmk))).sort((x, y) => +y.zu(s) - +x.zu(s))[0];
+    if (v) {
+      abzweige.push(...hier);
+      n = v.b;
+      fertig.add(n);
+      netze.push(n);
+      ueber.push(v.bmk);
+      k2 = knotenVon(n).includes(k2) ? k2 : knotenVon(n).find((x) => ist2(x, v.bmk));
+      da.clear();
+      da.add(k2);
+      draussen = false;
+      continue;
+    }
+    if (!hier.length) break;
+    const rang = (d) => {
+      const o = d.a === k2 ? d.b : d.a;
+      return VERB.some((c) => c.a === n && !fertig.has(c.b) && ist2(o, c.bmk)) ? 0 : netz.get(n).some((e) => e !== d && (e.a === o || e.b === o)) ? 1 : 2;
+    };
+    hier.sort((x, y) => rang(x) - rang(y));
+    abzweige.push(...hier.slice(1));
+    teile.push(hier[0]);
+    draussen || (draussen = !!hier[0].kabel && hier[0].a === k2);
+    k2 = hier[0].a === k2 ? hier[0].b : hier[0].a;
+    da.add(k2);
+  }
+  return { teile, netze, ueber, quelle: quelle2, ende: k2, abzweige, luecken };
 }
 const ALIAS = {
   "PE-Schiene": "X1",
@@ -3329,19 +3450,10 @@ function buildGsm(world2, cab) {
       return `Akku 12 V 1,2 Ah (E: ${g.akkuDran ? "abklemmen" : "neuen Akku einsetzen"})`;
     },
     use: () => {
-      if (g.akkuDran && g.stecker) return world2.act.toast("Erst den Netzstecker an der Steckdose X600 ziehen: Akku nur ohne Netz tauschen (Kurzanleitung im Deckel).");
-      if (g.akkuDran) {
-        g.akkuDran = false;
-        klick();
-        return world2.act.toast(`Akku abgeklemmt: rot und schwarz abgezogen.${s.gsmAn() ? "" : " Das Gateway ist jetzt aus (POWER dunkel)."}`);
-      }
-      if (!g.akkuAlt && g.akku > 0.3) s.unnoetig++;
-      g.akkuAlt = false;
-      g.akku = 0.9;
-      g.akkuDran = true;
-      aufkleber.material.map = neu;
+      const neuer = !g.akkuDran, m = s.gsmGriff("akku");
+      if (neuer) aufkleber.material.map = neu;
       klick();
-      world2.act.toast("Neuer Akku eingesetzt: rot an +, schwarz an −, mit dem Klettband festgemacht. Jetzt den Netzstecker wieder stecken.");
+      world2.act.toast(m);
     },
     info: i(
       "Akku 12 V 1,2 Ah (Blei-Gel, wartungsfrei)",
@@ -3355,10 +3467,8 @@ function buildGsm(world2, cab) {
       return `SIM-Karte (E: ${g.simKarte ? "herausnehmen" : "einstecken"})`;
     },
     use: () => {
-      g.simKarte = !g.simKarte;
-      if (g.simKarte) g.an = Math.min(g.an, 0);
       klick();
-      world2.act.toast(g.simKarte ? "SIM-Karte eingesteckt: das Gateway bucht sich neu ein (GSM blinkt, nach ca. 20 s kurze Blitze)." : "SIM-Karte herausgenommen: kein Notruf mehr möglich!");
+      world2.act.toast(s.gsmGriff("sim"));
     },
     info: i("SIM-Halter", "Hier steckt die SIM-Karte des Mobilfunkvertrags. Ohne SIM oder mit falscher PIN bucht das Gateway nicht ein: GSM blinkt dauernd, kein Notruf möglich.", () => g.simKarte ? "SIM-Karte steckt" : "leer")
   });
@@ -3411,10 +3521,8 @@ function buildGsm(world2, cab) {
       return `Antennenkabel an der FME-Buchse (E: ${g.antenne ? "abschrauben" : "aufschrauben"})`;
     },
     use: () => {
-      g.antenne = !g.antenne;
-      if (g.antenne) g.an = Math.min(g.an, 0);
       klick();
-      world2.act.toast(g.antenne ? "Antenne angeschraubt: das Gateway bucht sich neu ein (ca. 20 s)." : "Antennenkabel abgeschraubt: kein Empfang, GSM blinkt. Nach 30 s öffnet der Alarmkontakt!");
+      world2.act.toast(s.gsmGriff("antenne"));
     },
     info: i("FME-Buchse mit Antennenkabel", "Hier ist das Koaxkabel der Antenne aufgeschraubt. Es läuft an der Wand hoch zur Stabantenne. Ohne Antenne bucht das Gateway nicht ein.", () => g.antenne ? "aufgeschraubt" : "LOSE: kein Empfang")
   });
@@ -3423,9 +3531,8 @@ function buildGsm(world2, cab) {
       return `X600 Steckdose Notruf-Gateway (E: Netzstecker ${g.stecker ? "ziehen" : "stecken"})`;
     },
     use: () => {
-      g.stecker = !g.stecker;
       klick();
-      world2.act.toast(g.stecker ? `Netzstecker gesteckt${s.gsmNetz() ? ": POWER leuchtet grün, der Akku lädt." : ", aber die Steckdose hat keine Spannung (F9 prüfen)."}` : s.gsmAn() ? "Netzstecker gezogen: das Gateway läuft auf Akku (POWER blinkt grün)." : "Netzstecker gezogen: das Gateway ist aus.");
+      world2.act.toast(s.gsmGriff("stecker"));
     },
     info: () => ({
       titel: "X600 Steckdose Notruf-Gateway (Aufputz, IP44)",
@@ -4693,7 +4800,7 @@ function buildCabinet(world2, px2, py, pz) {
       if (c !== 0) I(c === KGY ? 5217324 : c, x, y, ZR + 0.0175, PITCH - 5e-4, 0.048, 0.035);
       if (c === KGY) I(15782426, x, y, ZR + 0.0351, (PITCH - 5e-4) * 0.4, 0.048, 4e-4);
       I(15987694, x, y + 2e-3, ZR + 0.0354, PITCH - 16e-4, 9e-3, 8e-4);
-      for (const dy2 of [-0.018, 0.018]) I(2500650, x, y + dy2, ZR + 0.0353, 26e-4, 45e-4, 7e-4);
+      for (const dy of [-0.018, 0.018]) I(2500650, x, y + dy, ZR + 0.0353, 26e-4, 45e-4, 7e-4);
     });
     const xe = x0 + cols.length * PITCH;
     I(9211530, xe + 8e-4, y, ZR + 0.017, 16e-4, 0.05, 0.034);
@@ -4741,17 +4848,17 @@ function buildCabinet(world2, px2, py, pz) {
     if (netz) m.userData.netze = [netz];
     if (!world2.anker.has(id)) world2.ankern(id, m, "cab");
     KPOS.set(key2, { x, y, w, h });
-    const name = kName(LEISTE.get(id), kk.nr), titel = `${name} ${kk.was}`, blatt = `Blatt ${kk.blatt}`;
+    const name2 = kName(LEISTE.get(id), kk.nr), titel = `${name2} ${kk.was}`, blatt = `Blatt ${kk.blatt}`;
     const use = () => {
       var _a3;
       return (_a3 = world2.klemmeUse) == null ? void 0 : _a3.call(world2, key2);
     };
     if (p !== void 0) {
       world2.messKlemmen.push([m, p]);
-      world2.hit(m, { label: `${name}  ${kk.was}`, point: p, klemme: key2, use, info: () => ({ ...world2.pointInfo(p), titel, blatt }) });
+      world2.hit(m, { label: `${name2}  ${kk.was}`, point: p, klemme: key2, use, info: () => ({ ...world2.pointInfo(p), titel, blatt }) });
       return;
     }
-    world2.hit(m, { label: `${name}  ${kk.was}`, klemme: key2, use, info: () => {
+    world2.hit(m, { label: `${name2}  ${kk.was}`, klemme: key2, use, info: () => {
       const an = !!netz && liveNetze(s).has(netz);
       return {
         titel,
@@ -4867,10 +4974,10 @@ function buildCabinet(world2, px2, py, pz) {
   ductH(DL$1 + 1e-3, 0.18, 1.645, 1.69);
   railH(DL$1, 0.165, 1.575);
   const schuetz2 = /* @__PURE__ */ new Map();
-  const contactor = (x, y, name, o = {}) => {
-    const g1 = C.ctDark, g2 = C.ctDark2;
+  const contactor = (x, y, name2, o = {}) => {
+    const g1 = C.ctDark, g22 = C.ctDark2;
     S2(g1, x, y, ZR + 0.025, 0.045, 0.1, 0.05);
-    S2(g2, x, y, ZR + 0.06, 0.039, 0.046, 0.02);
+    S2(g22, x, y, ZR + 0.06, 0.039, 0.046, 0.02);
     for (const sy2 of [1, -1]) {
       S2(g1, x, y + sy2 * 0.037, ZR + 0.053, 0.045, 0.026, 6e-3);
       for (let i = 0; i < 4; i++) {
@@ -4880,16 +4987,16 @@ function buildCabinet(world2, px2, py, pz) {
       }
       S2(C.black, x + sy2 * 0.019, y + sy2 * 0.024, ZR + 0.0705, 35e-4, 35e-4, 8e-4);
     }
-    if (o.hand) tag(name, x - 85e-4, y + 0.013, ZR + 0.0702, 55e-4, 0, "#3b3f45", "#c0553c");
-    else tag(name, x - (o.zeit ? 0.0125 : o.modul ? 7e-3 : 0), y + (o.zeit ? 0.031 : 0.013), ZR + (o.zeit ? 0.0862 : 0.0702), 45e-4);
+    if (o.hand) tag(name2, x - 85e-4, y + 0.013, ZR + 0.0702, 55e-4, 0, "#3b3f45", "#c0553c");
+    else tag(name2, x - (o.zeit ? 0.0125 : o.modul ? 7e-3 : 0), y + (o.zeit ? 0.031 : 0.013), ZR + (o.zeit ? 0.0862 : 0.0702), 45e-4);
     S2(C.black, x, y - 7e-3, ZR + 0.0703, 0.013, 0.012, 8e-4);
     const mat = new THREE.MeshStandardMaterial({ color: 13901856, emissive: 13901856, emissiveIntensity: 0.5, roughness: 0.4 });
     const ind = real(mat, new THREE.BoxGeometry(9e-3, 5e-3, 12e-4), x, y - 5e-3, ZR + 0.0711);
     if (o.zeit) {
       S2(g1, x, y + 0.0225, ZR + 0.078, 0.047, 0.031, 0.016);
-      for (const [dx, dy2] of [[6e-3, 0.031], [0.0165, 0.029]]) {
-        Cyl(C.black, x + dx, y + dy2, ZR + 0.0868, 44e-4, 2e-3);
-        S2(C.grey, x + dx, y + dy2, ZR + 0.088, 6e-3, 12e-4, 6e-4);
+      for (const [dx, dy] of [[6e-3, 0.031], [0.0165, 0.029]]) {
+        Cyl(C.black, x + dx, y + dy, ZR + 0.0868, 44e-4, 2e-3);
+        S2(C.grey, x + dx, y + dy, ZR + 0.088, 6e-3, 12e-4, 6e-4);
       }
       for (let i = 0; i < 8; i++) S2(C.black, x - 0.0195 + i * 56e-4, y + 0.0125, ZR + 0.0862, 34e-4, 34e-4, 6e-4);
     }
@@ -4897,7 +5004,7 @@ function buildCabinet(world2, px2, py, pz) {
       S2(o.modul === "grau" ? C.dark : C.black, x + 0.0155, y + 4e-3, ZR + 0.079, 0.0105, 0.031, 0.018);
       for (let i = 0; i < 3; i++) S2(o.modul === "grau" ? C.white : C.green, x + 0.0155, y + 0.012 - i * 5e-3, ZR + 0.0882, 6e-3, 12e-4, 4e-4);
     }
-    schuetz2.set(name.replace(/^-/, ""), { mat, ind, y: y - 7e-3 });
+    schuetz2.set(name2.replace(/^-/, ""), { mat, ind, y: y - 7e-3 });
   };
   const sch2 = (id) => !!s.schuetze()[id];
   const schZust = (id) => () => sch2(id) ? "angezogen (Anzeige grün „I“)" : "abgefallen (Anzeige rot „O“)";
@@ -5005,7 +5112,7 @@ function buildCabinet(world2, px2, py, pz) {
   S2(C.dev, -0.108, 1.254, ZR + 0.022, 0.0525, 0.09, 0.044);
   S2(C.devLight, 0.1215, 1.254, ZR + 0.022, 0.05, 0.07, 0.044);
   S2(C.pcb, -0.083, 1.408, ZC - 15e-4, 0.056, 0.052, 16e-4);
-  for (const [dx, dy2] of [[-0.024, -0.022], [0.024, -0.022], [-0.024, 0.022], [0.024, 0.022]]) Cyl(C.brass, -0.083 + dx, 1.408 + dy2, (PZ + ZC) / 2, 2e-3, ZC - PZ - 3e-3);
+  for (const [dx, dy] of [[-0.024, -0.022], [0.024, -0.022], [-0.024, 0.022], [0.024, 0.022]]) Cyl(C.brass, -0.083 + dx, 1.408 + dy, (PZ + ZC) / 2, 2e-3, ZC - PZ - 3e-3);
   S2(C.black, -0.083, 1.408, ZC + 3e-3, 0.05, 0.05, 6e-3);
   const monC = document.createElement("canvas");
   monC.width = 104;
@@ -5057,7 +5164,7 @@ function buildCabinet(world2, px2, py, pz) {
   S2(C.white, -6e-3, ty, ZC + 0.011, 0.042, 0.046, 0.022);
   Cyl(C.devLight, -6e-3, ty, ZC + 0.0222, 0.0165, 16e-4, "z", 28);
   for (const dx of [-95e-4, 95e-4]) Cyl(C.black, -6e-3 + dx, ty, ZC + 0.0232, 22e-4, 6e-4, "z", 10);
-  for (const dy2 of [-0.014, 0.014]) S2(C.silver, -6e-3, ty + dy2, ZC + 0.0232, 8e-3, 3e-3, 8e-4);
+  for (const dy of [-0.014, 0.014]) S2(C.silver, -6e-3, ty + dy, ZC + 0.0232, 8e-3, 3e-3, 8e-4);
   hull("-X110 Steckdose Schaltschrank", -6e-3, ty, ZC + 0.011, 0.042, 0.046, 0.022, inf(
     "X110 Steckdose Schaltschrank 230 V / 10 A",
     "Für Werkzeug und Messgeräte. Hängt am Schachtlicht-Kreis F9.",
@@ -5270,13 +5377,13 @@ function buildCabinet(world2, px2, py, pz) {
   tag("-A1", 0.026, 1.147, pcbZ + 2e-4, 4e-3);
   const A1PIN = /* @__PURE__ */ new Map(), A1ZU = /* @__PURE__ */ new Map();
   const stecker = (id, n, x0, y0, d, dir, was, b, o = {}) => {
-    const ab = o.ab ?? 1;
+    const ab2 = o.ab ?? 1;
     const v = dir === "L" || dir === "R", t2 = dir === "R" || dir === "U" ? 1 : -1, len = n * d + (v ? 15e-4 : 0);
     const w = v ? b : len, h = v ? len : b, cx = v ? x0 : x0 + (n - 1) * d / 2, cy = v ? y0 - (n - 1) * d / 2 : y0;
     const e = dir === "L" ? cx - w / 2 : dir === "R" ? cx + w / 2 : dir === "D" ? cy - h / 2 : cy + h / 2;
     S2(o.m ?? C.green, cx, cy, pcbZ + 5e-3, w, h, 0.01);
     for (let i = 0; i < n; i++) {
-      const key2 = `${id}.${i + ab}`, x = v ? x0 : x0 + i * d, y = v ? y0 - i * d : y0;
+      const key2 = `${id}.${i + ab2}`, x = v ? x0 : x0 + i * d, y = v ? y0 - i * d : y0;
       A1PIN.set(key2, { x, y, dir, e, cw: v ? w : d, ch: v ? d : h, z: o.z });
       S2(C.black, v ? e + t2 * 3e-4 : x, v ? y : e + t2 * 3e-4, pcbZ + 45e-4, v ? 1e-3 : d * 0.55, v ? d * 0.55 : 1e-3, 5e-3);
       const sx2 = v ? x + t2 * 2e-3 : x, sy2 = v ? y : y + t2 * b * 0.18, r = Math.min(17e-4, d * 0.34);
@@ -5289,7 +5396,7 @@ function buildCabinet(world2, px2, py, pz) {
       world2.messKlemmen.push([real(new THREE.MeshStandardMaterial({ color: o.hebel ? 14839838 : 12040893, roughness: 0.4, metalness: o.hebel ? 0 : 0.8 }), kopf, sx2, sy2, pcbZ + 0.0106), s.idx(g) + 1]);
     }
     if (o.nr) {
-      const l = Array.from({ length: n }, (_, i) => String(i + ab));
+      const l = Array.from({ length: n }, (_, i) => String(i + ab2));
       if (v) strip(l, x0 - t2 * 26e-4, y0 + d / 2, pcbZ + 0.0101, d);
       else stripH(l, x0 - d / 2, y0 - t2 * b * 0.25, pcbZ + 0.0101, d, b * 0.42);
     }
@@ -5302,7 +5409,7 @@ function buildCabinet(world2, px2, py, pz) {
   };
   stecker("X1", 24, phx(306), phy(358), 4823e-6, "L", "Ein-/Ausgänge 24 V", 0.0115, { nr: true, blatt: "Blatt 20/21" });
   S2(C.white, phx(318), phy(825), pcbZ + 5e-3, 93e-4, 0.01, 0.01);
-  for (const [dx, dy2] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) S2(C.black, phx(318) + dx * 2e-3, phy(825) + dy2 * 22e-4, pcbZ + 0.0101, 18e-4, 18e-4, 4e-4);
+  for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) S2(C.black, phx(318) + dx * 2e-3, phy(825) + dy * 22e-4, pcbZ + 0.0101, 18e-4, 18e-4, 4e-4);
   hull("-A1 X2 Handterminal (frei)", phx(318), phy(825), pcbZ + 5e-3, 93e-4, 0.0106, 0.01, inf("-A1 X2 Anschluss Handterminal", "Für das Handprogrammiergerät, im Betrieb frei.", "Blatt 31", () => "nicht gesteckt"));
   const reihe2 = (id, n, x, y, d, was, b, blatt) => {
     stecker(id, n, x - b / 4, y, d, "L", was, b / 2, { m: C.white, blatt });
@@ -5599,7 +5706,7 @@ function buildCabinet(world2, px2, py, pz) {
   const ug = usvC.getContext("2d"), usvTex = new THREE.CanvasTexture(usvC);
   usvTex.colorSpace = THREE.SRGBColorSpace;
   plane(new THREE.MeshBasicMaterial({ map: usvTex }), UX - UW2 / 2 - 13e-4, UY + 0.099, UZ - 0.0235, 0.068, 0.0425, cab, -Math.PI / 2);
-  for (const dy2 of [0.108, 0.088]) S2(C.ctGrey, UX - UW2 / 2 - 3e-3, UY + dy2, UZ + 0.031, 4e-3, 8e-3, 0.012);
+  for (const dy of [0.108, 0.088]) S2(C.ctGrey, UX - UW2 / 2 - 3e-3, UY + dy, UZ + 0.031, 4e-3, 8e-3, 0.012);
   for (let i = 0; i < 3; i++) lampe(UX - 0.12 + i * 0.012, VY + 0.13, UZ + UD / 2 + 5e-4, () => s.usv2Out());
   for (let i = 0; i < 6; i++) S2(C.ctGrey, UX + 0.05, VY + 0.04 + i * 0.012, UZ + UD / 2 + 5e-4, 0.16, 4e-3, 1e-3);
   tag("-A1000 USV", UX - 0.115, UY + 0.196, UZ + UD / 2 + 2e-3, 0.011);
@@ -5721,7 +5828,7 @@ function buildCabinet(world2, px2, py, pz) {
     ];
     const geraet = (b, j, m) => {
       const x = b.x + (m > 1 ? (j - (m - 1) / 2) * Math.min(55e-4, b.w * 0.75 / (m - 1)) : 0);
-      const zt = Math.min(b.z + b.d / 2 - 0.01, ZR + 0.04), top = b.y + b.h / 2, bot = b.y - b.h / 2;
+      const zt2 = Math.min(b.z + b.d / 2 - 0.01, ZR + 0.04), top = b.y + b.h / 2, bot = b.y - b.h / 2;
       if (b.y > 1.17 && b.y < 1.5) {
         const yo = b.y + 0.05;
         return [(p) => ({ an: { s: "L", y: yo + p.a * 3e-3 }, lead: [v3(x, b.y + 0.036, ZR + 0.036), v3(x, b.y + 0.044, ZR + 0.036), v3(x, yo, ZR + 0.022 + p.b * 0.01), v3(x - 6e-3, yo + p.a * 3e-3, PZ + 0.02 + p.b * 0.01)] })];
@@ -5729,8 +5836,8 @@ function buildCabinet(world2, px2, py, pz) {
       if (b.y < 0.44) return seitlich(b.x, b.w, top - 4e-3 - j * (m > 1 ? Math.min(PITCH, (b.h - 8e-3) / (m - 1)) : 0), b.x < 0 ? "L" : "M", b.x < 0 ? "M" : "R");
       const o = [];
       const hoch = HD.findIndex((y) => y - 0.0225 >= top - 6e-3 && y - 0.0225 - top < 0.06), tief = HD.findIndex((y) => y + 0.0225 <= bot + 6e-3 && bot - y - 0.0225 < 0.06);
-      if (hoch >= 0) o.push(() => ({ an: { k: hoch, x }, lead: [v3(x, top - 8e-3, zt), v3(x, top + 4e-3, zt + 3e-3), v3(x, Math.max(top + 0.01, HD[hoch] - 0.0185), PZ + 0.042)] }));
-      if (tief >= 0) o.push(() => ({ an: { k: tief, x }, lead: [v3(x, bot + 8e-3, zt), v3(x, bot - 4e-3, zt + 3e-3), v3(x, Math.min(bot - 0.01, HD[tief] + 0.0185), PZ + 0.042)] }));
+      if (hoch >= 0) o.push(() => ({ an: { k: hoch, x }, lead: [v3(x, top - 8e-3, zt2), v3(x, top + 4e-3, zt2 + 3e-3), v3(x, Math.max(top + 0.01, HD[hoch] - 0.0185), PZ + 0.042)] }));
+      if (tief >= 0) o.push(() => ({ an: { k: tief, x }, lead: [v3(x, bot + 8e-3, zt2), v3(x, bot - 4e-3, zt2 + 3e-3), v3(x, Math.min(bot - 0.01, HD[tief] + 0.0185), PZ + 0.042)] }));
       if (!o.length) o.push((p) => ({ an: { k: 1, x: 0.068 + p.a * 3e-3 }, lead: [v3(x, bot + 6e-3, b.z + b.d / 2 - 0.03), v3(x, bot - 8e-3, b.z + b.d / 2 - 0.04), v3(0.069 + p.a * 3e-3, bot - 0.014, PZ + 0.045), v3(0.068 + p.a * 3e-3, 0.88, PZ + 0.045)] }));
       return o;
     };
@@ -5767,9 +5874,9 @@ function buildCabinet(world2, px2, py, pz) {
         return { an: { k: 0, x }, lead: [v3(-0.135 + j * 6e-3, 1.955 - MY, -0.012), v3(x, 1.93 - MY, -0.045), v3(x, 1.7, PZ + 0.042)] };
       }];
       if (k2 === "G1") return [(p) => {
-        const [dx, dy2] = id === "DC.G1" ? [0, p.a > 0 ? 0.0565 : 0.0515] : id === "PE.G1" ? [0, 0.0465] : id === "GND.G1" ? [0, p.a > 0 ? 0.0415 : 0.0365] : id === "L1.F4" ? [-0.0135, -0.036] : id === "N.F4" ? [-0.0135, -0.044] : [0, p.a > 0 ? 0.024 : 0.021];
-        const x = 0.1055 + dx, y = 1.09 + dy2, b = p.a * 3e-3, e = p.b * 4e-3;
-        return { an: { k: 1, x: 0.068 + b }, lead: [v3(x, y, ZR + 0.099), v3(x - 1e-3, y - 2e-3, ZR + 0.108), ...dy2 > 0 ? [v3(0.099 + b, 1.075, ZR + 0.108 + e)] : [], v3(0.084 + b, 1.02, ZR + 0.104 + e), v3(0.0705 + b, 0.985, ZR + 0.07 + e), v3(0.068 + b, 0.9, PZ + 0.045 + e)] };
+        const [dx, dy] = id === "DC.G1" ? [0, p.a > 0 ? 0.0565 : 0.0515] : id === "PE.G1" ? [0, 0.0465] : id === "GND.G1" ? [0, p.a > 0 ? 0.0415 : 0.0365] : id === "L1.F4" ? [-0.0135, -0.036] : id === "N.F4" ? [-0.0135, -0.044] : [0, p.a > 0 ? 0.024 : 0.021];
+        const x = 0.1055 + dx, y = 1.09 + dy, b = p.a * 3e-3, e = p.b * 4e-3;
+        return { an: { k: 1, x: 0.068 + b }, lead: [v3(x, y, ZR + 0.099), v3(x - 1e-3, y - 2e-3, ZR + 0.108), ...dy > 0 ? [v3(0.099 + b, 1.075, ZR + 0.108 + e)] : [], v3(0.084 + b, 1.02, ZR + 0.104 + e), v3(0.0705 + b, 0.985, ZR + 0.07 + e), v3(0.068 + b, 0.9, PZ + 0.045 + e)] };
       }];
       if (k2 !== "A1") return geraet(box2(k2), j, m);
       const q2 = A1PIN.get(pin ?? ""), zb = pcbZ + 5e-3 + ((q2 == null ? void 0 : q2.z) ?? 0);
@@ -5904,7 +6011,7 @@ function buildCabinet(world2, px2, py, pz) {
       ["B60", "X24.15", GN, void 0, "GND.G1"],
       ["B60", "A1", WS, "X17.6"],
       ["B60", "A1", BR, "X17.7"],
-      ["A1", "raus", FARBE.SK, "X32.6"]
+      ["A1", "raus", FARBE$1.SK, "X32.6"]
     ];
     const A1NETZ = {
       "N.F4": [["X15.6", "X23.19"], ["X32.9", "raus"]],
@@ -5974,7 +6081,7 @@ function buildCabinet(world2, px2, py, pz) {
         ks: [f2.key, f2.ziel],
         plan: !!f2.netz,
         feld: true,
-        c: f2.kk.c ?? (f2.kk.art === "PE" || ((_a3 = NETZE.get(f2.netz ?? "")) == null ? void 0 : _a3.art) === "PE" ? GY : /^X(31|100)$/.test(f2.l.id) ? SW : f2.kk.art === "N" ? HB : f2.kk.art === "L" ? f2.l.id === "X1" ? SW : FARBE.SK : /^X(40|O)$/.test(f2.l.id) ? SW : /^(DC|GND)\./.test(f2.netz ?? "") ? farbe(f2.netz) : BUNT[i % BUNT.length]),
+        c: f2.kk.c ?? (f2.kk.art === "PE" || ((_a3 = NETZE.get(f2.netz ?? "")) == null ? void 0 : _a3.art) === "PE" ? GY : /^X(31|100)$/.test(f2.l.id) ? SW : f2.kk.art === "N" ? HB : f2.kk.art === "L" ? f2.l.id === "X1" ? SW : FARBE$1.SK : /^X(40|O)$/.test(f2.l.id) ? SW : /^(DC|GND)\./.test(f2.netz ?? "") ? farbe(f2.netz) : BUNT[i % BUNT.length]),
         r: f2.kk.art === "S" ? R075 : f2.l.id === "X1" ? quer(f2.netz, "") : R15
       });
     });
@@ -6056,7 +6163,7 @@ function buildCabinet(world2, px2, py, pz) {
     for (const [a, b] of A1BR) {
       const P = A1PIN.get(a), Q = A1PIN.get(b), z = pcbZ + 5e-3, v = P.dir === "L", t2 = P.dir === "U" ? 1 : -1;
       const vor = (q2, d, zz) => v ? [q2.e + t2 * d, q2.y, zz] : [q2.x, q2.e + t2 * d, zz], A = vor(P, 7e-3, z + 5e-3), B2 = vor(Q, 7e-3, z + 5e-3);
-      wire(a.startsWith("X1.") ? RT : FARBE.SK, R075, vor(P, -3e-3, z), vor(P, 3e-3, z + 1e-3), [(A[0] + B2[0]) / 2, (A[1] + B2[1]) / 2, z + 7e-3], vor(Q, 3e-3, z + 1e-3), vor(Q, -3e-3, z));
+      wire(a.startsWith("X1.") ? RT : FARBE$1.SK, R075, vor(P, -3e-3, z), vor(P, 3e-3, z + 1e-3), [(A[0] + B2[0]) / 2, (A[1] + B2[1]) / 2, z + 7e-3], vor(Q, 3e-3, z + 1e-3), vor(Q, -3e-3, z));
       for (const [k2, l] of [[a, b], [b, a]]) A1ZU.set(k2, [...A1ZU.get(k2) ?? [], `-A1 ${l} (Drahtbrücke)`]);
     }
     for (const [a, b, hoch] of [["X35.22", "X35.23"], ["X35.25", "X35.26"], ["X5.13", "X5.14"], ["X76.4", "X76.5"], ["X76.5", "X76.5a"], ["X76.4", "X76.5a", 1]]) {
@@ -6096,10 +6203,10 @@ function buildCabinet(world2, px2, py, pz) {
     }
     const kammGeo = new THREE.BoxGeometry(1, 1, 4e-3);
     const kammLage = (obj, A, B2) => {
-      const quer2 = Math.abs(A.x - B2.x) > Math.abs(A.y - B2.y), dx = quer2 ? 0 : -0.0115, dy2 = quer2 ? -0.0115 : 0;
-      obj.position.set((A.x + B2.x) / 2 + dx, (A.y + B2.y) / 2 + dy2, ZR + 0.037);
+      const quer2 = Math.abs(A.x - B2.x) > Math.abs(A.y - B2.y), dx = quer2 ? 0 : -0.0115, dy = quer2 ? -0.0115 : 0;
+      obj.position.set((A.x + B2.x) / 2 + dx, (A.y + B2.y) / 2 + dy, ZR + 0.037);
       obj.scale.set(quer2 ? Math.abs(A.x - B2.x) + 4e-3 : 35e-4, quer2 ? 35e-4 : Math.abs(A.y - B2.y) + 4e-3, 1);
-      return [v3(A.x + dx, A.y + dy2, ZR + 0.039), v3(B2.x + dx, B2.y + dy2, ZR + 0.039)];
+      return [v3(A.x + dx, A.y + dy, ZR + 0.039), v3(B2.x + dx, B2.y + dy, ZR + 0.039)];
     };
     for (const l of LEISTEN) for (const [a, b] of l.br ?? []) {
       belege(`${l.id}.${a}`, "bruecke");
@@ -6115,9 +6222,9 @@ function buildCabinet(world2, px2, py, pz) {
         pts = kammLage(obj, A, Bk);
         draehte.push({ netz: n, c: 12591642, r: 0, pts, a: `${l.id}.${a}`, b: `${l.id}.${b}`, art: "kamm", obj });
       } else {
-        const x = A.x + (A.w / 2 - 7e-3), dy2 = Math.abs(A.y - Bk.y), my2 = (A.y + Bk.y) / 2;
-        pts = [v3(x, A.y, z - 3e-3), v3(x + 2e-3, A.y, z + 4e-3), v3(x + (6e-3 + dy2 * 0.7), my2, z + 0.012), v3(x + 2e-3, Bk.y, z + 4e-3), v3(x, Bk.y, z - 3e-3)];
-        draehte.push({ netz: n, c: kk.art === "PE" ? GY : kk.art === "N" ? HB : FARBE.SK, r: R15, pts, a: `${l.id}.${a}`, b: `${l.id}.${b}`, art: "bruecke" });
+        const x = A.x + (A.w / 2 - 7e-3), dy = Math.abs(A.y - Bk.y), my2 = (A.y + Bk.y) / 2;
+        pts = [v3(x, A.y, z - 3e-3), v3(x + 2e-3, A.y, z + 4e-3), v3(x + (6e-3 + dy * 0.7), my2, z + 0.012), v3(x + 2e-3, Bk.y, z + 4e-3), v3(x, Bk.y, z - 3e-3)];
+        draehte.push({ netz: n, c: kk.art === "PE" ? GY : kk.art === "N" ? HB : FARBE$1.SK, r: R15, pts, a: `${l.id}.${a}`, b: `${l.id}.${b}`, art: "bruecke" });
       }
       if (n) {
         let ad2 = world2.schrank.adern.get(n);
@@ -6260,7 +6367,7 @@ function buildCabinet(world2, px2, py, pz) {
 }
 const VMAX$1 = 1.15;
 const std$2 = (color, roughness = 0.5, metalness = 0) => new THREE.MeshStandardMaterial({ color, roughness, metalness });
-const M$2 = {
+const M$3 = {
   yellow: std$2(15909376),
   galv: std$2(11120048, 0.45, 0.8),
   black: std$2(1381653, 0.6),
@@ -6299,7 +6406,7 @@ function feder$1(p, r, wire, turns, x, y, z) {
     const a = i / 14 * Math.PI * 2;
     pts.push(new THREE.Vector3(Math.cos(a) * r, i / (turns * 14), Math.sin(a) * r));
   }
-  const o = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), turns * 14, wire, 5, false), M$2.feder);
+  const o = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), turns * 14, wire, 5, false), M$3.feder);
   o.position.set(x, y, z);
   p.add(o);
   return o;
@@ -6332,15 +6439,15 @@ function buildMechanik(w, m) {
   sheave.add(gb2);
   gb2.position.set(0, 0, 0);
   gb2.rotation.set(0, 0, 0);
-  sheave.add(new THREE.Mesh(dreh([[0.084, -0.014], [0.104, -0.014], [0.104, -6e-3], [0.0965, -25e-4], [0.0965, 25e-4], [0.104, 6e-3], [0.104, 0.014], [0.084, 0.014], [0.084, -0.014]]), M$2.yellow));
+  sheave.add(new THREE.Mesh(dreh([[0.084, -0.014], [0.104, -0.014], [0.104, -6e-3], [0.0965, -25e-4], [0.0965, 25e-4], [0.104, 6e-3], [0.104, 0.014], [0.084, 0.014], [0.084, -0.014]]), M$3.yellow));
   w.label(sheave, ["R 200"], 0.0145, 0.094, 0, 0.026, 8e-3, Math.PI / 2, "#f2c200", "#151515", 34).scale.x = -1;
   for (let i = 0; i < 6; i++) {
     const a2 = i * 60 * rad;
-    cyl(sheave, M$2.galv, 0.023, Math.sin(a2) * 0.021, Math.cos(a2) * 0.021, 28e-4, 4e-3, "x", 6);
+    cyl(sheave, M$3.galv, 0.023, Math.sin(a2) * 0.021, Math.cos(a2) * 0.021, 28e-4, 4e-3, "x", 6);
   }
-  const zahn = new THREE.Shape(), Z = 12;
-  for (let i = 0; i < Z; i++) {
-    const a2 = i / Z * Math.PI * 2, st2 = Math.PI * 2 / Z;
+  const zahn = new THREE.Shape(), Z2 = 12;
+  for (let i = 0; i < Z2; i++) {
+    const a2 = i / Z2 * Math.PI * 2, st2 = Math.PI * 2 / Z2;
     const p = [kreis(0.072, a2), kreis(0.082, a2 + st2 * 0.86), kreis(0.072, a2 + st2 * 0.87)];
     p.forEach((q, j) => i || j ? zahn.lineTo(q.x, q.y) : zahn.moveTo(q.x, q.y));
   }
@@ -6360,91 +6467,91 @@ function buildMechanik(w, m) {
     }
     const pv = new THREE.Vector3(6e-3, 0.0505 * Math.sin(A1), 0.0505 * Math.cos(A1)), fe = new THREE.Vector3(0.02, 0.0505 * Math.sin(A0), 0.0505 * Math.cos(A0)).sub(pv);
     const p = group(sheave, pv.x, pv.y, pv.z), g = platte(sh, 8e-3).translate(0, -pv.y, -pv.z);
-    p.add(new THREE.Mesh(g, M$2.klinke));
-    cyl(p, M$2.galv, 6e-3, 0, 0, 42e-4, 0.012, "x", 10);
-    cyl(p, M$2.galv, 0.0125, 0, 0, 6e-3, 2e-3, "x", 6);
-    cyl(p, M$2.galv, (fe.x + 8e-3) / 2 + 2e-3, fe.y, fe.z, 25e-4, fe.x - 4e-3, "x", 8);
+    p.add(new THREE.Mesh(g, M$3.klinke));
+    cyl(p, M$3.galv, 6e-3, 0, 0, 42e-4, 0.012, "x", 10);
+    cyl(p, M$3.galv, 0.0125, 0, 0, 6e-3, 2e-3, "x", 6);
+    cyl(p, M$3.galv, (fe.x + 8e-3) / 2 + 2e-3, fe.y, fe.z, 25e-4, fe.x - 4e-3, "x", 8);
     return { p, fe };
   });
-  const fwFeder = stab(sheave, M$2.feder, 28e-4);
+  const fwFeder = stab(sheave, M$3.feder, 28e-4);
   const bock = new THREE.Shape();
   [[0.13, -0.118], [0.13, -0.07], [0.042, 0.05], [-0.042, 0.05], [-0.13, -0.07], [-0.13, -0.118]].forEach(([zz, y], i) => i ? bock.lineTo(-zz, y) : bock.moveTo(-zz, y));
   bock.holes.push(new THREE.Path().absarc(0, 0, 95e-4, 0, Math.PI * 2, true));
   for (const x of [0.03, -0.036]) {
-    const b = new THREE.Mesh(platte(bock, 6e-3), M$2.dark);
+    const b = new THREE.Mesh(platte(bock, 6e-3), M$3.dark);
     b.position.x = x;
     G2.add(b);
   }
-  cyl(G2, M$2.galv, 0, 0, 0, 92e-4, 0.1, "x");
-  box(G2, M$2.black, 0, -0.1215, 0, 0.11, 7e-3, 0.3);
+  cyl(G2, M$3.galv, 0, 0, 0, 92e-4, 0.1, "x");
+  box(G2, M$3.black, 0, -0.1215, 0, 0.11, 7e-3, 0.3);
   for (const x of [-0.042, 0.042]) for (const zz of [-0.13, 0.13]) {
-    cyl(G2, M$2.galv, x, -0.117, zz, 0.011, 2e-3, "y", 16);
-    cyl(G2, M$2.galv, x, -0.113, zz, 85e-4, 7e-3, "y", 6);
+    cyl(G2, M$3.galv, x, -0.117, zz, 0.011, 2e-3, "y", 16);
+    cyl(G2, M$3.galv, x, -0.113, zz, 85e-4, 7e-3, "y", 6);
   }
-  box(G2, M$2.blue, -0.02, -0.155, 0, 0.12, 0.06, 0.34);
+  box(G2, M$3.blue, -0.02, -0.155, 0, 0.12, 0.06, 0.34);
   const bogen = new THREE.Mesh(new THREE.TorusGeometry(0.1, 3e-3, 6, 40, Math.PI), std$2(9080208, 0.5, 0.6));
   bogen.rotation.y = Math.PI / 2;
   G2.add(bogen);
-  box(G2, M$2.galv, 0.046, -0.0315, 0, 2e-3, 0.087, 0.272);
-  for (const zz of [-0.135, 0.135]) box(G2, M$2.galv, 3e-3, -0.0315, zz, 0.086, 0.087, 2e-3);
-  cyl(G2, M$2.galv, 0.046, 0, 0, 0.021, 2e-3, "x", 24);
-  for (const zz of [-0.022, 0.022]) cyl(G2, M$2.dark, 0.0472, -0.042, zz, 55e-4, 8e-4, "x", 16);
+  box(G2, M$3.galv, 0.046, -0.0315, 0, 2e-3, 0.087, 0.272);
+  for (const zz of [-0.135, 0.135]) box(G2, M$3.galv, 3e-3, -0.0315, zz, 0.086, 0.087, 2e-3);
+  cyl(G2, M$3.galv, 0.046, 0, 0, 0.021, 2e-3, "x", 24);
+  for (const zz of [-0.022, 0.022]) cyl(G2, M$3.dark, 0.0472, -0.042, zz, 55e-4, 8e-4, "x", 16);
   for (const zz of [-0.036, 0.036]) {
-    cyl(G2, M$2.galv, 0.0478, 3e-3, zz, 6e-3, 16e-4, "x", 12);
-    cyl(G2, M$2.galv, 0.0502, 3e-3, zz, 45e-4, 4e-3, "x", 6);
+    cyl(G2, M$3.galv, 0.0478, 3e-3, zz, 6e-3, 16e-4, "x", 12);
+    cyl(G2, M$3.galv, 0.0502, 3e-3, zz, 45e-4, 4e-3, "x", 6);
   }
-  cyl(G2, M$2.galv, 0.048, 0, 0, 0.012, 2e-3, "x", 20);
-  cyl(G2, M$2.galv, 0.0525, 0, 0, 9e-3, 7e-3, "x", 6);
-  const rolle2 = cyl(G2, M$2.grey, 0.042, -0.096, 0.075, 0.019, 0.016, "x", 24);
-  cyl(rolle2, M$2.dark, 85e-4, 0, 0, 8e-3, 2e-3, "x", 16);
-  cyl(rolle2, M$2.galv, 0.01, 0, 0, 4e-3, 3e-3, "x", 6);
+  cyl(G2, M$3.galv, 0.048, 0, 0, 0.012, 2e-3, "x", 20);
+  cyl(G2, M$3.galv, 0.0525, 0, 0, 9e-3, 7e-3, "x", 6);
+  const rolle2 = cyl(G2, M$3.grey, 0.042, -0.096, 0.075, 0.019, 0.016, "x", 24);
+  cyl(rolle2, M$3.dark, 85e-4, 0, 0, 8e-3, 2e-3, "x", 16);
+  cyl(rolle2, M$3.galv, 0.01, 0, 0, 4e-3, 3e-3, "x", 6);
   for (const zz of [-0.105, 0, 0.11]) {
-    cyl(G2, M$2.galv, 0.0372, -0.108, zz, 7e-3, 16e-4, "x", 12);
-    cyl(G2, M$2.galv, 0.0398, -0.108, zz, 55e-4, 4e-3, "x", 6);
+    cyl(G2, M$3.galv, 0.0372, -0.108, zz, 7e-3, 16e-4, "x", 12);
+    cyl(G2, M$3.galv, 0.0398, -0.108, zz, 55e-4, 4e-3, "x", 6);
   }
   const rueck = group(G2, 0, 0, 0);
   {
     const a2 = [[0.117, -0.01], [0.119, 0.05], [0.075, 0.105], [0, 0.123], [-0.075, 0.105], [-0.119, 0.05], [-0.117, -0.01]];
     for (let i = 1; i < a2.length; i++) {
-      const [z02, y0] = a2[i - 1], [z1, y1] = a2[i], b = box(rueck, M$2.black, 0, (y0 + y1) / 2, (z02 + z1) / 2, 0.034, 3e-3, Math.hypot(z1 - z02, y1 - y0) + 2e-3);
+      const [z02, y0] = a2[i - 1], [z1, y1] = a2[i], b = box(rueck, M$3.black, 0, (y0 + y1) / 2, (z02 + z1) / 2, 0.034, 3e-3, Math.hypot(z1 - z02, y1 - y0) + 2e-3);
       b.rotation.x = -Math.atan2(y1 - y0, z1 - z02);
     }
   }
   const nocken = group(sheave, 0, 0, 0);
   for (let i = 0; i < 8; i++) {
-    const a2 = i * Math.PI / 4, b = box(nocken, M$2.yellow, -0.0185, Math.sin(a2) * 0.088, Math.cos(a2) * 0.088, 0.011, 0.024, 0.036);
+    const a2 = i * Math.PI / 4, b = box(nocken, M$3.yellow, -0.0185, Math.sin(a2) * 0.088, Math.cos(a2) * 0.088, 0.011, 0.024, 0.036);
     b.rotation.x = -a2 + 0.25;
   }
   verschmelzen(nocken);
   const arm = std$2(7215644, 0.5);
   box(rueck, arm, -0.028, -0.06, 0.05, 7e-3, 0.022, 0.08).rotation.x = 0.35;
   box(rueck, arm, -0.028, -0.084, 0.012, 7e-3, 0.034, 0.014);
-  box(rueck, M$2.dark, -0.045, -0.035, 0.075, 4e-3, 0.13, 0.09);
-  for (const y of [-0.08, -0.06, 0.012]) for (const zz of [0.045, 0.1]) cyl(rueck, M$2.black, -0.0473, y, zz, 4e-3, 8e-4, "x", 8);
+  box(rueck, M$3.dark, -0.045, -0.035, 0.075, 4e-3, 0.13, 0.09);
+  for (const y of [-0.08, -0.06, 0.012]) for (const zz of [0.045, 0.1]) cyl(rueck, M$3.black, -0.0473, y, zz, 4e-3, 8e-4, "x", 8);
   verschmelzen(rueck);
   const kl = group(G2, 0.012, -0.09, -0.058);
-  box(kl, M$2.klinke, 0, 5e-3, 0.026, 8e-3, 0.012, 0.052).rotation.x = -0.12;
-  box(kl, M$2.klinke, 0, 0.011, 0.05, 8e-3, 0.01, 0.01);
-  cyl(kl, M$2.galv, 0, 0, 0, 5e-3, 0.02, "x", 10);
+  box(kl, M$3.klinke, 0, 5e-3, 0.026, 8e-3, 0.012, 0.052).rotation.x = -0.12;
+  box(kl, M$3.klinke, 0, 0.011, 0.05, 8e-3, 0.01, 0.01);
+  cyl(kl, M$3.galv, 0, 0, 0, 5e-3, 0.02, "x", 10);
   const y101 = group(G2, 0.02, -0.03, -0.168);
-  box(y101, M$2.galv, 0, 0, 0, 0.036, 0.04, 0.036);
-  cyl(y101, M$2.galv, 0, 0.026, 0, 5e-3, 0.014, "y", 10);
-  cyl(y101, M$2.galv, 0, 0.025, 0, 9e-3, 6e-3, "y", 6);
-  box(y101, M$2.black, 0, 2e-3, -0.031, 0.028, 0.03, 0.026);
-  box(y101, M$2.black, 0, 2e-3, -0.05, 0.016, 0.016, 0.012);
-  box(y101, M$2.galv, 0, 0, 0.026, 0.03, 0.02, 0.016);
-  const stoessel = cyl(G2, M$2.galv, 0.02, -0.062, -0.168, 9e-3, 0.022, "y", 12);
-  box(G2, M$2.dark, 0.02, -0.077, -0.16, 0.03, 3e-3, 0.04);
-  box(G2, M$2.dark, 0.02, -0.068, -0.141, 0.03, 0.02, 3e-3);
-  cyl(G2, M$2.galv, 0.02, -0.0755, -0.152, 55e-4, 4e-3, "y", 6);
-  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, -0.028, -0.222), new THREE.Vector3(0.02, -0.04, -0.232), new THREE.Vector3(-0.04, -0.11, -0.2), new THREE.Vector3(-0.32, -0.14, -0.18)]), 16, 35e-4, 6), M$2.grey));
-  const s31Box = box(G2, M$2.black, 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
-  box(s31Box, M$2.dark, 0.0172, 0.016, 0, 1e-3, 2e-3, 0.03);
+  box(y101, M$3.galv, 0, 0, 0, 0.036, 0.04, 0.036);
+  cyl(y101, M$3.galv, 0, 0.026, 0, 5e-3, 0.014, "y", 10);
+  cyl(y101, M$3.galv, 0, 0.025, 0, 9e-3, 6e-3, "y", 6);
+  box(y101, M$3.black, 0, 2e-3, -0.031, 0.028, 0.03, 0.026);
+  box(y101, M$3.black, 0, 2e-3, -0.05, 0.016, 0.016, 0.012);
+  box(y101, M$3.galv, 0, 0, 0.026, 0.03, 0.02, 0.016);
+  const stoessel = cyl(G2, M$3.galv, 0.02, -0.062, -0.168, 9e-3, 0.022, "y", 12);
+  box(G2, M$3.dark, 0.02, -0.077, -0.16, 0.03, 3e-3, 0.04);
+  box(G2, M$3.dark, 0.02, -0.068, -0.141, 0.03, 0.02, 3e-3);
+  cyl(G2, M$3.galv, 0.02, -0.0755, -0.152, 55e-4, 4e-3, "y", 6);
+  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, -0.028, -0.222), new THREE.Vector3(0.02, -0.04, -0.232), new THREE.Vector3(-0.04, -0.11, -0.2), new THREE.Vector3(-0.32, -0.14, -0.18)]), 16, 35e-4, 6), M$3.grey));
+  const s31Box = box(G2, M$3.black, 0.02, -0.03, 0.168, 0.034, 0.056, 0.032);
+  box(s31Box, M$3.dark, 0.0172, 0.016, 0, 1e-3, 2e-3, 0.03);
   w.label(s31Box, ["S3.1"], 0.0175, -6e-3, 0, 0.02, 9e-3, Math.PI / 2, "#f4f4f4", "#111", 30).scale.x = -1;
-  box(G2, M$2.galv, 0.02, -0.03, 0.146, 0.026, 0.03, 0.014);
+  box(G2, M$3.galv, 0.02, -0.03, 0.146, 0.026, 0.03, 0.014);
   cyl(G2, std$2(15658730, 0.5), 0.02, 5e-3, 0.177, 65e-4, 0.014, "y", 12);
-  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, 0.01, 0.177), new THREE.Vector3(0.012, 0.045, 0.182), new THREE.Vector3(-0.02, 0.05, 0.195), new THREE.Vector3(-0.045, -0.02, 0.2), new THREE.Vector3(-0.07, -0.13, 0.185), new THREE.Vector3(-0.32, -0.14, 0.16)]), 16, 32e-4, 6), M$2.grey));
-  const s31Stift = cyl(G2, M$2.klinke, 0.02, 8e-3, 0.159, 4e-3, 0.016);
+  G2.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(0.02, 0.01, 0.177), new THREE.Vector3(0.012, 0.045, 0.182), new THREE.Vector3(-0.02, 0.05, 0.195), new THREE.Vector3(-0.045, -0.02, 0.2), new THREE.Vector3(-0.07, -0.13, 0.185), new THREE.Vector3(-0.32, -0.14, 0.16)]), 16, 32e-4, 6), M$3.grey));
+  const s31Stift = cyl(G2, M$3.klinke, 0.02, 8e-3, 0.159, 4e-3, 0.016);
   const s31Feder = feder$1(G2, 65e-4, 11e-4, 4, 0.02, -5e-3, 0.159);
   w.hit(G2, { label: "Geschwindigkeitsbegrenzer (Scheibe, Fliehgewichte, Klinke)", info: () => ({
     ...w.gliedInfo("S3.1"),
@@ -6456,35 +6563,35 @@ function buildMechanik(w, m) {
   w.anker.set("S3.1", [{ obj: s31Box, zone: "schacht" }]);
   s31Box.userData.anker = "S3.1";
   const teile = [], braun = std$2(3877408, 0.45, 0.4), weiss = std$2(15658730, 0.5), litze = std$2(5592405, 0.5, 0.7), sensor = std$2(9076072, 0.7);
-  const aufh = (H, orte, federn2, sockel, name, zweck) => {
+  const aufh = (H, orte, federn2, sockel, name2, zweck) => {
     orte.forEach(([x, z], k2) => {
-      const keil = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 7e-3, 0.1, 4).rotateY(Math.PI / 4), M$2.galv);
+      const keil = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 7e-3, 0.1, 4).rotateY(Math.PI / 4), M$3.galv);
       keil.position.set(x, sockel + 0.015, z);
       H.add(keil);
-      cyl(H, M$2.black, x, sockel + 0.05, z, 4e-3, 0.024, "x", 8);
-      cyl(H, M$2.galv, x, (sockel + 0.14) / 2, z, 4e-3, 0.14 - sockel);
+      cyl(H, M$3.black, x, sockel + 0.05, z, 4e-3, 0.024, "x", 8);
+      cyl(H, M$3.galv, x, (sockel + 0.14) / 2, z, 4e-3, 0.14 - sockel);
       cyl(H, litze, x + 6e-3, sockel - 0.085, z, 28e-4, 0.1);
       const yk = sockel - 0.07 - k2 % 3 * 0.018;
-      box(H, M$2.brass, x + 3e-3, yk, z, 0.018, 0.012, 0.011);
-      cyl(H, M$2.black, x + 3e-3, yk - 0.022, z, 65e-4, 0.014, "y", 8);
+      box(H, M$3.brass, x + 3e-3, yk, z, 0.018, 0.012, 0.011);
+      cyl(H, M$3.black, x + 3e-3, yk - 0.022, z, 65e-4, 0.014, "y", 8);
       box(H, weiss, x + 3e-3, sockel - 0.128, z, 0.014, 4e-3, 9e-3);
       if (federn2) {
         const f2 = feder$1(H, 0.0185, 42e-4, 11, x, 0, z);
         f2.material = braun;
-        cyl(H, M$2.galv, x, 2e-3, z, 0.022, 4e-3);
+        cyl(H, M$3.galv, x, 2e-3, z, 0.022, 4e-3);
         const top = group(H, x, 0.1, z);
-        cyl(top, M$2.galv, 0, 0, 0, 0.022, 5e-3);
-        for (const y of [7e-3, 0.015]) cyl(top, M$2.galv, 0, y, 0, 9e-3, 7e-3, "y", 6);
-        cyl(top, M$2.galv, 0, 0.016, 0, 5e-3, 0.034);
-        cyl(top, M$2.galv, 0, 0.027, 0, 13e-4, 0.024, "x", 6);
+        cyl(top, M$3.galv, 0, 0, 0, 0.022, 5e-3);
+        for (const y of [7e-3, 0.015]) cyl(top, M$3.galv, 0, y, 0, 9e-3, 7e-3, "y", 6);
+        cyl(top, M$3.galv, 0, 0.016, 0, 5e-3, 0.034);
+        cyl(top, M$3.galv, 0, 0.027, 0, 13e-4, 0.024, "x", 6);
         teile.push({ f: f2, top, k: k2 });
       } else {
-        for (const y of [0.034, 0.043]) cyl(H, M$2.galv, x, y, z, 9e-3, 7e-3, "y", 6);
+        for (const y of [0.034, 0.043]) cyl(H, M$3.galv, x, y, z, 9e-3, 7e-3, "y", 6);
         const ys = sockel - 0.19 - k2 % 2 * 0.05;
         box(H, sensor, x - 0.0155, ys, z, 0.022, 0.13, 0.024);
-        box(H, M$2.galv, x - 0.012, ys + 0.03, z, 0.034, 0.014, 0.0245);
+        box(H, M$3.galv, x - 0.012, ys + 0.03, z, 0.034, 0.014, 0.0245);
         box(H, weiss, x - 0.0268, ys - 0.025, z, 4e-4, 0.05, 0.016);
-        cyl(H, M$2.grey, x - 0.02, ys + 0.1, z, 2e-3, 0.08);
+        cyl(H, M$3.grey, x - 0.02, ys + 0.1, z, 2e-3, 0.08);
       }
     });
     const ring = [];
@@ -6492,14 +6599,14 @@ function buildMechanik(w, m) {
       const b = i / 24 * Math.PI * 2;
       ring.push(new THREE.Vector3(Math.cos(b) * 0.055, sockel + 0.02 + Math.sin(b) * 4e-3, Math.sin(b) * 0.09));
     }
-    H.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring, true), 48, 11e-4, 5, true), M$2.galv));
+    H.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring, true), 48, 11e-4, 5, true), M$3.galv));
     if (!federn2) {
       ring.length = 0;
       for (const [x, z] of orte) ring.push(new THREE.Vector3(x + 4e-3, 0.13, z));
       H.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring), 24, 9e-4, 4), std$2(12088122, 0.4, 0.7)));
-      box(H, M$2.blue, 0, sockel - 0.35, 0, 0.06, 8e-3, 0.23);
+      box(H, M$3.blue, 0, sockel - 0.35, 0, 0.06, 8e-3, 0.23);
       box(H, std$2(12819043, 0.8), 0, sockel - 0.325, 0, 0.052, 0.042, 0.18);
-      for (const z of [-0.103, 0.103]) cyl(H, M$2.galv, 0, sockel - 0.342, z, 9e-3, 0.01, "y", 6);
+      for (const z of [-0.103, 0.103]) cyl(H, M$3.galv, 0, sockel - 0.342, z, 9e-3, 0.01, "y", 6);
     }
     for (const t2 of federn2 ? teile : []) {
       t2.f.userData.einzeln = true;
@@ -6508,7 +6615,7 @@ function buildMechanik(w, m) {
       });
     }
     verschmelzen(H);
-    w.hit(H, { label: name, info: () => ({ titel: `${name} (2:1-Festpunkt)`, zustand: `≈ ${(kraft(federn2) / 1e3).toFixed(2)} kN je Seil`, zweck }) });
+    w.hit(H, { label: name2, info: () => ({ titel: `${name2} (2:1-Festpunkt)`, zustand: `≈ ${(kraft(federn2) / 1e3).toFixed(2)} kN je Seil`, zweck }) });
   };
   aufh(
     group(sc, m.CW_X, m.TOP - 0.44, m.FIX_Z),
@@ -6531,15 +6638,15 @@ function buildMechanik(w, m) {
   box(lm, grau, 0.0925, 0.105, 0, 0.045, 0.035, 0.21);
   box(lm, grau, 0.0925, -0.105, 0, 0.045, 0.035, 0.21);
   for (const z of [-0.0975, 0.0975]) box(lm, grau, 0.0925, 0, z, 0.045, 0.175, 0.015);
-  box(lm, M$2.dark, 0.0705, 0, 0, 1e-3, 0.175, 0.18);
+  box(lm, M$3.dark, 0.0705, 0, 0, 1e-3, 0.175, 0.18);
   box(lm, weiss, 0.085, 0, 0, 0.03, 0.09, 0.105);
   box(lm, std$2(1848456, 0.5), 0.1005, 0.012, 0, 1e-3, 0.05, 0.1);
   const rot = new THREE.MeshStandardMaterial({ color: 3804170, emissive: 16722448, emissiveIntensity: 1.6 });
   box(lm, rot, 0.1012, 0.018, 0.025, 5e-4, 3e-3, 0.012);
   for (const y of [0.028, 0.014, 0]) cyl(lm, std$2(5903376, 0.4), 0.1012, y, -0.03, 2e-3, 1e-3, "x", 8);
-  for (const z of [-0.025, 0, 0.025]) box(lm, M$2.black, 0.1012, -0.024, z, 2e-3, 8e-3, 0.012);
+  for (const z of [-0.025, 0, 0.025]) box(lm, M$3.black, 0.1012, -0.024, z, 2e-3, 8e-3, 0.012);
   for (const y of [-0.05, 0.05]) box(lm, std$2(3050319, 0.5), 0.08, y, 0, 0.018, 0.012, 0.1);
-  for (let i = 0; i < 5; i++) cyl(lm, M$2.grey, 0.03, 0.18, -0.06 + i * 0.03, 35e-4, 0.12);
+  for (let i = 0; i < 5; i++) cyl(lm, M$3.grey, 0.03, 0.18, -0.06 + i * 0.03, 35e-4, 0.12);
   verschmelzen(lm);
   box(lm, glas, 0.113, 0, 0, 3e-3, 0.17, 0.175).userData.noHit = true;
   w.label(lm, ["Lastmessung", "Alarm 1  2  3"], 0.1012, -0.036, 0, 0.09, 0.013, Math.PI / 2, "#eeeeea", "#111", 26).userData.noHit = true;
@@ -6559,25 +6666,25 @@ function buildMechanik(w, m) {
   const sync = new THREE.Group();
   sync.position.set(m.CX, fy, z0);
   car.add(sync);
-  box(sync, M$2.blue, (fx - m.CX - 0.72) / 2, 0, 0, fx - m.CX + 0.72, 0.028, 0.028);
+  box(sync, M$3.blue, (fx - m.CX - 0.72) / 2, 0, 0, fx - m.CX + 0.72, 0.028, 0.028);
   const hebel = group(car, fx, fy, z0);
-  box(hebel, M$2.galv, 0, 0, 0.12, 8e-3, 0.05, 0.27);
-  for (const z of [0.06, 0.2]) cyl(hebel, M$2.dark, 45e-4, 0, z, 0.01, 2e-3, "x", 12);
-  cyl(hebel, M$2.galv, 0, 0, 0, 0.03, 0.02, "x");
-  cyl(hebel, M$2.galv, 0.014, 0, 0, 0.012, 0.012, "x", 6);
-  box(hebel, M$2.galv, -6e-3, 0, zs, 6e-3, 0.22, 0.04);
+  box(hebel, M$3.galv, 0, 0, 0.12, 8e-3, 0.05, 0.27);
+  for (const z of [0.06, 0.2]) cyl(hebel, M$3.dark, 45e-4, 0, z, 0.01, 2e-3, "x", 12);
+  cyl(hebel, M$3.galv, 0, 0, 0, 0.03, 0.02, "x");
+  cyl(hebel, M$3.galv, 0.014, 0, 0, 0.012, 0.012, "x", 6);
+  box(hebel, M$3.galv, -6e-3, 0, zs, 6e-3, 0.22, 0.04);
   for (const y of [-0.095, 0.095]) {
-    box(hebel, M$2.galv, xs / 2, y, zs, -xs, 0.016, 0.024);
-    box(hebel, M$2.galv, xs, y * 1.25, zs, 0.018, 0.06, 0.018);
-    box(hebel, M$2.brass, xs, y * 1.65, zs, 0.012, 0.012, 0.012);
+    box(hebel, M$3.galv, xs / 2, y, zs, -xs, 0.016, 0.024);
+    box(hebel, M$3.galv, xs, y * 1.25, zs, 0.018, 0.06, 0.018);
+    box(hebel, M$3.brass, xs, y * 1.65, zs, 0.012, 0.012, 0.012);
   }
   const hFeder = feder$1(car, 9e-3, 18e-4, 5, fx + 0.012, fy + 0.028, z0 + 0.05);
-  box(car, M$2.galv, fx - 0.04, fy + 0.155, z0 + 0.05, 0.13, 6e-3, 0.035);
-  const s71 = box(car, M$2.black, m.x1 + 0.03, fy - 0.075, z0 + 0.09, 0.032, 0.05, 0.032);
-  box(car, M$2.galv, m.x1 + 0.012, fy - 0.075, z0 + 0.09, 4e-3, 0.09, 0.05);
+  box(car, M$3.galv, fx - 0.04, fy + 0.155, z0 + 0.05, 0.13, 6e-3, 0.035);
+  const s71 = box(car, M$3.black, m.x1 + 0.03, fy - 0.075, z0 + 0.09, 0.032, 0.05, 0.032);
+  box(car, M$3.galv, m.x1 + 0.012, fy - 0.075, z0 + 0.09, 4e-3, 0.09, 0.05);
   const s71Hebel = group(car, m.x1 + 0.03, fy - 0.048, z0 + 0.078);
-  box(s71Hebel, M$2.black, 0, 8e-3, -0.022, 6e-3, 6e-3, 0.05);
-  cyl(sync, M$2.black, m.x1 + 0.03 - m.CX, 0, 0, 0.024, 0.02, "x");
+  box(s71Hebel, M$3.black, 0, 8e-3, -0.022, 6e-3, 6e-3, 0.05);
+  cyl(sync, M$3.black, m.x1 + 0.03 - m.CX, 0, 0, 0.024, 0.02, "x");
   const keile = [];
   const keilMat = std$2(9080208, 0.45, 0.8);
   for (const x of [m.CX - 0.72, m.CX + 0.69]) for (const z of [-0.0103, 0.0103]) keile.push(box(car, keilMat, x, -0.39, z, 0.028, 0.06, 35e-4));
@@ -6595,23 +6702,23 @@ function buildMechanik(w, m) {
   let armW = 0;
   const RY2 = 2.45, rx = m.x0 - 0.115, ES_Z = 0.212, BZ2 = 0.172, RR2 = 0.025;
   const s61 = box(car, std$2(4540492, 0.7), m.x0 - 0.0425, RY2, BZ2, 0.075, 0.035, 0.035), st = group(s61, 0, 0, 0);
-  box(st, M$2.dark, -0.05, -8e-3, 0, 0.026, 0.05, 0.034);
+  box(st, M$3.dark, -0.05, -8e-3, 0, 0.026, 0.05, 0.034);
   cyl(st, std$2(15658730, 0.5), 0.0465, 0, 0, 0.011, 0.018, "x", 12);
-  box(st, M$2.dark, 0, -1e-3, 0.0185, 0.066, 0.03, 3e-3);
+  box(st, M$3.dark, 0, -1e-3, 0.0185, 0.066, 0.03, 3e-3);
   w.label(s61, ["S6.1"], 8e-3, 0, 0.0203, 0.03, 0.013, 0, "#e8e8e4", "#111", 40).userData.noHit = true;
-  box(st, M$2.galv, 1e-3, 0.019, 0, 0.118, 25e-4, 0.045);
-  for (const x of [-0.036, 0.04]) box(st, M$2.black, x, 0.0204, 0.012, 0.03, 5e-4, 5e-3);
+  box(st, M$3.galv, 1e-3, 0.019, 0, 0.118, 25e-4, 0.045);
+  for (const x of [-0.036, 0.04]) box(st, M$3.black, x, 0.0204, 0.012, 0.03, 5e-4, 5e-3);
   verschmelzen(st);
   const esH = group(car, m.x0 - 0.095, RY2 - 0.035, ES_Z - 0.014);
-  cyl(esH, M$2.dark, 0, 0, -6e-3, 9e-3, 0.016, "z");
-  cyl(esH, M$2.galv, 0, 0, 4e-3, 5e-3, 6e-3, "z", 6);
+  cyl(esH, M$3.dark, 0, 0, -6e-3, 9e-3, 0.016, "z");
+  cyl(esH, M$3.galv, 0, 0, 4e-3, 5e-3, 6e-3, "z", 6);
   const rp = new THREE.Vector3(rx - (m.x0 - 0.095), 0.035, 0);
-  spanne(stab(esH, M$2.brass, 4e-3), new THREE.Vector3(), rp);
+  spanne(stab(esH, M$3.brass, 4e-3), new THREE.Vector3(), rp);
   const esRolle = group(esH, rp.x, rp.y, 0.014);
-  cyl(esRolle, M$2.rubber, 0, 0, 0, RR2, 0.012, "z", 28);
-  cyl(esRolle, M$2.grey, 0, 0, 0, 0.019, 0.0124, "z", 24);
-  cyl(esRolle, M$2.brass, 0, 0, 0, 4e-3, 0.015, "z", 10);
-  for (let i = 0; i < 4; i++) box(esRolle, M$2.rubber, 0, 0, 0, 0.038, 2e-3, 0.0135).rotation.z = i * Math.PI / 4;
+  cyl(esRolle, M$3.rubber, 0, 0, 0, RR2, 0.012, "z", 28);
+  cyl(esRolle, M$3.grey, 0, 0, 0, 0.019, 0.0124, "z", 24);
+  cyl(esRolle, M$3.brass, 0, 0, 0, 4e-3, 0.015, "z", 10);
+  for (let i = 0; i < 4; i++) box(esRolle, M$3.rubber, 0, 0, 0, 0.038, 2e-3, 0.0135).rotation.z = i * Math.PI / 4;
   verschmelzen(esRolle);
   w.hit(s61, { label: "S6.1 Notendschalter (Rollenhebel)", info: () => w.gliedInfo("S6.1") });
   w.anker.set("S6.1", [{ obj: s61, zone: "korb" }]);
@@ -6619,10 +6726,10 @@ function buildMechanik(w, m) {
   w.gliedObj["S6.1"] = s61;
   const kurveX = rx - RR2 - 4e-3, kurve = (y0, dir) => {
     const yA = y0 + dir * 0.04, yB = y0 + dir * 0.12, yEnd = dir > 0 ? m.TOP - 0.25 : yB - 1;
-    const rampe = box(sc, M$2.dark, kurveX + 6e-3, (yA + yB) / 2, ES_Z, 6e-3, Math.abs(yB - yA) + 0.01, 0.04);
+    const rampe = box(sc, M$3.dark, kurveX + 6e-3, (yA + yB) / 2, ES_Z, 6e-3, Math.abs(yB - yA) + 0.01, 0.04);
     rampe.rotation.z = -dir * Math.atan2(0.012, 0.08);
-    const schiene = box(sc, M$2.dark, kurveX + 0.012, (yB + yEnd) / 2, ES_Z, 6e-3, Math.abs(yEnd - yB), 0.04);
-    for (const yy of [yB + (yEnd - yB) * 0.2, yB + (yEnd - yB) * 0.8]) box(sc, M$2.galv, (kurveX + SX0) / 2, yy, ES_Z, kurveX - SX0, 0.03, 0.03);
+    const schiene = box(sc, M$3.dark, kurveX + 0.012, (yB + yEnd) / 2, ES_Z, 6e-3, Math.abs(yEnd - yB), 0.04);
+    for (const yy of [yB + (yEnd - yB) * 0.2, yB + (yEnd - yB) * 0.8]) box(sc, M$3.galv, (kurveX + SX0) / 2, yy, ES_Z, kurveX - SX0, 0.03, 0.03);
     for (const o of [rampe, schiene]) w.hit(o, { label: `Schaltkurve Notendschalter ${dir > 0 ? "oben" : "unten"}`, info: info(
       `Schaltkurve S6.1 ${dir > 0 ? "oben" : "unten"}`,
       "Fährt die Kabine über die Endhaltestelle hinaus, läuft die Rolle von S6.1 auf diese Kurve. Ab 12 cm Überfahrt ist der Schalter offen und der Sicherheitskreis unterbrochen.",
@@ -6657,7 +6764,7 @@ function buildMechanik(w, m) {
         t2.f.scale.y = hh;
         t2.top.position.y = hh + 2e-3;
       }
-      const zu = s.fangY !== null || !s31() && s.v < -0.02;
+      const zu = s.fangY !== null;
       fh2 += ((zu ? 1 : 0) - fh2) * k2;
       const th = 12 * fh2 * rad;
       hebel.rotation.x = -th;
@@ -6676,6 +6783,601 @@ function buildMechanik(w, m) {
       if (es2 > 0.05) esRolle.rotation.z = -weg2 / RR2;
     }
   };
+}
+const wo = (d, e) => (e === "a" ? d.ea : d.eb) ?? { an: e === "a" ? d.a : d.b, steckt: true };
+const setze = (d, e, x) => {
+  if (e === "a") d.ea = x;
+  else d.eb = x;
+};
+const verlegt = (d, e) => {
+  const x = wo(d, e);
+  return !x.steckt || x.an !== (e === "a" ? d.a : d.b);
+};
+const anKlemme = (w, k2) => w.schrank.draehte.flatMap((d) => ["a", "b"].filter((e) => wo(d, e).an === k2).map((e) => ({ d, e })));
+const heimNetz = (s, k2) => {
+  var _a3;
+  const x = (_a3 = klemme$1(k2)) == null ? void 0 : _a3.k;
+  return !x ? void 0 : x.sk === void 0 || x.sk === "N" ? x.netz : SK_NETZ(x.sk === "" ? 0 : s.idx(x.sk) + 1);
+};
+const punkt$1 = (n) => n === "L1.F4" ? 0 : n.startsWith("SK.") ? +n.slice(3) : -1;
+const FOLGE = {
+  "L1.F4": ["Z1", { G1: "L1.F4", "F4.1": "L1.F4", K7: "L.K7", K1000: "L.K1000", S101: "L.S101", S140: "L.S140", S141: "L.S141" }],
+  "N.F4": ["Z1", { G1: "N.F4", A1: "N.K", "A7.1": "L.K7", "A7.2": "L.K7", K140: "L.S140", K141: "L.S141" }],
+  "DC.G1": ["G1", { A1: "DC.G1" }],
+  "GND.G1": ["G1", { A1: "GND.G1" }],
+  "L.Lo": ["Q1", { K1000: "L.F4V", F5: "L.F5", F110: "L1.FU" }],
+  // F110 ohne Spannung: K1002 und K1000.1 ziehen nicht an
+  "N.USV": ["A1000", { K1000: "N.F4V", "X31.1": "N.X31", K1002: "L1.FU" }],
+  "L.F1002": ["F1002", { Q1: "L.Lo" }]
+};
+const LEITER = ["L", "SK", "DC", "MOT"], RUECK = ["N", "PE", "GND"];
+const SCHUTZ = [
+  [/^(SK\.|L\.(K1F|XO3)$)/, "F4.1", (s) => {
+    s.glied("F4.1").closed = false;
+  }],
+  [/^L\.(F21|K10)$/, "F21", (s) => {
+    s.f21 = false;
+  }],
+  [/^L\.F5$/, "F5", (s) => {
+    s.sich.F5 = false;
+  }],
+  [/^L\.F1000$/, "F1000.1", (s) => {
+    s.sich["F1000.1"] = false;
+  }],
+  [/^(L1\.F4|L\.(F4H|K7|K1000|S140|S141|S101))$/, "F4", (s) => {
+    s.sich.F4 = false;
+  }],
+  [/^L\.(F1001|Q1N|S1000)$/, "F1001", (s) => {
+    s.sich.F1001 = false;
+  }],
+  [/^L\.(F1002|Lo|F4V)$/, "F1002", (s) => {
+    s.sich.F1002 = false;
+  }]
+];
+let kurzschluss = [];
+function auswerten(w, s) {
+  var _a3;
+  const ds = w.schrank.draehte, uf = /* @__PURE__ */ new Map();
+  const kl = "ohneKlemmen" in w.schrank ? () => void 0 : klemme$1;
+  const find = (x) => {
+    const p = uf.get(x);
+    if (p === void 0 || p === x) return x;
+    const r = find(p);
+    uf.set(x, r);
+    return r;
+  };
+  const geraete = /* @__PURE__ */ new Map(), heim = /* @__PURE__ */ new Map();
+  ds.forEach((d, i) => {
+    if (!d.netz) return;
+    const n = d.netz, knoten = (e) => {
+      const k2 = wo(d, e).an;
+      if (kl(k2)) {
+        const h = heimNetz(s, k2);
+        if (h) heim.set(k2, h);
+        return k2;
+      }
+      const g = k2 === "raus" ? d.art === "feld" ? `raus#${i}` : `raus@${n}` : `${k2}@${n}`;
+      let a = geraete.get(n);
+      if (!a) geraete.set(n, a = /* @__PURE__ */ new Set());
+      a.add(g);
+      heim.set(g, n);
+      return g;
+    };
+    const A = knoten("a"), B2 = knoten("b");
+    if (wo(d, "a").steckt && wo(d, "b").steckt) uf.set(find(A), find(B2));
+  });
+  for (const k2 of heim.keys()) if (((_a3 = kl(k2)) == null ? void 0 : _a3.k.art) === "PE") uf.set(find(k2), find("Tragschiene"));
+  const offen = /* @__PURE__ */ new Set(), ab2 = /* @__PURE__ */ new Set(), drahtBr = [], tot = /* @__PURE__ */ new Set(), fiel = [];
+  for (const [n, gs] of geraete) {
+    if (new Set([...gs].map(find)).size < 2) continue;
+    const p = punkt$1(n);
+    if (p > 0) offen.add(p);
+    else if (FOLGE[n]) {
+      const [q, folge] = FOLGE[n], r = find(`${q}@${n}`);
+      for (const [k2, z] of Object.entries(folge)) if (find(kl(k2) ? k2 : `${k2}@${n}`) !== r) ab2.add(z);
+    } else ab2.add(n);
+    if (p > 0) {
+      const g = s.chain[p - 1].bmk === "TKC" ? "A1" : s.chain[p - 1].bmk, f2 = ds.findIndex((d) => d.netz === n && d.art === "feld");
+      const u = gs.has(`${g}@${n}`) ? `${g}@${n}` : f2 >= 0 ? `raus#${f2}` : void 0;
+      if (u) {
+        for (const [k2, h] of heim) if (h === n && kl(k2) && find(k2) !== find(u)) tot.add(k2);
+      }
+    }
+  }
+  const gruppen = /* @__PURE__ */ new Map();
+  for (const [x, n] of heim) {
+    const r = find(x);
+    let a = gruppen.get(r);
+    if (!a) gruppen.set(r, a = /* @__PURE__ */ new Set());
+    a.add(n);
+  }
+  kurzschluss = [];
+  for (const g of gruppen.values()) if (g.size > 1) {
+    const ns = [...g], ps = ns.map(punkt$1).filter((p) => p >= 0), art = (n) => {
+      var _a4;
+      return ((_a4 = NETZE.get(n)) == null ? void 0 : _a4.art) ?? "";
+    };
+    for (let i = 1; i < ps.length; i++) drahtBr.push([ps[0], ps[i]]);
+    if (!ns.some((n) => RUECK.includes(art(n))) || !ns.some((n) => LEITER.includes(art(n)))) continue;
+    for (const n of ns.filter((n2) => LEITER.includes(art(n2)))) {
+      const sch2 = SCHUTZ.find(([re]) => re.test(n));
+      if (sch2) {
+        kurzschluss.push(sch2[2]);
+        if (!fiel.includes(sch2[1])) fiel.push(sch2[1]);
+      } else ab2.add(n);
+    }
+  }
+  for (const f2 of kurzschluss) f2(s);
+  s.offen = offen;
+  s.ab = ab2;
+  s.drahtBr = drahtBr;
+  w.schrank.tot = tot;
+  s.adernLos = ds.reduce((a, d) => a + (verlegt(d, "a") || verlegt(d, "b") ? 1 : 0), 0);
+  return fiel;
+}
+const bild = (s) => ({ offen: new Set(s.offen), kurz: kurzschluss.length, br: s.drahtBr.length, L: s.live(), on: s.on(), licht: s.carLight(), schacht: s.schachtLicht(), tuer: s.antrieb(), fahrt: s.antriebOk(), usv: s.usvOut(), usvEin: s.usvIn(), netz: s.k1002() });
+const unterschied = (s, v, n) => {
+  var _a3;
+  const t2 = [], z = s.chain.length;
+  if (v.on !== n.on) t2.push(n.on ? "Die Steuerung hat wieder Spannung." : "Die Steuerung hat keine Spannung mehr: FST dunkel, Sicherheitskreis ohne Spannung.");
+  else {
+    const weg2 = n.L.findIndex((x, i) => v.L[i] && !x), neu = n.L.findIndex((x, i) => !v.L[i] && x), p = [...n.offen].find((q) => !v.offen.has(q));
+    if (p !== void 0 && n.L.some((x, i) => v.L[i] && !x)) t2.push(`Sicherheitskreis unterbrochen zwischen ${s.chain[p - 1].bmk} und ${((_a3 = s.chain[p]) == null ? void 0 : _a3.bmk) ?? "K14/FST"}${n.L[z] ? "" : ", der Aufzug bleibt stehen"}.`);
+    else if (weg2 >= 0) t2.push(`Sicherheitskreis unterbrochen: ab ${s.pointName(weg2)} keine Spannung mehr${n.L[z] ? "" : ", der Aufzug bleibt stehen"}.`);
+    if (neu >= 0) t2.push(s.drahtBr.length ? `Sicherheitskreis überbrückt: ab ${s.pointName(neu)} wieder Spannung. Achtung, damit ist ein Schutzkontakt außer Kraft!` : `Sicherheitskreis ab ${s.pointName(neu)} wieder unter Spannung.`);
+  }
+  const b = s.drahtBr.at(-1);
+  if (b && n.br > v.br) t2.push(`Die Ader verbindet zwei Punkte des Sicherheitskreises (${s.pointName(Math.min(...b))} und ${s.pointName(Math.max(...b))}): alles dazwischen ist überbrückt und schützt nicht mehr. Lebensgefährlich!`);
+  if (v.licht !== n.licht) t2.push(n.licht ? "Fahrkorblicht wieder an." : "Fahrkorblicht aus. Die FST nimmt keine Rufe mehr an (Fernabschaltung).");
+  if (v.schacht !== n.schacht) t2.push(n.schacht ? "Schachtlicht wieder an." : "Schachtlicht aus.");
+  if (v.tuer !== n.tuer) t2.push(n.tuer ? "Die Türantriebe haben wieder Spannung." : "Die Türantriebe haben keine Spannung mehr: die Türen bewegen sich nicht.");
+  if (v.fahrt !== n.fahrt) t2.push(n.fahrt ? "Antrieb wieder vollständig angeschlossen." : "Antrieb unvollständig (Umrichter, Motor, Bremse oder Verbindung zum Fahrkorb): der Aufzug kann nicht fahren.");
+  if (v.kurz && !n.kurz) t2.push("Kurzschluss beseitigt. Die ausgelöste Sicherung jetzt von Hand wieder einschalten.");
+  if (v.on === n.on && v.netz !== n.netz) t2.push(n.netz ? "K1002 zieht wieder an: der Umrichter hat Netz." : "K1002 fällt ab: der Umrichter hat kein Netz mehr, Normalfahrt ist nicht möglich.");
+  if (v.usvEin !== n.usvEin) t2.push(n.usvEin ? "Die USV hat wieder Netz." : "Die USV hat kein Netz mehr und läuft auf Akku.");
+  if (v.usv !== n.usv) t2.push(n.usv ? "Die USV liefert wieder Strom." : "Der USV-Ausgang hat keine Spannung mehr.");
+  return t2;
+};
+function aendern(w, s, d, e, x) {
+  var _a3;
+  const vor = bild(s);
+  if (d.art === "kamm" && !x.steckt) {
+    setze(d, "a", { ...wo(d, "a"), steckt: false });
+    setze(d, "b", { ...wo(d, "b"), steckt: false });
+  } else if (d.art === "kamm") {
+    const l = (_a3 = klemme$1(x.an)) == null ? void 0 : _a3.l, i = l ? l.k.findIndex((k2) => `${l.id}.${k2.nr}` === x.an) : -1;
+    const j = !l ? -1 : i + 1 < l.k.length ? i + 1 : i - 1, nb = l && j >= 0 ? `${l.id}.${l.k[j].nr}` : x.an;
+    setze(d, "a", { an: j < i ? nb : x.an, steckt: x.steckt });
+    setze(d, "b", { an: j < i ? x.an : nb, steckt: x.steckt });
+  } else setze(d, e, x);
+  w.schrank.neu([d]);
+  const fiel = auswerten(w, s), t2 = unterschied(s, vor, bild(s));
+  if (fiel.length) t2.unshift(`Kurzschluss! ${fiel.join(", ")} hat ausgelöst.`);
+  if (!t2.length && !verlegt(d, e)) t2.push(d.art === "kamm" ? "Steckbrücke wieder richtig gesteckt." : "Ader wieder richtig angeklemmt.");
+  if (!t2.length) {
+    const n = d.netz ? NETZE.get(d.netz) : void 0;
+    t2.push(!n ? "Meldeleitung: die Steuerung bekommt dieses Signal nicht mehr (oder wieder)." : n.art === "PE" ? "Schutzleiter: die Anlage läuft weiter, aber bei einem Isolationsfehler stünde das Gehäuse unter Spannung. Lebensgefährlich!" : "Im Moment keine Wirkung: es fällt erst auf, wenn dieser Abzweig gebraucht wird.");
+  }
+  return t2.join(" ");
+}
+const M$2 = 1600, RAND$1 = 24;
+const xy = (x, z) => [(x - X0$1) * M$2 + RAND$1, (z - Z0) * M$2 + RAND$1];
+const FARBE = { sw: "#151515", bn: "#7a4520", bu: "#2f78d0", gr: "#7d8085", ws: "#f4f4ee", rt: "#d02020", dbu: "#1c3488", ge: "#e5c21a", gn: "#2f9a45", vi: "#7a4a9e", rs: "#e07ca0", gnye: "#c8d21a" };
+function anschluesse() {
+  const m = /* @__PURE__ */ new Map(), setz = (id, x, z, ox, oz) => m.set(id, { p: xy(x, z), o: [ox, oz] });
+  for (const s of ST) {
+    const k0 = B(s.bu, s.bv), ms = stMass(s), laengs = ms.ax === "x";
+    for (let k2 = 1; k2 <= s.n; k2++) {
+      const [off, quer] = stiftOff(s, k2, ms.p), x = k0.x + (laengs ? off : quer), z = k0.z + (laengs ? quer : off);
+      const o = s.dir === "x-" ? [-1, 0] : s.dir === "x+" ? [1, 0] : s.dir === "z-" ? [0, -1] : s.dir === "z+" ? [0, 1] : [0, 0];
+      setz(`${s.id}.${k2}`, x + o[0] * ms.D / 2, z + o[1] * ms.D / 2, o[0], o[1]);
+    }
+  }
+  const bp = B(0.985, 0.025), k10 = RELAIS.find((r) => r[0] === "K10");
+  setz("BP", bp.x, bp.z, 0, 0);
+  for (const [nm, d] of [["11", -0.04], ["14", 0.04]]) {
+    const p = B(k10[1] + d, k10[2]);
+    setz(`K10.${nm}`, p.x, p.z, 0, 0);
+  }
+  for (const [nm, s, dz] of [["A1", -1, 6e-3], ["A2", -1, -6e-3], ["11", 1, 7e-3], ["21", 1, -7e-3], ["14", 1, 25e-4], ["24", 1, -25e-4]]) setz(`K5.${nm}`, RX$1 + s * 0.03, -0.2771 + dz, s, 0);
+  REIHE.forEach(([id, art], i) => {
+    if (art !== "end" && art !== "leer") for (const s of [-1, 1]) setz(`K.${id}${s < 0 ? "L" : "R"}`, RX$1 + s * 0.03, -0.2692 + KP * (i + 0.5), s, 0);
+  });
+  for (const [nm, x, z, s] of [["NT.P", -0.34, 0.0286, -1], ["NT.M", -0.34, 0.0314, -1], ["NT.L", -0.161, 0.017, 1], ["NT.N", -0.161, 0.0198, 1]]) setz(nm, x, z, s, 0);
+  for (const [nm, x, z] of [["TN.13", -0.1195, 0.072], ["TN.14", -0.1195, 0.084], ["TS.13", -0.1695, 0.072], ["TS.14", -0.1695, 0.084]]) setz(nm, x, z, 0, -1);
+  setz("PE.B", -0.4265, -0.328, 0, 0);
+  return m;
+}
+const kabel = () => kabelListe().map((k2) => {
+  const weg2 = [...k2.innen, ...k2.kern ?? []].map((v) => xy(v.x, v.z));
+  return { id: k2.id, name: k2.name, r: k2.r, adern: k2.adern, weg: [[weg2[0][0], xy(0, Z0)[1]], ...weg2] };
+});
+function kastenAdern() {
+  const out = [], dazu = (a, b, f2, art, k2) => out.push({ a, b, f: f2, art, kabel: k2, net: netzAn(a) ?? netzAn(b) });
+  const stifte = anschluesse(), stift = (id) => stifte.has(id) ? id : `${id}L`;
+  for (const k2 of kabelListe()) for (const a of k2.adern) dazu(`W:${k2.id}`, stift(a.an), a.f, "kabel", k2.id);
+  for (const [a, b, f2] of DRAEHTE) dazu(stift(a), stift(b), f2, "ader");
+  for (const [a, b, f2] of BRUECKEN) dazu(a, b, f2 ?? "rt", "bruecke");
+  for (const [a, b] of BAHN) dazu(a, b, "ge", "bahn");
+  for (const [a, b] of [...KAMM, ["45", "38"], ["38", "PE1"], ["PE1", "PE2"], ["PE2", "PE3"]]) dazu(`K.${a}L`, `K.${b}L`, "rt", "bruecke");
+  dazu("BP", "K.PE1L", "gnye", "bruecke");
+  for (const [id, art] of REIHE) if (art !== "end" && art !== "leer") dazu(`K.${id}L`, `K.${id}R`, "gr", "durch");
+  return out;
+}
+function kastenWeg(adern, wahl2) {
+  const x = adern[wahl2];
+  if (!x.net) return [wahl2];
+  const netz = adern.map((_, i) => i).filter((i) => adern[i].net === x.net), bei = (k22) => netz.filter((i) => adern[i].a === k22 || adern[i].b === k22);
+  const andere = (i, k22) => adern[i].a === k22 ? adern[i].b : adern[i].a;
+  const feld2 = (k22) => k22.startsWith("W:") && k22 !== "W:W1";
+  let speis = "", her = /* @__PURE__ */ new Map();
+  for (const durch of [false, true]) {
+    const q = [x.a, x.b].filter((k22) => durch || !feld2(k22));
+    her = new Map(q.map((k22) => [k22, []]));
+    while (q.length && !speis) {
+      const k22 = q.shift();
+      if (k22 === "W:W1") speis = k22;
+      else for (const i of bei(k22)) if (i !== wahl2) {
+        const n = andere(i, k22);
+        if (!her.has(n) && (durch || !feld2(n))) {
+          her.set(n, [i, ...her.get(k22)]);
+          q.push(n);
+        }
+      }
+    }
+    if (speis) break;
+  }
+  const vorne = speis ? her.get(speis) : [], weg2 = [...vorne, wahl2];
+  const da = new Set(weg2.flatMap((i) => [adern[i].a, adern[i].b]));
+  const amAnfang = (k22) => vorne.length > 0 && (adern[vorne.at(-1)].a === k22 || adern[vorne.at(-1)].b === k22);
+  let k2 = speis ? amAnfang(x.a) ? x.b : amAnfang(x.b) ? x.a : x.a === speis ? x.b : x.a : x.b;
+  da.add(x.a);
+  da.add(x.b);
+  for (; ; ) {
+    if (k2.startsWith("W:") && k2 !== speis) break;
+    const weiter2 = bei(k2).filter((i) => !weg2.includes(i) && !da.has(andere(i, k2)));
+    if (!weiter2.length) break;
+    weiter2.sort((i, j) => +!andere(i, k2).startsWith("W:") - +!andere(j, k2).startsWith("W:"));
+    weg2.push(weiter2[0]);
+    k2 = andere(weiter2[0], k2);
+    da.add(k2);
+  }
+  return weg2;
+}
+const zeile = (id) => {
+  var _a3;
+  if (id.startsWith("W:")) return "";
+  const [s, n] = id.split(".");
+  if (s === "K") return KL_TEXT[n.replace(/[LR]$/, "")] ?? "";
+  return ((_a3 = PINS[s]) == null ? void 0 : _a3[+n - 1]) ?? "";
+};
+const kurz$1 = (id) => id.startsWith("W:") ? id.slice(2) : id.replace(/^K\.(.+?)[LR]$/, "-X200.$1");
+class Kasten2D {
+  constructor(root, sim2, spannung2) {
+    __publicField(this, "adern", kastenAdern());
+    __publicField(this, "stifte", anschluesse());
+    __publicField(this, "leitungen", kabel());
+    __publicField(this, "fest", null);
+    __publicField(this, "schwebt", null);
+    __publicField(this, "svg");
+    __publicField(this, "info");
+    __publicField(this, "stand", "");
+    __publicField(this, "root");
+    __publicField(this, "sim");
+    __publicField(this, "spannung");
+    this.root = root;
+    this.sim = sim2;
+    this.spannung = spannung2;
+    root.innerHTML = `<div class="kk-kopf"><b>Inspektionskasten auf dem Kabinendach (A20)</b><button class="kk-deckel">Deckel drauf</button><button class="kk-zoom">🔍 Zoom</button><button class="kk-x" title="Schließen">✕</button></div><div class="kk-bild"><svg viewBox="0 0 ${(X1 - X0$1) * M$2 + 2 * RAND$1} ${(Z1 - Z0) * M$2 + 2 * RAND$1}">${this.zeichnung()}</svg></div><div class="kk-info"></div>`;
+    this.svg = root.querySelector("svg");
+    this.info = root.querySelector(".kk-info");
+    const q = (s) => root.querySelector(s);
+    q(".kk-x").onclick = () => this.zu();
+    q(".kk-zoom").onclick = () => root.classList.toggle("gross");
+    q(".kk-deckel").onclick = () => this.deckel(!this.svg.classList.contains("zu"));
+    this.svg.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "mouse") this.zeigen(e.target);
+    });
+    this.svg.addEventListener("pointerleave", () => {
+      this.schwebt = null;
+      this.neu();
+    });
+    this.svg.addEventListener("click", (e) => {
+      const el = e.target;
+      if (el.closest(".kk-klappe")) return this.deckel(false);
+      this.fest = this.zeigen(el);
+      this.neu();
+    });
+  }
+  auf() {
+    this.root.classList.remove("hidden");
+    this.fest = this.schwebt = null;
+    this.deckel(true);
+  }
+  zu() {
+    this.root.classList.add("hidden");
+  }
+  get offen() {
+    return !this.root.classList.contains("hidden");
+  }
+  deckel(zu) {
+    this.svg.classList.toggle("zu", zu);
+    this.fest = this.schwebt = null;
+    this.stand = "";
+    this.neu();
+    this.root.querySelector(".kk-deckel").textContent = zu ? "Deckel abnehmen" : "Deckel drauf";
+  }
+  /** Zeiger über Ader, Anschluss oder Stecker: Info zeigen, bei einer Ader ihren Weg */
+  zeigen(el) {
+    var _a3, _b2, _c;
+    const a = (_a3 = el.closest("[data-a]")) == null ? void 0 : _a3.dataset.a, st = (_b2 = el.closest("[data-stift]")) == null ? void 0 : _b2.dataset.stift;
+    const tip2 = (_c = el.closest("[data-st]")) == null ? void 0 : _c.dataset.st;
+    let wahl2 = a === void 0 ? null : +a;
+    if (st) {
+      const i = this.adern.findIndex((x) => x.art !== "durch" && x.art !== "bahn" && (x.a === st || x.b === st));
+      wahl2 = i < 0 ? this.adern.findIndex((x) => x.a === st || x.b === st) : i;
+      if (wahl2 < 0) wahl2 = null;
+    }
+    this.schwebt = wahl2;
+    this.neu();
+    if (wahl2 === null && this.fest === null) {
+      this.info.innerHTML = st ? `<b>${kurz$1(st)}</b> ${zeile(st)}<br><small>keine Ader</small>` : tip2 ? `<b>${tip2}: ${TITEL[tip2] ?? ""}</b><br><small>${ZWECK[tip2] ?? (PINS[tip2] ?? []).map((t2, i) => `${i + 1} ${t2}`).join(" · ")}</small>` : this.hinweis();
+      this.stand = "";
+    }
+    return wahl2;
+  }
+  hinweis() {
+    return this.svg.classList.contains("zu") ? "Der blaue Deckel ist zu. <b>Antippen</b>, um den Kasten zu öffnen." : "Auf eine Ader oder einen Anschluss zeigen (am Handy antippen): nur ihr Weg leuchtet.";
+  }
+  /** Markierung und Text neu, wenn sich Auswahl oder Spannung geändert haben */
+  neu() {
+    const i = this.schwebt ?? this.fest, oben = this.svg.querySelector(".kk-hl");
+    if (i === null) {
+      if (this.stand !== "-") {
+        this.stand = "-";
+        oben.innerHTML = "";
+        this.svg.classList.remove("spur");
+        this.info.innerHTML = this.hinweis();
+      }
+      return;
+    }
+    const x = this.adern[i], s = this.sim(), L = liveNetze(s), an = !!x.net && L.has(x.net), stand = `${i}${an}`;
+    if (stand === this.stand) return;
+    this.stand = stand;
+    this.svg.classList.add("spur");
+    oben.innerHTML = kastenWeg(this.adern, i).map((j) => `<path d="${this.pfad(j)}" class="${an ? "live" : "dead"}${j === i ? " sel" : ""}"/>`).join("");
+    const n = x.net ? NETZE.get(x.net) : void 0, k2 = this.leitungen.find((l) => l.id === x.kabel);
+    const ende = (id) => id.startsWith("W:") ? `Leitung ${id.slice(2)}` : `<b>${kurz$1(id)}</b> ${zeile(id)}`;
+    let kette2 = "";
+    if (n) {
+      const sp = spur(s, x.net);
+      kette2 = `<div class="chips"><span class="chip q">${sp.quelle}</span>${sp.ueber.map((u, j) => `<span class="pf">➜</span><span class="chip b ${L.has(sp.weg[j + 1]) ? "zu" : "auf"}">${u}</span>`).join("")}</div>`;
+    }
+    this.info.innerHTML = `${ende(x.a)} → ${ende(x.b)}<br>${k2 ? `<small>${k2.name}</small><br>` : ""}` + (n ? `<b>${n.name}</b> · ${this.spannung(s, n, an)}${kette2}` : "<small>Signalader (steht nicht in der Netzliste).</small>");
+  }
+  pfad(i) {
+    const x = this.adern[i];
+    const stift = (id) => this.stifte.get(id);
+    if (x.art === "kabel") {
+      const k2 = this.leitungen.find((l) => l.id === x.kabel), F = k2.weg.at(-1), E = stift(x.b);
+      const mantel = k2.weg.map((p, j) => `${j ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join("");
+      return `${mantel}C${F[0] + (E.p[0] - F[0]) * 0.3} ${F[1] + (E.p[1] - F[1]) * 0.3} ${E.p[0] + E.o[0] * 34} ${E.p[1] + E.o[1] * 34} ${E.p[0]} ${E.p[1]}`;
+    }
+    const A = stift(x.a), Z2 = stift(x.b);
+    if (x.art === "bahn") return `M${A.p}L${Z2.p[0]} ${A.p[1]}L${Z2.p}`;
+    if (x.art === "durch") return `M${A.p}L${Z2.p}`;
+    const d = x.art === "bruecke" ? 14 : Math.min(70, Math.hypot(Z2.p[0] - A.p[0], Z2.p[1] - A.p[1]) / 2);
+    return `M${A.p}C${A.p[0] + A.o[0] * d} ${A.p[1] + A.o[1] * d} ${Z2.p[0] + Z2.o[0] * d} ${Z2.p[1] + Z2.o[1] * d} ${Z2.p}`;
+  }
+  zeichnung() {
+    const rechteck = (x0, z0, x1, z1, attr) => {
+      const [a2, b2] = xy(x0, z0), [c2, d2] = xy(x1, z1);
+      return `<rect x="${a2}" y="${b2}" width="${c2 - a2}" height="${d2 - b2}" ${attr}/>`;
+    };
+    const text2 = (p, t2, c2) => `<text x="${p[0]}" y="${p[1]}" class="${c2}">${t2}</text>`;
+    let s = rechteck(X0$1, Z0, X1, Z1, 'rx="10" class="kk-boden"');
+    const p0 = B(0, 0), p1 = B(1, 1);
+    s += rechteck(p0.x, p0.z, p1.x, p1.z, 'class="kk-pcb"') + text2(xy((p0.x + p1.x) / 2, p1.z - 0.012), "FSM-2", "kk-gross");
+    s += rechteck(RX$1 - 0.0125, -0.292, RX$1 + 0.0125, -4e-3, 'class="kk-schiene"');
+    s += rechteck(RX$1 - 0.03, -0.285, RX$1 + 0.03, -0.269, 'class="kk-k5"') + text2(xy(RX$1, -0.2771), "K5", "kk-bez");
+    REIHE.forEach(([id, art], i) => {
+      const z = -0.2692 + KP * i;
+      if (art === "end") s += rechteck(RX$1 - 0.025, z, RX$1 + 0.025, z + KP - 8e-4, 'class="kk-end"');
+      else s += rechteck(RX$1 - 0.03, z, RX$1 + 0.03, z + KP - 4e-4, `class="kk-kl ${art}"`) + (id ? text2(xy(RX$1, z + KP * 0.72), id, "kk-nr") : "");
+    });
+    s += rechteck(-0.3155, -0.0163, -0.1855, 0.0437, 'class="kk-nt"') + text2(xy(-0.25, 0.018), "Netzteil 24 V", "kk-bez w");
+    for (const [x, t2] of [[-0.1195, "NOTRUF"], [-0.1695, "SCHACHTLICHT"]]) s += rechteck(x - 0.012, 0.064, x + 0.012, 0.094, 'class="kk-ta"') + text2(xy(x, 0.103), t2, "kk-nr");
+    for (const [id, bu, bv, quer] of RELAIS) {
+      const p = B(bu, bv), [w, d2] = quer ? [0.0102, 0.02] : [0.029, 0.0127];
+      s += rechteck(p.x - w / 2, p.z - d2 / 2, p.x + w / 2, p.z + d2 / 2, 'class="kk-rel"') + text2(xy(p.x, p.z + 3e-3), id, "kk-bez w");
+    }
+    for (const st of ST) {
+      const k2 = B(st.bu, st.bv), m = stMass(st);
+      s += rechteck(k2.x - m.w / 2, k2.z - m.d / 2, k2.x + m.w / 2, k2.z + m.d / 2, `class="kk-st ${st.art}" data-st="${st.id}"`) + text2(xy(k2.x, k2.z + 22e-4), st.id, "kk-bez");
+    }
+    let oben = 0;
+    for (const k2 of [...this.leitungen].sort((a2, b2) => a2.weg[0][0] - b2.weg[0][0])) {
+      const d2 = k2.weg.map((p, j) => `${j ? "L" : "M"}${p[0]} ${p[1]}`).join("");
+      s += `<path d="${d2}" class="kk-mantel" style="stroke-width:${Math.max(7, k2.r * 1.6 * M$2)}"/>` + text2([k2.weg[0][0], RAND$1 - 3 - oben++ % 3 * 7], k2.id, "kk-nr kk-kabel");
+    }
+    this.adern.forEach((a2, i) => {
+      if (a2.art === "durch") return;
+      const d2 = this.pfad(i);
+      s += `<path d="${d2}" class="kk-a ${a2.art}" style="stroke:${a2.art === "bahn" ? "#d9b44a" : FARBE[a2.f]}"/>` + (a2.f === "gnye" && a2.art !== "bahn" ? `<path d="${d2}" class="kk-a gnye"/>` : "") + `<path d="${d2}" class="kk-hit" data-a="${i}"/>`;
+    });
+    for (const [id, st] of this.stifte) {
+      s += `<circle cx="${st.p[0]}" cy="${st.p[1]}" r="3" class="kk-stift" data-stift="${id}"/>`;
+      const [kl, nr] = id.split(".");
+      if (nr && ST.some((x) => x.id === kl) && kl !== "X30") s += text2([st.p[0] - st.o[0] * 7, st.p[1] - st.o[1] * 7 + 2], nr, "kk-pin");
+    }
+    s += `<g class="kk-hl"></g>`;
+    const [a, b] = xy(X0$1, Z0), [c, d] = xy(X1, Z1);
+    return s + `<g class="kk-klappe"><rect x="${a}" y="${b}" width="${c - a}" height="${d - b}" rx="10"/><text x="${(a + c) / 2}" y="${(b + d) / 2}">Inspektionskasten – antippen zum Öffnen</text></g>`;
+  }
+}
+const netz230 = (s) => s.netz && s.sich.F9 && s.ok("LICHT.L", "LICHT.N", "L.F9", "N.F9");
+const g2 = (s) => s.ok("DC.G2", "GND.G2");
+const ab = (s) => s.gsmAn();
+const NR_ADERN = [
+  { kette: "Hausverteilung (Licht, vor Q1) → F9 → -X5.25 → Steckdose X600 L → Netzstecker → Netzteil L", f: "#151515", p: "M70 60H150V54H236V70H290V190", an: (s) => netz230(s) },
+  { kette: "Hausverteilung (Licht, vor Q1) → F9 N → -X5.24 → Steckdose X600 N → Netzstecker → Netzteil N", f: "#2f78d0", p: "M70 80H140V90H222V102H304V190", an: (s) => netz230(s) },
+  { kette: "Schutzleiter → -X5.23 → Steckdose X600 PE → Netzstecker → Netzteil", f: "#3f9a3a", p: "M70 100H130V120H318V190", an: () => false, still: "Schutzleiter: führt im Normalfall keinen Strom" },
+  { kette: "Akku + (rot) → Feinsicherung F1 → Platine", f: "#d02020", p: "M300 470V420H380V390", an: (s) => s.gsm.akkuDran },
+  { kette: "Akku − (schwarz) → Platine", f: "#151515", p: "M360 470V434H396V390", an: (s) => s.gsm.akkuDran },
+  { kette: "Gateway NRT a → Schrank → Hängekabel (weiß) → -X30.8 → -X17.4 → Sprechstelle a", f: "#f4f4ee", p: "M420 560V600H700V150H800", f2: "#151515", p2: "M800 150H860V200H905", an: ab },
+  { kette: "Gateway NRT b → Schrank → Hängekabel (braun) → -X30.20 → -X17.3 → Sprechstelle b", f: "#8a5428", p: "M440 560V588H688V190H800", f2: "#151515", p2: "M800 190H848V220H905", an: ab },
+  { kette: "Gateway MRT a (blau) → Telefon beim Schrank", f: "#2f78d0", p: "M500 560V668H560", an: ab },
+  { kette: "Gateway MRT b (grau) → Telefon beim Schrank", f: "#8a8f96", p: "M520 560V692H560", an: ab },
+  { kette: "Alarmkontakt (gelb) → FST Eingang PORT5 (X1.9)", f: "#e5c21a", p: "M580 560V620H200V360H150", an: (s) => !s.gsmAlarm() },
+  { kette: "-X24.15 (GND) → Alarmkontakt (grün)", f: "#2f9a45", p: "M150 320H216V634H600V560", an: (s) => s.ok("GND.G1") },
+  { kette: "Hausverteilung (Licht, vor Q1) → F21 → G2 → -X25.1 → Hängekabel → -X30.10 → -X13.1 → Sprechstelle +24 V", f: "#d02020", p: "M70 210H150V230H676V280H800", f2: "#2f9a45", p2: "M800 280H870V250H905", an: g2 },
+  { kette: "Hausverteilung (Licht, vor Q1) → F21 → G2 − → -X25.6 → Hängekabel → -X30.11 → -X13.2 → Sprechstelle 0 V", f: "#1c3488", p: "M70 230H136V246H664V320H800", f2: "#e5c21a", p2: "M800 320H884V270H905", an: g2 },
+  { kette: "Taster am Inspektionskasten → -X26.1 → -X13.3 → Sprechstelle", f: "#8a5428", p: "M800 380H892V290H905", an: (s) => s.nrtAn() },
+  { kette: "Taster am Inspektionskasten → -X26.2 → -X13.4 → Sprechstelle", f: "#f4f4ee", p: "M800 410H896V300H905", an: (s) => s.nrtAn() },
+  { kette: "Kabinen-Notruftaster (Tableau) → Fahrkorbsteuerung → Sprechstelle", f: "#e5c21a", p: "M910 490H858V310H905", an: (s) => s.nrtAn() },
+  { kette: "Notruftaster Schachtgrube S24 → -X40.6 → Hängekabel → -X30.13 → Sprechstelle", f: "#7a4a9e", p: "M915 606H210V420H150", p2: "M150 420H224V642H652V350H830V330H905", an: (s) => s.nrtAn() },
+  { kette: "Notruftaster Schachtgrube S24 → -X40.7 (Gegenader; ihr weiterer Weg steht nicht im Klemmenplan)", f: "#7a4a9e", p: "M915 616H180V450H150", an: (s) => s.nrtAn() },
+  { kette: "Koaxkabel: Funkmodul → FME-Buchse → Stabantenne", f: "#2b2d31", p: "M560 190V150H640V60", an: (s) => s.gsmBereit() }
+];
+const PHASE = { aus: "kein Notruf", wahl: "Sprechstelle wählt …", spricht: "Sprechverbindung zur Zentrale", gespeichert: "Notruf gespeichert (12 Versuche ohne Verbindung)" };
+class Notruf2D {
+  constructor(root, sim2, meldung) {
+    __publicField(this, "root");
+    __publicField(this, "sim");
+    __publicField(this, "meldung");
+    __publicField(this, "fest", null);
+    __publicField(this, "schwebt", null);
+    __publicField(this, "stand", "");
+    __publicField(this, "phase", "aus");
+    __publicField(this, "halt", null);
+    __publicField(this, "svg");
+    __publicField(this, "info");
+    this.root = root;
+    this.sim = sim2;
+    this.meldung = meldung;
+    root.innerHTML = `<div class="kk-kopf"><b>Notruf: Gateway B60, Sprechstelle, Taster</b><button class="kk-zoom">🔍 Zoom</button><button class="kk-x" title="Schließen">✕</button></div><div class="kk-bild nr-bild"><svg viewBox="0 0 1025 720">${zeichnung()}</svg></div><div class="kk-info"></div>`;
+    this.svg = root.querySelector("svg");
+    this.info = root.querySelector(".kk-info");
+    root.querySelector(".kk-x").onclick = () => this.zu();
+    root.querySelector(".kk-zoom").onclick = () => root.classList.toggle("gross");
+    const ader2 = (e) => {
+      var _a3;
+      const i = (_a3 = e.target.closest("[data-a]")) == null ? void 0 : _a3.dataset.a;
+      return i === void 0 ? null : +i;
+    };
+    this.svg.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "mouse") {
+        this.schwebt = ader2(e);
+        this.neu();
+      }
+    });
+    this.svg.addEventListener("pointerleave", () => {
+      this.schwebt = null;
+      this.los();
+      this.neu();
+    });
+    this.svg.addEventListener("click", (e) => {
+      var _a3;
+      const griff = (_a3 = e.target.closest("[data-griff]")) == null ? void 0 : _a3.dataset.griff;
+      if (griff) this.meldung(this.sim().gsmGriff(griff));
+      else if (!e.target.closest("[data-halt]")) this.fest = ader2(e);
+      this.neu();
+    });
+    this.svg.addEventListener("pointerdown", (e) => {
+      const el = e.target.closest("[data-halt]");
+      if (!el) return;
+      e.preventDefault();
+      const von = el.dataset.halt, sek = von === "kabine" ? 5 : 3;
+      this.los();
+      el.classList.add("haelt");
+      this.meldung(`Notruf: ${sek} Sekunden gedrückt halten …`);
+      this.halt = { el, timer: setTimeout(() => {
+        this.halt = null;
+        el.classList.remove("haelt");
+        this.meldung(notrufMeldung(this.sim().notrufTaster(von)));
+        this.neu();
+      }, sek * 1e3) };
+    });
+    for (const art of ["pointerup", "pointercancel"]) this.svg.addEventListener(art, () => this.los());
+    this.svg.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+  los() {
+    if (!this.halt) return;
+    clearTimeout(this.halt.timer);
+    this.halt.el.classList.remove("haelt");
+    this.halt = null;
+    this.meldung("Zu kurz gedrückt: Notruf nicht ausgelöst.");
+  }
+  auf() {
+    this.root.classList.remove("hidden");
+    this.fest = this.schwebt = null;
+    this.stand = "";
+    this.neu();
+  }
+  zu() {
+    this.los();
+    this.root.classList.add("hidden");
+  }
+  get offen() {
+    return !this.root.classList.contains("hidden");
+  }
+  /** Anzeige nachführen (jeden Frame, zeichnet nur bei Änderungen) */
+  neu() {
+    const s = this.sim(), g = s.gsm, i = this.schwebt ?? this.fest, p = s.gsmPower(), l = s.gsmLed(), nr = s.notruf;
+    if (nr.phase !== this.phase) {
+      if (nr.phase === "spricht") this.meldung(`Zentrale: „${zentraleText(nr.von)}“`);
+      this.phase = nr.phase;
+    }
+    const live2 = NR_ADERN.map((a) => +a.an(s)).join(""), akku = !g.akkuDran ? "abgeklemmt" : g.akkuAlt ? "VERBRAUCHT" : `${Math.round(g.akku * 100)} %`;
+    const stand = [i, live2, g.stecker, g.akkuDran, g.simKarte, g.antenne, p, l, nr.phase, nr.versuch, s.fernAus, akku].join();
+    if (stand === this.stand) return;
+    this.stand = stand;
+    const q = (sel) => this.svg.querySelector(sel);
+    this.svg.classList.toggle("spur", i !== null);
+    const x = i === null ? null : NR_ADERN[i];
+    q(".nr-hl").innerHTML = !x ? "" : [x.p, x.p2].filter(Boolean).map((p22) => `<path d="${p22}" class="${x.an(s) ? "live" : "dead"}"/>`).join("");
+    for (const [sel, an] of [[".nr-stecker", g.stecker], [".nr-akku", g.akkuDran], [".nr-sim", g.simKarte], [".nr-ant", g.antenne]]) q(sel).classList.toggle("ab", !an);
+    q(".nr-power").setAttribute("class", `nr-led nr-power ${p}`);
+    q(".nr-gsm").setAttribute("class", `nr-led nr-gsm ${l}`);
+    q(".nr-gelb").classList.toggle("an", nr.phase !== "aus");
+    q(".nr-gruen").classList.toggle("an", nr.phase === "spricht");
+    q(".nr-akkutext").textContent = `12 V 1,2 Ah · ${akku}`;
+    const zustand = !s.gsmAn() ? "AUS (kein Netz, kein Akku)" : `${s.gsmNetz() ? "Netzbetrieb" : "AKKUBETRIEB"} · ${s.gsmBereit() ? "eingebucht, bereit" : "sucht das Mobilfunknetz"}`;
+    this.info.innerHTML = i !== null ? `<b>${NR_ADERN[i].kette}</b><br>${NR_ADERN[i].an(s) ? "in Betrieb" : NR_ADERN[i].still ?? "ohne Spannung oder unterbrochen"}` : `<b>Gateway:</b> ${zustand}<br><b>Alarmkontakt zur FST:</b> ${s.gsmAlarm() ? "OFFEN" : "geschlossen"}${s.fernAus ? " → <b>Fernabschaltung: Aufzug gesperrt</b>" : ""}<br><b>Notruf:</b> ${PHASE[nr.phase]}<br><small>Ader antippen: nur sie leuchtet. Netzstecker, Akku, SIM und Antenne antippen. Notruftaster gedrückt halten.</small>`;
+  }
+}
+function zeichnung() {
+  const r = (x, y, w, h, c, attr = "") => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="5" class="${c}" ${attr}/>`;
+  const t2 = (x, y, s2, c = "") => `<text x="${x}" y="${y}" class="${c}">${s2}</text>`;
+  const kl = (x, y, name2) => `<circle cx="${x}" cy="${y}" r="5" class="nr-kl"/>` + t2(x, y - 8, name2, "kl");
+  const taster = (x, y, von, name2, sek) => `<g data-halt="${von}" class="nr-taster"><circle cx="${x}" cy="${y}" r="24" class="nr-knopf"/><circle cx="${x}" cy="${y}" r="29" pathLength="100" class="nr-ring" style="animation-duration:${sek}s"/>` + t2(x, y + 6, "🔔", "gross") + t2(x, y + 46, `${name2} (${sek} s halten)`) + "</g>";
+  let s = r(10, 20, 186, 450, "nr-feld") + t2(100, 14, "Schaltschrank", "kopf") + r(232, 34, 90, 100, "nr-dose") + t2(277, 30, "Steckdose X600", "kopf") + r(240, 160, 390, 400, "nr-gw") + t2(435, 156, "Notruf-Gateway B60 (Deckel ab)", "kopf") + r(755, 110, 100, 330, "nr-feld") + t2(805, 104, "Inspektionskasten", "kopf") + r(905, 170, 85, 180, "nr-nrt") + t2(947, 164, "Sprechstelle FK-B60", "kopf") + t2(700, 712, "Hängekabel zum Fahrkorb", "kopf") + '<path d="M672 130V700M720 130V700" class="nr-mantel"/>';
+  s += r(20, 46, 50, 70, "nr-bau") + t2(45, 40, "F9") + r(20, 196, 50, 50, "nr-bau") + t2(45, 190, "G2 (aus F21)") + r(560, 652, 90, 56, "nr-bau") + t2(605, 677, "Telefon", "w") + t2(605, 693, "Triebwerksraum", "w");
+  s += r(262, 190, 84, 100, "nr-netzteil") + t2(304, 244, "Netzteil", "w") + t2(304, 260, "230/12 V", "w") + r(530, 186, 82, 66, "nr-funk") + t2(571, 224, "Funkmodul", "w") + r(356, 372, 58, 18, "nr-f1") + t2(385, 366, "F1 T1A", "w") + r(470, 372, 60, 22, "nr-x") + t2(500, 366, "X402", "w") + r(548, 372, 22, 22, "nr-x") + t2(559, 366, "SW401", "w");
+  const zug = (p, f2, i) => `<path d="${p}" class="nr-a" style="stroke:${f2}"/><path d="${p}" class="nr-hit" data-a="${i}"/>`;
+  s += NR_ADERN.map((a, i) => zug(a.p, a.f, i) + (a.p2 ? zug(a.p2, a.f2 ?? a.f, i) : "")).join("");
+  for (const [x, y, n] of [
+    [150, 54, "-X5.25"],
+    [150, 90, "-X5.24"],
+    [150, 120, "-X5.23"],
+    [150, 230, "-X25.1"],
+    [110, 230, "-X25.6"],
+    [150, 320, "-X24.15"],
+    [150, 360, "FST X1.9"],
+    [150, 420, "-X40.6"],
+    [150, 450, "-X40.7"],
+    [800, 150, "-X30.8 / X17.4"],
+    [800, 190, "-X30.20 / X17.3"],
+    [800, 280, "-X13.1"],
+    [800, 320, "-X13.2"],
+    [800, 380, "-X13.3"],
+    [800, 410, "-X13.4"]
+  ]) s += kl(x, y, n);
+  s += r(400, 540, 60, 24, "nr-klemme") + t2(430, 533, "NRT", "w") + r(486, 540, 48, 24, "nr-klemme") + t2(510, 533, "MRT", "w") + r(566, 540, 48, 24, "nr-klemme") + t2(590, 533, "ALARM", "w");
+  s += `<g data-griff="stecker" class="nr-griff nr-stecker">${r(248, 48, 58, 74, "nr-plug")}${t2(277, 142, "Netzstecker", "kl")}</g><g data-griff="akku" class="nr-griff nr-akku">${r(262, 456, 130, 80, "nr-bat")}${t2(327, 492, "Akku", "w")}<text x="327" y="512" class="w nr-akkutext"></text></g><g data-griff="sim" class="nr-griff nr-sim">${r(540, 290, 66, 44, "nr-simk")}${t2(573, 317, "SIM")}${t2(573, 350, "SIM-Halter", "kl w")}</g><g data-griff="antenne" class="nr-griff nr-ant"><path d="M640 60V14" class="nr-stab"/>${r(626, 56, 28, 22, "nr-fme")}${t2(674, 40, "Antenne", "kl")}</g>`;
+  s += `<circle cx="420" cy="200" r="11" class="nr-led nr-power"/>` + t2(420, 230, "POWER", "w") + `<circle cx="480" cy="200" r="11" class="nr-led nr-gsm"/>` + t2(480, 230, "GSM", "w");
+  s += `<circle cx="928" cy="190" r="10" class="nr-gelb"/><circle cx="966" cy="190" r="10" class="nr-gruen"/>` + taster(947, 390, "dach", "Dach", 3) + taster(947, 500, "kabine", "Kabine", 5) + taster(947, 612, "grube", "Grube", 3);
+  return s + '<g class="nr-hl"></g>';
 }
 const DET_TABS = [["gb", "Begrenzer"], ["sa", "Seilaufhängung"], ["fh", "Fanghebel"], ["sg", "Spanngewicht"], ["es", "Notendschalter"]];
 const VMAX = 1.15;
@@ -6852,7 +7554,7 @@ class Details {
         break;
       }
       case "fh": {
-        const zu = s.fangY !== null || !s31 && s.v < -0.02;
+        const zu = s.fangY !== null;
         this.fh += ((zu ? 1 : 0) - this.fh) * k2;
         const th = 12 * this.fh, r = th * rad;
         this.set("d-hebel", "transform", `rotate(${th.toFixed(2)} 250 136)`);
@@ -6912,6 +7614,15 @@ const SL = 185, SR = TSX - 14, RR = 6.5, RY$1 = 35;
 const pad$1 = (k2) => String(k2).padStart(2, "0");
 const DL = 80, DC = 170, VW2 = VW + DC;
 const XV = (x) => x + (x >= 890 ? DC : x >= 505 ? DL : 0);
+const SPUR = 1.9, USVX = 1468, USVY = 818;
+const EX$2 = [0, 0], EY$1 = [];
+const LAGE = /* @__PURE__ */ new Map();
+let OBEN$1 = 0;
+const zusatz = (v, mitte, e, halb) => v > mitte + halb ? e : v >= mitte - halb ? e / 2 : 0;
+function Z(x, y) {
+  if (x < 890) return [XV(x), y];
+  return [XV(x) + zusatz(x, VL, EX$2[0], 8) + zusatz(x, VR$1, EX$2[1], 8), EY$1.reduce((a, e, k2) => a + zusatz(y, DUCT[k2], e, 12), y)];
+}
 const KETTE = new Sim().chain;
 const gi = (bmk) => KETTE.findIndex((g) => g.bmk === bmk);
 const skO = (bmk) => SK_NETZ(gi(bmk)), skU = (bmk) => SK_NETZ(gi(bmk) + 1);
@@ -6941,9 +7652,9 @@ const umschalten = (bmk) => (s) => {
   const g = s.glied(bmk);
   g.closed = !g.closed;
 };
-const sicherung = (id, x, y, pole, nenn, o, u, name, zweck) => ({
+const sicherung = (id, x, y, pole, nenn, o, u, name2, zweck) => ({
   id,
-  name,
+  name: name2,
   zone: "cab",
   kind: "ls",
   x,
@@ -6961,9 +7672,9 @@ const sicherung = (id, x, y, pole, nenn, o, u, name, zweck) => ({
     return `${id} ${s.sich[id] ? "EIN" : "AUS"}`;
   }
 });
-const schuetz = (id, x, y, h, o, u, name, zweck, zeit = false) => ({
+const schuetz = (id, x, y, h, o, u, name2, zweck, zeit = false) => ({
   id,
-  name,
+  name: name2,
   zone: "cab",
   kind: "schuetz",
   x,
@@ -6977,7 +7688,7 @@ const schuetz = (id, x, y, h, o, u, name, zweck, zeit = false) => ({
   an: sch(id),
   zustand: (s) => sch(id)(s) ? "angezogen (grün)" : "abgefallen (rot)"
 });
-const klemme = (id, x, o, u, name, zweck, y = 648, h = 52) => ({ id, name, zone: "cab", kind: "klemme", x, y, w: 10 * Math.max(o.length, u.length), h, o, u, zweck });
+const klemme = (id, x, o, u, name2, zweck, y = 648, h = 52) => ({ id, name: name2, zone: "cab", kind: "klemme", x, y, w: 10 * Math.max(o.length, u.length), h, o, u, zweck });
 const SKN = Array.from({ length: KETTE.length }, (_, i) => SK_NETZ(i + 1));
 const PE_U = ["PE.Tuer", "PE.Platte", "PE.G1", "PE.Z1", "PE.F120", "PE.X0", "PE.X70", "PE.X110", "PE.X31", "PE.FU", "PE.USV", "PE.E72", "PE.E123"];
 const held = (dir) => (s, down) => {
@@ -7304,9 +8015,9 @@ const DEVS = [
     "-X35 Bremse und Begrenzer",
     "21–26 Bremsmagnete, 38–40 Fernauslösung Begrenzer, 140–145 USV."
   ),
-  klemme("X0", 1156, ["L.K72", "N.F9", "PE.X0", "PE.E72"], ["L.K72", "N.F9", "PE.X0", "PE.E72"], "-X0 Schachtklemmen", "Schachtlicht und Schutzleiter der Schachttüren."),
-  klemme("X3", 1207, ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], "-X3 Umrichter-Einspeisung", "Leitung zum Umrichter im Schachtkopf."),
-  klemme("X1000", 1258, ["L.F1000", "USV.L", "N.USV", "PE.USV"], ["L.F1000", "USV.L", "N.USV", "PE.USV"], "-X35.140–145 USV-Klemmen", "Ein- und Ausgang der Evakuierungs-USV neben dem Schrank."),
+  klemme("X5", 1156, ["L.K72", "N.F9", "PE.X0", "PE.E72"], ["L.K72", "N.F9", "PE.X0", "PE.E72"], "-X5.12–15 Schachtklemmen", "Schachtlicht, Grubensteckdose und Schutzleiter der Schachtgeräte."),
+  klemme("X1.6", 1207, ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], ["L1.FU", "L2.FU", "L3.FU", "PE.FU"], "-X1.6–10 Umrichter-Einspeisung", "Leitung zum Umrichter im Schachtkopf."),
+  klemme("X35.140", 1258, ["L.F1000", "USV.L", "N.USV", "PE.USV"], ["L.F1000", "USV.L", "N.USV", "PE.USV"], "-X35.140–145 USV-Klemmen", "Ein- und Ausgang der Evakuierungs-USV neben dem Schrank."),
   // Relaisreihe
   schuetz("K1000", 950, 734, 84, ["L.Lo", "N.USV", "L.Q1N", "N.Q1N", "L1.F4", "L.S1000"], ["L.F4V", "N.F4V", "L.K1000"], "K1000 Hilfsschütz Notbetrieb", "Zieht bei Q1 AUS mit S1000 an: schaltet die Steuerung auf die Notbetrieb-USV um und gibt die Bremslüftung frei."),
   {
@@ -7795,6 +8506,17 @@ const DEVS = [
 ];
 const DEV = new Map(DEVS.map((d) => [d.id, d]));
 const DET_VON = { "S3.1": "gb", Y101: "gb", "S7.1": "fh", "S10.1": "sg", "S6.1": "es" };
+function klNr(d, i) {
+  const l = LEISTE.get(d.id.split(".")[0]);
+  for (const net2 of [d.o[i], d.u[i]]) {
+    const sk = /^SK\.(\d+)$/.exec(net2 ?? ""), k2 = sk ? l == null ? void 0 : l.k.find((x) => {
+      var _a3;
+      return x.sk === ((_a3 = KETTE[+sk[1] - 1]) == null ? void 0 : _a3.bmk);
+    }) : l == null ? void 0 : l.k.find((x) => x.netz === net2);
+    if (k2) return k2.nr;
+  }
+  return "";
+}
 const QDEV = {
   "NETZ.L1": "HV",
   "NETZ.L2": "HV",
@@ -7819,7 +8541,7 @@ const QDEV = {
   "SIG.ENC": "M1"
 };
 const devOf = (bmk) => DEV.get(bmk === "PE-Schiene" ? "PE" : bmk.startsWith("Umrichter ") ? "N1" : bmk.replace(/^-/, ""));
-function punkt$1(e) {
+function punkt(e) {
   const d = e.d;
   if (d.tp) return d.tp[e.side === "o" ? e.i : d.o.length + e.i];
   if (d.zone === "cab") {
@@ -7834,68 +8556,111 @@ const kanal = (e) => {
   const r = DUCT.findIndex((v, k2) => e.d.y >= v && e.d.y < DUCT[k2 + 1]);
   return e.side === "o" ? r : r + 1;
 };
-const LANE = new Map([...NETZE.keys()].map((id, i) => [id, i * 7 % 15 - 7]));
-const lane = (net2) => LANE.get(net2) ?? 0;
-const dy = (k2, net2) => DUCT[k2] + lane(net2) * 1.25;
+const ADERNR = new Map([...NETZE.keys()].map((id, i) => [id, i]));
+const lane = (net2) => ADERNR.get(net2) % 29 - 14;
 let S;
 function haengekabel$2(l) {
   const cy = S.carY, lb = Math.max(0.35, (HKF + cy - HKL) / 2), r = (HKC - HKX) / 2, cx = HKX + r, yl = Y$1(lb), out = [];
-  out.push([RX$2 + l, Y$1(HKF)], [HKX - l, Y$1(HKF)]);
+  out.push([RX$2, Y$1(HKF) + l], [HKX - l, Y$1(HKF) + l]);
   for (let i = 0; i <= 8; i++) {
     const a = Math.PI * i / 8;
     out.push([cx - (r + l) * Math.cos(a), yl + (r + l) * Math.sin(a)]);
   }
   const yc = Y$1(cy);
-  out.push([HKC + l, yc + 6], [187 + l * 0.4, yc + 6], [187 + l * 0.4, Y$1(cy + 2.3) - 7], [204, Y$1(cy + 2.3) - 7]);
+  out.push([HKC + l, yc + 6 + l * 0.4], [187 + l * 0.4, yc + 6 + l * 0.4], [187 + l * 0.4, Y$1(cy + 2.3) - 7 - l * 0.4], [204, Y$1(cy + 2.3) - 7 - l * 0.4]);
   return out;
 }
 function feld(zone2, t2, net2) {
-  const l = lane(net2) * 1.1, g = [VL + lane(net2) * 1.25, CAB.y0], yb = BAND + l;
+  const g = [VL, CAB.y0];
   switch (zone2) {
     case "kopf":
-      return [[g, [g[0], yb], [t2[0], yb], t2]];
+      return [[g, [VL, BAND], [t2[0], BAND], t2]];
     case "schacht":
-      return [[g, [g[0], yb], [RX$2 + l, yb], [RX$2 + l, t2[1]], t2]];
+      return [[g, [VL, BAND], [RX$2, BAND], [RX$2, t2[1]], t2]];
     case "car":
-      return [[g, [g[0], yb], [RX$2 + l, yb], ...haengekabel$2(l * 0.8)], [[PBX + l, CAB.y0 + 20], [PBX + l, t2[1]], t2]];
-    default: {
-      const x = 1468 + l, y0 = dy(7, net2);
-      return [[[CAB.x1, y0], [x, y0], [x, 818 + l], [t2[0], 818 + l], t2]];
-    }
+      return [[g, [VL, BAND], [RX$2, BAND], ...haengekabel$2(LAGE.get("hk|" + net2) ?? 0)], [[PBX, CAB.y0 + 20], [PBX, t2[1]], t2]];
+    default:
+      return [[[CAB.x1, DUCT[7]], [USVX, DUCT[7]], [USVX, USVY], [t2[0], USVY], t2]];
   }
 }
 const rev = (w) => w.slice().reverse().map((p) => p.slice().reverse());
 function weg(a, b, net2) {
-  const pa2 = punkt$1(a), pb = punkt$1(b), za = a.d.zone, zb = b.d.zone;
+  const pa2 = punkt(a), pb = punkt(b), za = a.d.zone, zb = b.d.zone;
   if (za === "cab" && zb === "hv") {
-    const y = dy(8, net2);
+    const y = DUCT[8];
     return [[pa2, [pa2[0], y], [pb[0], y], pb]];
   }
   if (za === "hv") return rev(weg(b, a, net2));
   if (za === "cab" && zb === "cab") {
-    const ka = kanal(a), kb = kanal(b), ya = dy(ka, net2), yb = dy(kb, net2);
+    const ka = kanal(a), kb = kanal(b), ya = DUCT[ka], yb = DUCT[kb];
     if (ka === kb) return [[pa2, [pa2[0], ya], [pb[0], yb], pb]];
-    const links = pa2[0] - VL + (pb[0] - VL) <= VR$1 - pa2[0] + (VR$1 - pb[0]), vx = (links ? VL : VR$1) + lane(net2) * 1.25;
+    const vx = pa2[0] - VL + (pb[0] - VL) <= VR$1 - pa2[0] + (VR$1 - pb[0]) ? VL : VR$1;
     return [[pa2, [pa2[0], ya], [vx, ya], [vx, yb], [pb[0], yb], pb]];
   }
   if (za === "cab") {
-    const ya = dy(kanal(a), net2), vx = (zb === "usv" ? VR$1 : VL) + lane(net2) * 1.25;
-    const hin = zb === "usv" ? [pa2, [pa2[0], ya], [vx, ya], [vx, dy(7, net2)]] : [pa2, [pa2[0], ya], [vx, ya], [vx, CAB.y0]];
+    const ya = DUCT[kanal(a)], vx = zb === "usv" ? VR$1 : VL;
+    const hin = zb === "usv" ? [pa2, [pa2[0], ya], [vx, ya], [vx, DUCT[7]]] : [pa2, [pa2[0], ya], [vx, ya], [vx, CAB.y0]];
     const f2 = feld(zb, pb, net2);
     return [[...hin, ...f2[0]], ...f2.slice(1)];
   }
   if (zb === "cab") return rev(weg(b, a, net2));
-  const l = lane(net2) * 1.1;
   if (za === zb) {
     if (za === "kopf") {
-      const y = Math.min(pa2[1], pb[1]) - 8 - l;
+      const y = Math.min(pa2[1], pb[1]) - 10 - (lane(net2) + 14) * 0.9;
       return [[pa2, [pa2[0], y], [pb[0], y], pb]];
     }
-    const x = za === "car" ? PBX + l : RX$2 + l;
+    const x = za === "car" ? PBX : RX$2;
     return [[pa2, [x, pa2[1]], [x, pb[1]], pb]];
   }
   return rev(feld(za, pa2, net2)).concat(feld(zb, pb, net2));
 }
+const KANAELE = [["x", VL], ["x", VR$1], ["x", RX$2], ["x", PBX], ["x", USVX], ["y", BAND], ["y", USVY], ...DUCT.map((y) => ["y", y])];
+const kanalVon = (achse, v) => KANAELE.findIndex(([a, c]) => a === achse && Math.abs(c - v) < 0.01);
+function inSpur(w, net2) {
+  return w.map((stueck, i) => stueck.map(([x, y], j) => {
+    if (i === 0 && j === 0 || i === w.length - 1 && j === stueck.length - 1) return [x, y];
+    return [x + (LAGE.get(kanalVon("x", x) + "|" + net2) ?? 0), y + (LAGE.get(kanalVon("y", y) + "|" + net2) ?? 0)];
+  }));
+}
+function verlegeSpuren(ks) {
+  const belegt = KANAELE.map(() => /* @__PURE__ */ new Map()), jetzt = S.carY;
+  for (const carY of [floorY(0), jetzt, floorY(N - 1)]) {
+    S.carY = carY;
+    for (const k2 of ks) for (const stueck of weg(k2.a, k2.b, k2.net)) for (let i = 1; i < stueck.length; i++) {
+      const [ax, ay] = stueck[i - 1], [bx, by] = stueck[i];
+      for (const [kan, u, v] of [[Math.abs(ax - bx) < 0.01 ? kanalVon("x", ax) : -1, ay, by], [Math.abs(ay - by) < 0.01 ? kanalVon("y", ay) : -1, ax, bx]]) {
+        if (kan < 0) continue;
+        const alt = belegt[kan].get(k2.net) ?? [Infinity, -Infinity];
+        belegt[kan].set(k2.net, [Math.min(alt[0], u, v), Math.max(alt[1], u, v)]);
+      }
+    }
+  }
+  S.carY = jetzt;
+  LAGE.clear();
+  const korb = [...new Set(ks.filter((k2) => k2.a.d.zone === "car" || k2.b.d.zone === "car").map((k2) => k2.net))];
+  korb.forEach((n, i) => LAGE.set("hk|" + n, (i - (korb.length - 1) / 2) * Math.min(0.8, 24 / korb.length)));
+  const breite = belegt.map((netze, kan) => {
+    const enden2 = [], nr = /* @__PURE__ */ new Map();
+    for (const [net2, [von2, bis]] of [...netze].sort((a, b) => a[1][0] - b[1][0])) {
+      let i = enden2.findIndex((e) => e < von2 - 30);
+      if (i < 0) i = enden2.length;
+      enden2[i] = bis;
+      nr.set(net2, i);
+    }
+    for (const [net2, i] of nr) LAGE.set(kan + "|" + net2, (i - (enden2.length - 1) / 2) * SPUR);
+    return enden2.length * SPUR;
+  });
+  const von = (a, c) => breite[kanalVon(a, c)];
+  EX$2[0] = Math.max(0, von("x", VL) - 16);
+  EX$2[1] = Math.max(0, von("x", VR$1) - 16);
+  DUCT.forEach((y, k2) => {
+    EY$1[k2] = Math.max(0, von("y", y) - 12);
+  });
+  const band = von("y", BAND), mitte = 34 - band / 2;
+  for (const [key2, v] of LAGE) if (key2.startsWith(kanalVon("y", BAND) + "|")) LAGE.set(key2, v + mitte - BAND);
+  OBEN$1 = Math.min(0, mitte - band / 2 - 34);
+}
+const gezeichnet = (w, net2) => inSpur(w, net2).map((p) => p.map(([x, y]) => Z(x, y)));
 function kanten() {
   var _a3;
   const ends = /* @__PURE__ */ new Map();
@@ -7921,7 +8686,18 @@ function kanten() {
   }
   return out;
 }
-const dStr = (w) => w.map((p) => "M" + p.map(([x, y]) => `${XV(x).toFixed(1)} ${y.toFixed(1)}`).join("L")).join("");
+const istTeil = (k2, bmk) => {
+  var _a3;
+  return k2 === ((_a3 = devOf(bmk)) == null ? void 0 : _a3.id) || bmk === "A1000" && (k2 === "USV" || k2 === "USV2");
+};
+const alsAdern = (ks) => ks.map((k2, i) => ({ net: k2.net, a: k2.a.d.id, b: k2.b.d.id, i }));
+function alsSchrank(adern) {
+  const bmk = (id) => id === "USV" || id === "USV2" ? "A1000" : id === "X31" ? "X31.1" : id;
+  const draehte = adern.map((d) => ({ netz: d.net, a: bmk(d.a), b: bmk(d.b), art: "ader", c: 0, r: 0, pts: [] }));
+  return { schrank: { draehte, tot: /* @__PURE__ */ new Set(), neu() {
+  }, ohneKlemmen: true } };
+}
+const pfadD = (w) => w.map((p) => "M" + p.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join("L")).join("");
 const t = (x, y, s, c = "bl") => `<text x="${x}" y="${y}" class="${c}">${s}</text>`;
 const rr = (x, y, w, h, c, r = 2) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" class="${c}"/>`;
 const schr = (x, y) => `<circle cx="${x}" cy="${y}" r="2.6" class="schr"/>`;
@@ -7959,7 +8735,7 @@ const KIND = {
     const n = Math.max(d.o.length, d.u.length);
     for (let i = 0; i < n; i++) {
       const net2 = d.o[i] || d.u[i];
-      s += `<rect x="${i * 10}" y="0" width="9" height="${d.h}" rx="1" class="kl" data-k="${i}" style="fill:${artFarbe(net2)}"/>` + schr(i * 10 + 4.5, 6) + schr(i * 10 + 4.5, d.h - 6) + `<text x="${i * 10 + 4.5}" y="${d.h / 2 + 2.5}" class="kn">${i + 1}</text>`;
+      s += `<rect x="${i * 10}" y="0" width="9" height="${d.h}" rx="1" class="kl" data-k="${i}" style="fill:${artFarbe(net2)}"/>` + schr(i * 10 + 4.5, 6) + schr(i * 10 + 4.5, d.h - 6) + `<text x="${i * 10 + 4.5}" y="${d.h / 2 + 2.5}" class="kn">${klNr(d, i)}</text>`;
     }
     return s;
   },
@@ -8048,11 +8824,11 @@ const KIND = {
 function devSvg(d, i) {
   const lbl = d.zone === "cab" && !["klemme", "bruecke", "hv", "pe-punkt", "q1", "fst", "monitor"].includes(d.kind) ? t(d.w / 2, d.h + (d.w < 30 && i % 2 ? 17 : 9), d.id, "lbl") : d.kind === "klemme" ? t(-3, d.h / 2 + 3, d.id, "lbl r") : "";
   const hinten = d.hinten && d.zone === "schacht" ? " hinten" : "";
-  return `<g class="dev k-${d.kind}${hinten}" data-id="${d.id}" transform="translate(${XV(d.x)},${d.y})">${KIND[d.kind](d)}${lbl}</g>`;
+  return `<g class="dev k-${d.kind}${hinten}" data-id="${d.id}" transform="translate(${Z(d.x, d.y).join(",")})">${KIND[d.kind](d)}${lbl}</g>`;
 }
 function schacht() {
   const yT = Y$1(TOPM), yP = Y$1(0);
-  let s = `<text x="250" y="14" class="ti">SCHACHT · Ansicht von Seite A</text>`;
+  let s = `<text x="250" y="${OBEN$1 + 18}" class="ti">SCHACHT · Ansicht von Seite A</text>`;
   s += `<rect x="110" y="${yT}" width="310" height="${yP - yT}" class="sch-in"/>`;
   s += `<rect x="100" y="${yT - 10}" width="10" height="${yP - yT + 20}" class="wand"/><rect x="420" y="${yT - 10}" width="10" height="${yP - yT + 20}" class="wand"/>`;
   s += `<rect x="100" y="${yT - 10}" width="330" height="10" class="wand"/><rect x="100" y="${yP}" width="330" height="10" class="wand"/>`;
@@ -8086,7 +8862,7 @@ function schacht() {
   s += `<rect x="${HKX - 10}" y="${Y$1(HKF) - 4}" width="20" height="8" class="hk-schelle" data-tip="Festpunkt Hängekabel in Schachtmitte (orange Schelle)"/>`;
   return s;
 }
-function vorn() {
+function vorn$1() {
   let s = "";
   for (let k2 = 0; k2 < N; k2++) {
     const yf = Y$1(floorY(k2)), yt = Y$1(floorY(k2) + 2), a = sideOf(k2) === "A";
@@ -8106,7 +8882,7 @@ function kabine() {
   s += `<clipPath id="clc"><rect x="215" y="${yb - 104}" width="90" height="104"/></clipPath><g clip-path="url(#clc)"><rect id="cbl" x="215" y="${yb - 104}" width="45" height="104" class="kt-b"/><rect id="cbr" x="260" y="${yb - 104}" width="45" height="104" class="kt-b"/><rect id="cal" x="215" y="${yb - 104}" width="45" height="104" class="kt-a"/><rect id="car_" x="260" y="${yb - 104}" width="45" height="104" class="kt-a"/></g>`;
   s += `<rect x="215" y="${yb}" width="90" height="${0.75 * 52}" class="schuerze" data-tip="Schürze (Fußschutz) unter der Schwelle"/>`;
   s += `<path d="M196 ${yt}L196 ${yt - 18}L324 ${yt - 18}L324 ${yt}" class="gelaender" data-tip="Geländer auf dem Kabinendach"/>`;
-  s += `<rect x="200" y="${yt - 12}" width="36" height="12" class="ibox" data-tip="Inspektionskasten (Lupe in der Mitte)"/><circle id="ibled" cx="230" cy="${yt - 6}" r="2.4" class="led"/>`;
+  s += `<rect x="200" y="${yt - 12}" width="36" height="12" class="ibox" data-act="kasten" data-tip="Inspektionskasten: antippen zum Öffnen"/><circle id="ibled" cx="230" cy="${yt - 6}" r="2.4" class="led"/>`;
   s += `<rect id="fangL" x="179" y="${yb + 2}" width="14" height="10" class="fang" data-tip="Fangvorrichtung links (Keile)"/><rect id="fangR" x="327" y="${yb + 2}" width="14" height="10" class="fang" data-tip="Fangvorrichtung rechts"/>`;
   for (const [x, y] of [[179, yt - 26], [327, yt - 26], [179, yb + 18], [327, yb + 18]]) s += `<rect x="${x}" y="${y}" width="14" height="7" class="fuehrung"/>`;
   s += `<g id="gbh" data-det="fh" data-tip="Fanghebel: das Begrenzerseil hängt an einer schwarzen Hülse am Hebel; Druckfeder auf einer Stange hält ihn in Ruhelage, Bolzen mit Splint. Blockiert der Begrenzer, dreht der Hebel und zieht die Fangkeile hoch."><line x1="${GBX + 11}" y1="${yb - 8}" x2="184" y2="${yb - 8}" class="hebelstange"/><rect x="${GBX + 7}" y="${yb - 12}" width="8" height="8" class="huelse"/><path d="M168 ${yb - 4} l3 -4 l3 4 l3 -4 l3 4" class="feder"/></g>`;
@@ -8125,8 +8901,8 @@ function ggw() {
   return s + "</g>";
 }
 function lupe() {
-  let s = `<rect x="510" y="30" width="370" height="1070" rx="6" class="lupe"/>` + t(695, 24, "FAHRKORB · INSPEKTIONSKASTEN (Lupe)", "ti");
-  s += `<rect x="560" y="70" width="310" height="320" rx="6" class="ibox-gross" data-tip="Inspektionskasten auf dem Kabinendach (blau)"/>` + t(715, 86, "Inspektionskasten", "tw");
+  let s = `<rect x="510" y="30" width="370" height="1070" rx="6" class="lupe"/>` + t(695, OBEN$1 + 18, "FAHRKORB · INSPEKTIONSKASTEN (Lupe)", "ti");
+  s += `<rect x="560" y="70" width="310" height="320" rx="6" class="ibox-gross" data-act="kasten" data-tip="Inspektionskasten auf dem Kabinendach: antippen öffnet ihn mit allen Adern"/>` + t(715, 86, "Inspektionskasten ▸ öffnen", "tw");
   s += `<rect x="752" y="94" width="110" height="166" rx="6" class="pendel" data-tip="Inspektionsbirne (gelb)"/>`;
   s += `<rect x="590" y="530" width="270" height="470" class="kab gross"/><rect id="plicht" x="610" y="540" width="170" height="440" class="kab-in"/>`;
   s += `<clipPath id="clp"><rect x="620" y="700" width="150" height="280"/></clipPath><g clip-path="url(#clp)"><rect id="pbl" x="620" y="700" width="75" height="280" class="kt-b"/><rect id="pbr" x="695" y="700" width="75" height="280" class="kt-b"/><rect id="pal" x="620" y="700" width="75" height="280" class="kt-a"/><rect id="par" x="695" y="700" width="75" height="280" class="kt-a"/></g>`;
@@ -8134,24 +8910,32 @@ function lupe() {
   s += t(560, 1050, "unter dem Fahrkorb: Arretierung, Fangschalter, Notendschalter", "et2");
   return s;
 }
+const feldRect = (x0, y0, x1, y1, attr) => {
+  const [a, b] = Z(x0, y0), [c, d] = Z(x1, y1);
+  return `<rect x="${a}" y="${b}" width="${c - a}" height="${d - b}" ${attr}/>`;
+};
+const zt = (x, y, text2, c) => t(...Z(x, y), text2, c);
 function schrank() {
-  let s = `<rect x="${CAB.x0}" y="${CAB.y0 - 8}" width="${CAB.x1 - CAB.x0}" height="${CAB.y1 - CAB.y0 + 8}" rx="6" class="schrank"/>` + t((CAB.x0 + CAB.x1) / 2, 24, "SCHALTSCHRANK · Flur Etage 05 (Seite A)", "ti");
-  s += `<rect x="${CAB.x0 + 6}" y="${CAB.y0}" width="${CAB.x1 - CAB.x0 - 12}" height="${CAB.y1 - CAB.y0 - 6}" class="platte"/>`;
-  s += `<rect x="940" y="206" width="480" height="108" rx="3" class="tableau" data-tip="Tableau (Schwenkrahmen) oben"/><rect x="940" y="330" width="480" height="126" rx="3" class="tableau" data-tip="Tableau unten: Achtung, orange Adern sind auch bei Q1 AUS unter Spannung"/>`;
-  s += `<rect x="1330" y="430" width="84" height="20" class="warn" data-tip="Warnschild: fremdgespeiste Stromkreise"/>` + t(1372, 444, "⚠ fremdgespeist", "warnt");
-  s += `<rect x="1385" y="760" width="40" height="56" rx="2" class="warn" data-tip="Evakuierungsanleitung an der Schranktür"/>` + t(1405, 780, "EVAK.", "warnt") + t(1405, 792, "Anlei-", "warnt") + t(1405, 804, "tung", "warnt");
+  let s = feldRect(CAB.x0, CAB.y0 - 8, CAB.x1, CAB.y1, 'rx="6" class="schrank"') + t(Z((CAB.x0 + CAB.x1) / 2, 0)[0], OBEN$1 + 18, "SCHALTSCHRANK · Flur Etage 05 (Seite A)", "ti");
+  s += feldRect(CAB.x0 + 6, CAB.y0, CAB.x1 - 6, CAB.y1 - 6, 'class="platte"');
+  s += feldRect(940, 206, 1420, 314, 'rx="3" class="tableau" data-tip="Tableau (Schwenkrahmen) oben"') + feldRect(940, 330, 1420, 456, 'rx="3" class="tableau" data-tip="Tableau unten: Achtung, orange Adern sind auch bei Q1 AUS unter Spannung"');
+  s += feldRect(1330, 430, 1414, 450, 'class="warn" data-tip="Warnschild: fremdgespeiste Stromkreise"') + zt(1372, 444, "⚠ fremdgespeist", "warnt");
+  s += feldRect(1385, 760, 1425, 816, 'rx="2" class="warn" data-tip="Evakuierungsanleitung an der Schranktür"') + zt(1405, 780, "EVAK.", "warnt") + zt(1405, 792, "Anlei-", "warnt") + zt(1405, 804, "tung", "warnt");
   return s;
 }
 function deckel() {
+  const k2 = (x, y, w, h, id, tip2, c = "deckel") => `<rect x="${x}" y="${y}" width="${w}" height="${h}" class="${c}" data-deckel="${id}" data-tip="${tip2}"/>`;
+  const hoch = (i) => Math.max(22, EY$1[i] + 16), vl = Math.max(22, EX$2[0] + 18), vr2 = Math.max(22, EX$2[1] + 18);
+  const x0 = Z(914, 0)[0], x1 = Z(1446, 0)[0], oben = Z(VL, DUCT[0])[1], unten = Z(VL, DUCT[8])[1];
   let s = "";
   DUCT.forEach((y, i) => {
-    s += `<rect x="${XV(914)}" y="${y - 11}" width="532" height="22" class="deckel" data-deckel="h${i}" data-tip="Verdrahtungskanal: Klick nimmt den Deckel ab"/>`;
+    s += k2(x0, Z(VL, y)[1] - hoch(i) / 2, x1 - x0, hoch(i), "h" + i, "Verdrahtungskanal: Klick nimmt den Deckel ab");
   });
-  s += `<rect x="${XV(914)}" y="${DUCT[0] - 11}" width="22" height="${DUCT[8] - DUCT[0] + 22}" class="deckel" data-deckel="vl" data-tip="Verdrahtungskanal links"/>`;
-  s += `<rect x="${XV(1424)}" y="${DUCT[0] - 11}" width="22" height="${DUCT[8] - DUCT[0] + 22}" class="deckel" data-deckel="vr" data-tip="Verdrahtungskanal rechts"/>`;
-  s += `<rect x="${RX$2 - 8}" y="${BAND - 9}" width="${XV(VL) - RX$2 + 18}" height="18" class="deckel kk" data-deckel="band" data-tip="Kabelweg vom Schrank in den Schachtkopf"/>`;
-  s += `<rect x="${RX$2 - 8}" y="${BAND - 9}" width="16" height="${Y$1(0.2) - BAND}" class="deckel kk" data-deckel="riser" data-tip="Schachtleitung an der Wand"/>`;
-  s += `<rect x="${XV(PBX) - 8}" y="${CAB.y0 + 14}" width="16" height="1040" class="deckel kk" data-deckel="bus" data-tip="Adern aus dem Hängekabel im Inspektionskasten"/>`;
+  s += k2(Z(VL, 0)[0] - vl / 2, oben - 11, vl, unten - oben + 22, "vl", "Verdrahtungskanal links");
+  s += k2(Z(VR$1, 0)[0] - vr2 / 2, oben - 11, vr2, unten - oben + 22, "vr", "Verdrahtungskanal rechts");
+  s += k2(RX$2 - 16, OBEN$1 + 24, Z(VL, 0)[0] - RX$2 + 34, 38 - OBEN$1 - 24, "band", "Kabelweg vom Schrank in den Schachtkopf", "deckel kk");
+  s += k2(RX$2 - 16, 30, 32, Y$1(0.2) - 30, "riser", "Schachtleitung an der Wand", "deckel kk");
+  s += k2(XV(PBX) - 24, CAB.y0 + 14, 48, 1040, "bus", "Adern aus dem Hängekabel im Inspektionskasten", "deckel kk");
   s += `<path id="hkj" class="hkj" data-tip="Hängekabel (flach, schwarz) vom Schacht zum Fahrkorb"/>`;
   return s;
 }
@@ -8170,7 +8954,7 @@ function spannung(s, n, an) {
   return /^(NETZ\.)?L[123]\.|^NETZ\.L/.test(n.id) ? '<span class="ok">230 V gegen N, 400 V zwischen den Außenleitern</span>' : '<span class="ok">230 V AC gegen N</span>';
 }
 function startLab(exit) {
-  let sim2 = new Sim(), fst2 = new Fst(sim2), brille = false, speed = 1, ablauf2 = null, spurNet = null, spurT = 0;
+  let sim2 = new Sim(), fst2 = new Fst(sim2), brille = false, speed = 1, ablauf2 = null, fest = null, schwebt = null, spurT = 0;
   S = sim2;
   const root = document.createElement("div");
   root.id = "lab";
@@ -8179,9 +8963,9 @@ function startLab(exit) {
     <button id="lb-brille" title="Taste B">👓 Brille</button><button id="lb-netz">⚡ Netz</button>
     <label class="lbl-last">Beladung <input id="lb-last" type="range" min="0" max="100" step="5" value="0"><span id="lb-lastv">0 %</span></label>
     <select id="lb-szen">${szen}</select><button id="lb-speed" title="Zeitraffer">1×</button><span class="lb-ans"><button data-ans="0" title="Ganze Anlage">Alles</button><button data-ans="1">Schacht</button><button data-ans="2">Fahrkorb</button><button data-ans="3">Schrank</button></span>
-    <button id="lb-det" title="Detail-Lupe: Begrenzer, Seilaufhängung mit Ohrring, Fanghebel, Spanngewicht, Notendschalter">🔍 Details</button><button id="lb-side">☰ Info</button><button id="lb-exit">✕ Menü</button></div>
-    <div id="labmain"><svg id="labsvg" viewBox="0 0 ${VW2} ${VH}" preserveAspectRatio="xMidYMid meet"></svg>
-    <div id="labdet" class="hidden"><div class="dt-tabs">${DET_TABS.map(([k2, n]) => `<button data-tab="${k2}">${n}</button>`).join("")}<button class="dt-x" title="Schließen">✕</button></div><svg id="detsvg" viewBox="0 0 420 320"></svg></div>
+    <button id="lb-det" title="Detail-Lupe: Begrenzer, Seilaufhängung mit Ohrring, Fanghebel, Spanngewicht, Notendschalter">🔍 Details</button><button id="lb-kasten" title="Inspektionskasten öffnen">📦 Kasten</button><button id="lb-notruf" title="Notruf-Gateway, Sprechstelle und Notruftaster">☎ Notruf</button><button id="lb-side">☰ Info</button><button id="lb-exit">✕ Menü</button></div>
+    <div id="labmain"><svg id="labsvg" preserveAspectRatio="xMidYMid meet"></svg>
+    <button id="labzieh" class="zieh hidden"></button><div id="labtoast" class="hidden"></div><div id="labkasten" class="hidden"></div><div id="labnotruf" class="hidden"></div><div id="labdet" class="hidden"><div class="dt-tabs">${DET_TABS.map(([k2, n]) => `<button data-tab="${k2}">${n}</button>`).join("")}<button class="dt-x" title="Schließen">✕</button></div><svg id="detsvg" viewBox="0 0 420 320"></svg></div>
     <div id="labside"><div class="sec"><h3>Info</h3><div id="labinfo"></div></div>
       <div class="sec" id="labprsec"><h3 id="labprt">Prüfung</h3><ol id="labsteps"></ol></div>
       <div class="sec"><h3>Steuerung FST</h3><canvas id="labfst"></canvas><div id="labfstkey">Klick = Taste. Strg halten: Tasten rasten (Shift, dann ▲).</div></div></div></div>
@@ -8189,7 +8973,8 @@ function startLab(exit) {
   document.body.append(root);
   const $2 = (id) => root.querySelector("#" + id);
   const svg = $2("labsvg"), info = $2("labinfo"), tip2 = $2("labtip");
-  info.innerHTML = "Zeige mit der Maus auf ein Bauteil oder eine Ader. Schalter und Taster lassen sich anklicken.<br><b>Brille</b> (B) aufsetzen: Kanäle werden durchsichtig. Klick auf eine Ader oder ein Gerät: der ganze Stromweg leuchtet.<br><small>Mausrad = zoomen, Ziehen = verschieben, oben die Bereiche.</small>";
+  let basis2 = "Zeige mit der Maus auf ein Bauteil oder eine Ader. Schalter und Taster lassen sich anklicken.<br><b>Brille</b> (B) aufsetzen: Zeige auf eine Ader, dann leuchtet nur ihr Weg von der Einspeisung bis zum Verbraucher. Klick (am Handy antippen) hält ihn fest, ein Klick ins Leere löst ihn. Am festgehaltenen Weg kannst du die <b>Ader abziehen</b> und so einen Fehler bauen.<br><small>Mausrad oder zwei Finger = zoomen, Ziehen = verschieben, oben die Bereiche.</small>";
+  info.innerHTML = basis2;
   const det = new Details($2("detsvg")), detBox = $2("labdet");
   const zeigeDet = (k2) => {
     detBox.classList.toggle("hidden", !k2);
@@ -8205,40 +8990,53 @@ function startLab(exit) {
     zeigeDet(b.classList.contains("dt-x") ? null : b.dataset.tab);
   });
   $2("lb-det").onclick = () => zeigeDet(detBox.classList.contains("hidden") ? det.tab : null);
+  const kasten = new Kasten2D($2("labkasten"), () => sim2, spannung);
+  const notruf = new Notruf2D($2("labnotruf"), () => sim2, meldung);
+  $2("lb-kasten").onclick = () => {
+    notruf.zu();
+    if (kasten.offen) kasten.zu();
+    else kasten.auf();
+  };
+  $2("lb-notruf").onclick = () => {
+    kasten.zu();
+    if (notruf.offen) notruf.zu();
+    else notruf.auf();
+  };
   det.svg.addEventListener("pointermove", (e) => {
     const el = e.target.closest("[data-tip]");
     zeigeTip((el == null ? void 0 : el.dataset.tip) ?? "", e.clientX, e.clientY);
   });
   det.svg.addEventListener("pointerleave", () => tip2.classList.add("hidden"));
   info.addEventListener("click", (e) => {
-    const b = e.target.closest("button[data-net]");
-    if (b) {
-      spurNet = b.dataset.net;
-      spurT = 0;
-      zeichneSpur();
-    }
+    const b = e.target.closest("button[data-ader]");
+    if (b) halte(ADERN[+b.dataset.ader]);
   });
+  $2("labzieh").onclick = () => {
+    if (fest) ziehe(fest.i);
+  };
   const KANTEN = kanten();
+  verlegeSpuren(KANTEN);
+  const BW2 = VW2 + EX$2[0] + EX$2[1], BH = Z(CAB.x0, VH)[1] - OBEN$1;
   svg.innerHTML = `<defs><pattern id="peS" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#2f9e44"/><rect width="3" height="6" fill="#f2d000"/></pattern></defs>
-    <g id="bg">${schacht()}<g transform="translate(${DL},0)">${lupe()}</g><g transform="translate(${DC},0)">${schrank()}</g></g><g id="hinten"></g><g id="wires"></g><g id="hits"></g><g id="covers">${deckel()}</g><g id="hl"></g>
-    <g id="devs">${DEVS.map(devSvg).join("")}</g><g id="moving">${ggw()}${kabine()}<g id="seile"></g>${vorn()}</g>`;
-  const wires = svg.querySelector("#wires"), hits = svg.querySelector("#hits"), hl = svg.querySelector("#hl");
+    <g id="bg">${schacht()}<g transform="translate(${DL},0)">${lupe()}</g>${schrank()}</g><g id="hinten"></g><g id="wires"></g><g id="covers">${deckel()}</g><g id="hl"></g>
+    <g id="devs">${DEVS.map(devSvg).join("")}</g><g id="moving">${ggw()}${kabine()}<g id="seile"></g>${vorn$1()}</g>`;
+  const wires = svg.querySelector("#wires"), hl = svg.querySelector("#hl");
   const mk2 = (tag, attrs, parent) => {
     const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
     for (const k2 in attrs) e.setAttribute(k2, attrs[k2]);
     parent.append(e);
     return e;
   };
+  const ADERN = alsAdern(KANTEN), modell2 = alsSchrank(ADERN), gezogen = /* @__PURE__ */ new Map();
   const kant = KANTEN.map((k2) => {
-    const w = weg(k2.a, k2.b, k2.net), d = dStr(w), c = farbe(k2.net), dyn = k2.a.d.zone === "car" || k2.b.d.zone === "car";
+    const pts = gezeichnet(weg(k2.a, k2.b, k2.net), k2.net), d = pfadD(pts), c = farbe(k2.net), dyn = k2.a.d.zone === "car" || k2.b.d.zone === "car";
     const els = [mk2("path", { d, class: "w", "data-net": k2.net, style: `stroke:${c < 0 ? "#2f9e44" : "#" + c.toString(16).padStart(6, "0")}` }, wires)];
     if (c < 0) els.push(mk2("path", { d, class: "w pe2", "data-net": k2.net }, wires));
-    els.push(mk2("path", { d, class: "hit", "data-net": k2.net }, hits));
-    return { ...k2, dyn, els, hl: [] };
+    return { ...k2, dyn, els, pts };
   });
   const deko = (net2, pts) => {
     const c = farbe(net2);
-    mk2("path", { d: dStr([pts]), class: "w", "data-net": net2, style: `stroke:#${c.toString(16).padStart(6, "0")}` }, wires);
+    mk2("path", { d: pfadD([pts.map(([x, y]) => Z(x, y))]), class: "w", "data-net": net2, style: `stroke:#${c.toString(16).padStart(6, "0")}` }, wires);
   };
   deko(skO("S130.1"), [[200, Y$1(floorY(5) + 2.1)], [196, Y$1(floorY(5) + 2.1)], [196, Y$1(floorY(3) + 2.1)], [200, Y$1(floorY(3) + 2.1)]]);
   deko(skU("S130.1"), [[200, Y$1(floorY(3) + 2.1)], [194, Y$1(floorY(3) + 2.1)], [194, Y$1(floorY(1) + 2.1)], [200, Y$1(floorY(1) + 2.1)]]);
@@ -8252,7 +9050,7 @@ function startLab(exit) {
   const devEl = /* @__PURE__ */ new Map();
   svg.querySelectorAll(".dev").forEach((g) => devEl.set(g.dataset.id, g));
   const q = (sel) => svg.querySelector(sel);
-  const vb = { x: 0, y: 0, w: VW2, h: VH };
+  const vb = { x: 0, y: OBEN$1, w: BW2, h: BH };
   const setVb = () => svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
   const toSvg = (cx, cy) => {
     const m = svg.getScreenCTM().inverse();
@@ -8260,7 +9058,7 @@ function startLab(exit) {
     return [p.x, p.y];
   };
   const zoomAt = (cx, cy, f2) => {
-    const [x, y] = toSvg(cx, cy), w = Math.max(160, Math.min(VW2 * 1.4, vb.w * f2)), k2 = w / vb.w;
+    const [x, y] = toSvg(cx, cy), w = Math.max(120, Math.min(BW2 * 1.4, vb.w * f2)), k2 = w / vb.w;
     vb.x = x - (x - vb.x) * k2;
     vb.y = y - (y - vb.y) * k2;
     vb.w = w;
@@ -8347,18 +9145,60 @@ function startLab(exit) {
   };
   svg.addEventListener("pointerup", up);
   svg.addEventListener("pointercancel", up);
-  svg.addEventListener("pointerleave", () => tip2.classList.add("hidden"));
-  function tipText(el) {
-    var _a3, _b2, _c, _d2;
-    if (!el) return "";
-    const id = (_a3 = el.closest("[data-id]")) == null ? void 0 : _a3.dataset.id, net2 = (_b2 = el.dataset) == null ? void 0 : _b2.net;
-    if (net2) {
-      const n = NETZE.get(net2);
-      return `<b>Ader: ${n.name}</b><br>${spannung(sim2, n, liveNetze(sim2).has(net2))} · ${aderFarbe(n)}<br><small>${brille ? "Klick: Stromweg von der Einspeisung bis zum Ende" : "Brille (B) aufsetzen, dann anklicken: Stromweg"}</small>`;
+  svg.addEventListener("pointerleave", () => {
+    tip2.classList.add("hidden");
+    zeige(null);
+  });
+  const teilName = (k2) => {
+    var _a3;
+    return ((_a3 = DEV.get(k2)) == null ? void 0 : _a3.name) ?? k2;
+  };
+  const aderText = (d) => {
+    const n = NETZE.get(d.net);
+    return `<b>Ader: ${n.name}</b><br>${spannung(sim2, n, liveNetze(sim2).has(d.net))} · ${aderFarbe(n)}<br><small>${teilName(d.a)} → ${teilName(d.b)}</small>`;
+  };
+  const abstand = (i, x, y) => {
+    let min = Infinity;
+    for (const p of kant[i].pts) for (let j = 1; j < p.length; j++) {
+      const [ax, ay] = p[j - 1], dx = p[j][0] - ax, dy = p[j][1] - ay, t2 = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+      min = Math.min(min, Math.hypot(x - ax - t2 * dx, y - ay - t2 * dy));
     }
+    return min;
+  };
+  function trifft(el, e) {
+    var _a3, _b2;
+    if (el == null ? void 0 : el.closest('[data-act]:not([data-act="kasten"])')) return null;
+    const [x, y] = toSvg(e.clientX, e.clientY), px2 = 1 / (((_a3 = svg.getScreenCTM()) == null ? void 0 : _a3.a) || 1), id = (_b2 = el == null ? void 0 : el.closest("[data-id]")) == null ? void 0 : _b2.dataset.id;
+    let best = null, min = (e.pointerType === "mouse" ? 8 : 18) * px2;
+    if (id) {
+      min = Infinity;
+      kant.forEach((k2, i) => {
+        for (const en of [k2.a, k2.b]) if (en.d.id === id) {
+          const [ex, ey] = Z(...punkt(en)), m = Math.hypot(x - ex, y - ey);
+          if (m < min) {
+            min = m;
+            best = ADERN[i];
+          }
+        }
+      });
+      return best;
+    }
+    for (let i = 0; i < kant.length; i++) {
+      const m = abstand(i, x, y);
+      if (m < min) {
+        min = m;
+        best = ADERN[i];
+      }
+    }
+    return best;
+  }
+  function tipText(el) {
+    var _a3, _b2, _c;
+    if (!el) return "";
+    const id = (_a3 = el.closest("[data-id]")) == null ? void 0 : _a3.dataset.id;
     if (id) {
       const d = DEV.get(id);
-      const z = ((_c = d.zustand) == null ? void 0 : _c.call(d, sim2)) ?? (d.an ? d.an(sim2) ? "an" : "aus" : "");
+      const z = ((_b2 = d.zustand) == null ? void 0 : _b2.call(d, sim2)) ?? (d.an ? d.an(sim2) ? "an" : "aus" : "");
       const ein = d.o.filter((n) => {
         var _a4, _b3, _c2;
         return ((_a4 = NETZE.get(n)) == null ? void 0 : _a4.art) !== "PE" && ((_b3 = NETZE.get(n)) == null ? void 0 : _b3.art) !== "N" && ((_c2 = NETZE.get(n)) == null ? void 0 : _c2.art) !== "GND";
@@ -8366,7 +9206,7 @@ function startLab(exit) {
       const sp = ein.length ? `<br>Eingang: ${ein.some((n) => liveNetze(sim2).has(n)) ? '<span class="ok">Spannung da</span>' : '<span class="no">0 V</span>'}` : "";
       return `<b>${d.name}</b>${z ? `<br>Zustand: ${z}` : ""}${sp}${d.zweck ? `<br><small>${d.zweck}</small>` : ""}${d.click || d.hold ? '<br><small class="hint">' + (d.hold ? "gedrückt halten (Handy: mit zwei Fingern zwei Taster; PC: Strg+Klick rastet ein)" : "Klick = schalten") + "</small>" : ""}`;
     }
-    return ((_d2 = el.closest("[data-tip]")) == null ? void 0 : _d2.dataset.tip) ?? "";
+    return ((_c = el.closest("[data-tip]")) == null ? void 0 : _c.dataset.tip) ?? "";
   }
   function zeigeTip(html, x, y) {
     tip2.classList.toggle("hidden", !html);
@@ -8377,28 +9217,73 @@ function startLab(exit) {
       tip2.style.top = `${Math.max(4, Math.min(y + 16, r.height - 140))}px`;
     }
   }
-  const hover2 = (e) => zeigeTip(tipText(ziel(e)), e.clientX, e.clientY);
+  const hover2 = (e) => {
+    const el = ziel(e), d = brille ? trifft(el, e) : null;
+    zeige(d);
+    svg.style.cursor = d ? "pointer" : "";
+    zeigeTip(d && !(el == null ? void 0 : el.closest("[data-id]")) ? aderText(d) : tipText(el), e.clientX, e.clientY);
+  };
   function zeigeInfo(el) {
     const h = tipText(el);
-    if (h && !spurNet) info.innerHTML = h;
+    if (h && !fest) info.innerHTML = basis2 = h;
   }
+  let notiz = "", notizT = 0;
+  let toastT2 = 0;
   function meldung(m) {
-    if (m) {
-      info.innerHTML = `<b>${m}</b>`;
-      spurNet = null;
+    if (!m) return;
+    $2("labtoast").textContent = m;
+    $2("labtoast").classList.remove("hidden");
+    clearTimeout(toastT2);
+    toastT2 = window.setTimeout(() => $2("labtoast").classList.add("hidden"), 5e3);
+    notiz = `<b>${m}</b><br>`;
+    notizT = 6;
+    basis2 = `<b>${m}</b>`;
+    if (fest || schwebt) zeichneSpur(true);
+    else info.innerHTML = basis2;
+  }
+  function ziehe(i) {
+    const d = modell2.schrank.draehte[i], wieder = gezogen.has(i);
+    const m = aendern(modell2, sim2, d, "b", { an: d.b, steckt: wieder });
+    for (const el of kant[i].els) el.classList.toggle("los", !wieder);
+    if (wieder) {
+      gezogen.get(i).remove();
+      gezogen.delete(i);
+    } else {
+      const [x, y] = kant[i].pts.at(-1).at(-1);
+      gezogen.set(i, mk2("path", { d: `M${x - 4} ${y - 4}l8 8m0 -8l-8 8`, class: "losx" }, wires));
+    }
+    neuRechnen();
+    tip2.classList.add("hidden");
+    meldung(m);
+  }
+  function zeige(d) {
+    if (d !== schwebt) {
+      schwebt = d;
+      spurT = 0;
       zeichneSpur();
     }
   }
+  function halte(d) {
+    fest = d;
+    schwebt = null;
+    spurT = 0;
+    zeichneSpur();
+    if (d) {
+      root.classList.remove("side-off");
+    }
+  }
   function klick2(el, e) {
-    var _a3, _b2, _c, _d2, _e2;
+    var _a3, _b2, _c;
     if (!el) {
-      if (spurNet) {
-        spurNet = null;
-        zeichneSpur();
-      }
+      halte(null);
       return;
     }
     const act = el.closest("[data-act]");
+    if ((act == null ? void 0 : act.dataset.act) === "kasten") {
+      if (brille && trifft(el, e)) return halte(trifft(el, e));
+      return kasten.auf();
+    }
+    if (!brille && el.closest('[data-id="NOTRUF"]')) return notruf.auf();
     if (act) {
       const [a, k2] = act.dataset.act.split(":"), n = +k2;
       if (a === "ruf") meldung(sim2.call(n, true) ? `Außenruf ${pad$1(n)} angenommen` : `Ruf ${pad$1(n)} gesperrt (${sim2.fst().a || "Steuerung aus"})`);
@@ -8406,105 +9291,78 @@ function startLab(exit) {
       if (a === "drei") meldung(sim2.dreikant(n) ? `Schachttür ${pad$1(n)} mit dem Dreikant entriegelt – sie schließt von selbst wieder` : `Schachttür ${pad$1(n)} ${Sim.ANTRIEB_HAELT}`);
       return;
     }
-    const net2 = (_a3 = el.dataset) == null ? void 0 : _a3.net;
-    if (net2 && brille) {
-      const hier = [...new Set(document.elementsFromPoint(e.clientX, e.clientY).map((x) => {
-        var _a4;
-        return (_a4 = x.dataset) == null ? void 0 : _a4.net;
-      }).filter((n) => !!n))];
-      if (hier.length > 1) {
-        spurNet = null;
-        zeichneSpur();
-        root.classList.add("side-on");
-        info.innerHTML = `<b>${hier.length} Adern übereinander – welche?</b><div class="wahl">${hier.map((n) => `<button data-net="${n}">${NETZE.get(n).name}</button>`).join("")}</div><small class="hint">Tipp: hineinzoomen, dann liegen die Adern im Kanal nebeneinander.</small>`;
-        return;
-      }
-      spurNet = net2;
-      spurT = 0;
-      zeichneSpur();
-      return;
-    }
-    const gid = brille ? (_b2 = el.closest("[data-id]")) == null ? void 0 : _b2.dataset.id : void 0;
-    if (gid) {
-      const d = DEV.get(gid), nets = [...new Set([...d.o, ...d.u].filter((n) => n && NETZE.has(n)))];
-      if (nets.length === 1) {
-        spurNet = nets[0];
-        spurT = 0;
-        zeichneSpur();
-        return;
-      }
-      if (nets.length > 1) {
-        spurNet = null;
-        zeichneSpur();
-        root.classList.add("side-on");
-        root.classList.remove("side-off");
-        info.innerHTML = `<b>${d.name}: ${nets.length} Adern – welche soll leuchten?</b><div class="wahl">${nets.map((n) => `<button data-net="${n}">${NETZE.get(n).name}</button>`).join("")}</div>`;
-        return;
-      }
-    }
-    const dk = (_c = el.dataset) == null ? void 0 : _c.deckel;
+    const dk = (_a3 = el.dataset) == null ? void 0 : _a3.deckel;
     if (dk && !brille) {
       el.classList.toggle("offen");
       return;
     }
-    const id = (_d2 = el.closest("[data-id]")) == null ? void 0 : _d2.dataset.id;
-    const dtab = ((_e2 = el.closest("[data-det]")) == null ? void 0 : _e2.dataset.det) ?? DET_VON[id ?? ""];
+    const id = (_b2 = el.closest("[data-id]")) == null ? void 0 : _b2.dataset.id;
+    const dtab = ((_c = el.closest("[data-det]")) == null ? void 0 : _c.dataset.det) ?? DET_VON[id ?? ""];
     if (dtab) zeigeDet(dtab);
-    if (id) {
-      const d = DEV.get(id);
-      if (d.click) {
-        meldung(d.click(sim2));
-        neuRechnen();
-      } else if (!d.hold) {
-        spurNet = null;
-        zeichneSpur();
-        info.innerHTML = tipText(el);
-      }
-      if (id === "A1") root.classList.add("side-on");
-    } else if (e.pointerType !== "mouse") {
-      info.innerHTML = tipText(el);
-    }
-    if (e.pointerType !== "mouse") zeigeTip(tipText(el), e.clientX, e.clientY);
+    const d = id ? DEV.get(id) : void 0;
+    if (d == null ? void 0 : d.click) {
+      meldung(d.click(sim2));
+      neuRechnen();
+      if (fest) zeichneSpur(true);
+    } else if (brille) halte(trifft(el, e));
+    else if (d && !d.hold) info.innerHTML = basis2 = tipText(el);
+    else if (!d && e.pointerType !== "mouse") info.innerHTML = basis2 = tipText(el) || basis2;
+    if (id === "A1" && !brille) root.classList.add("side-on");
+    if (e.pointerType !== "mouse") zeigeTip(brille && fest && !id ? aderText(fest) : tipText(el), e.clientX, e.clientY);
   }
-  function zeichneSpur() {
-    var _a3;
-    for (const k2 of kant) {
-      k2.hl.forEach((e) => e.remove());
-      k2.hl = [];
-    }
-    svg.classList.toggle("spur", !!spurNet);
-    devEl.forEach((g) => g.classList.remove("weg"));
-    if (!spurNet) {
+  const leuchtet = /* @__PURE__ */ new Map();
+  let bild2 = "";
+  const hlD = (k2, rueck) => pfadD(rueck ? k2.pts.slice().reverse().map((p) => p.slice().reverse()) : k2.pts);
+  function zeichneSpur(neu2 = false) {
+    const d = schwebt ?? fest, knopf = $2("labzieh");
+    knopf.classList.toggle("hidden", !fest);
+    if (fest) knopf.textContent = `${gezogen.has(fest.i) ? "🔌 Ader wieder anklemmen" : "✂ Ader abziehen"} an ${teilName(fest.b)}`;
+    if (!d) {
+      if (bild2) {
+        bild2 = "";
+        hl.replaceChildren();
+        leuchtet.clear();
+        svg.classList.remove("spur");
+        devEl.forEach((g) => g.classList.remove("weg"));
+        info.innerHTML = basis2;
+      }
       return;
     }
-    const sp = spur(sim2, spurNet), L = liveNetze(sim2);
-    for (const k2 of kant) if (sp.netze.has(k2.net)) {
-      const cls = `hl ${L.has(k2.net) ? "live" : "dead"}${k2.net === spurNet ? " sel" : ""}`;
-      k2.hl.push(mk2("path", { d: k2.els[0].getAttribute("d"), class: cls }, hl));
-    }
-    for (const b of sp.ueber) {
-      const d = devOf(b);
-      if (d) (_a3 = devEl.get(d.id)) == null ? void 0 : _a3.classList.add("weg");
-    }
-    const n = NETZE.get(spurNet), chips = [`<span class="chip q">${sp.quelle}</span>`];
-    sp.weg.forEach((w, i) => {
-      if (i > 0) {
-        const c = VERB.find((v) => v.a === sp.weg[i - 1] && v.b === w && v.bmk === sp.ueber[i - 1]);
-        const zu = c ? c.zu(sim2) : true;
-        chips.push(`<span class="pf">➜</span><span class="chip b ${zu ? "zu" : "auf"}" title="${zu ? "geschlossen" : "offen"}">${sp.ueber[i - 1]}${zu ? "" : " ✖"}</span>`);
-      }
-      chips.push(`<span class="pf">➜</span><span class="chip n ${L.has(w) ? "zu" : "auf"}${w === spurNet ? " sel" : ""}">${NETZE.get(w).name}</span>`);
+    const w = aderWeg(sim2, d, ADERN, istTeil), L = liveNetze(sim2);
+    const zu = (i) => {
+      var _a3;
+      return ((_a3 = VERB.find((v) => v.a === w.netze[i] && v.b === w.netze[i + 1] && v.bmk === w.ueber[i])) == null ? void 0 : _a3.zu(sim2)) ?? true;
+    };
+    const stand = d.i + ":" + [...gezogen.keys()].join() + (schwebt ? "s" : "") + w.teile.map((t2) => t2.i + (L.has(t2.net) ? "+" : "-")).join() + w.netze.map((_, i) => +zu(i)).join("");
+    if (stand === bild2 && !neu2) return;
+    bild2 = stand;
+    hl.replaceChildren();
+    leuchtet.clear();
+    svg.classList.add("spur");
+    devEl.forEach((g) => g.classList.remove("weg"));
+    let pos = "";
+    w.teile.forEach((t2, i) => {
+      var _a3;
+      const nx = w.teile[i + 1], rueck = pos === t2.b || pos !== t2.a && !!nx && (nx.a === t2.a || nx.b === t2.a), k2 = kant[t2.i];
+      pos = rueck ? t2.a : t2.b;
+      leuchtet.set(k2, { el: mk2("path", { d: hlD(k2, rueck), class: `hl ${L.has(t2.net) ? "live" : "dead"}${t2.i === d.i ? " sel" : ""}` }, hl), rueck });
+      for (const g of [t2.a, t2.b]) (_a3 = devEl.get(g)) == null ? void 0 : _a3.classList.add("weg");
     });
-    const enden2 = [...new Set([spurNet, ...sp.unten].map((x) => NETZE.get(x).ende).filter(Boolean))];
-    info.innerHTML = `<b>Stromweg: ${n.name}</b><br>${spannung(sim2, n, L.has(spurNet))}<br><small>${sp.live ? "Gelb = Strom fließt gerade (Laufrichtung = Stromrichtung)." : "Gerade spannungslos: grau = Weg laut Plan."}</small><div class="chips">${chips.join("")}</div>${enden2.length ? `<b>Endet bei:</b><ul>${enden2.map((x) => `<li>${x}</li>`).join("")}</ul>` : ""}`;
+    const chips = [`<span class="chip q">${teilName(w.teile[0] ? [w.teile[0].a, w.teile[0].b].find((k2) => istTeil(k2, w.quelle)) ?? w.quelle : w.quelle)}</span>`];
+    w.netze.forEach((n, i) => {
+      if (i > 0) chips.push(`<span class="pf">➜</span><span class="chip b ${zu(i - 1) ? "zu" : "auf"}">${w.ueber[i - 1]}${zu(i - 1) ? "" : " ✖ offen"}</span>`);
+      chips.push(`<span class="pf">➜</span><span class="chip n ${L.has(n) ? "zu" : "auf"}${n === d.net ? " sel" : ""}">${NETZE.get(n).name}</span>`);
+    });
+    const weiter2 = [...new Set(w.abzweige.map((a) => a.i))].slice(0, 12);
+    info.innerHTML = (notizT > 0 ? notiz : "") + aderText(d) + `<br><small>${L.has(d.net) ? "Gelb = Strom fließt gerade, Laufrichtung = Stromrichtung." : "Spannungslos: grau = Weg laut Plan."}</small><div class="chips">${chips.join("")}</div><b>Endet bei:</b> ${teilName(w.ende)}` + (weiter2.length ? `<br><small>Abzweige (nicht mitgeleuchtet):</small><div class="wahl">${weiter2.map((i) => `<button data-ader="${i}">${teilName(ADERN[i].b)} <small>${NETZE.get(ADERN[i].net).name}</small></button>`).join("")}</div>` : "");
   }
   const setBrille = (on) => {
     brille = on;
     root.classList.toggle("brille", on);
     $2("lb-brille").classList.toggle("on", on);
     if (!on) {
-      spurNet = null;
-      zeichneSpur();
+      svg.style.cursor = "";
+      halte(null);
     }
   };
   $2("lb-brille").onclick = () => setBrille(!brille);
@@ -8521,14 +9379,18 @@ function startLab(exit) {
     speed = speed === 1 ? 3 : speed === 3 ? 10 : 1;
     $2("lb-speed").textContent = `${speed}×`;
   };
-  const ANS = [[0, 0, VW2, VH], [0, 30, 450, 1090], [490 + DL, 30, 410, 1090], [890 + DC, 30, 750, 1090]];
+  const sx2 = 890 + DC, sb = BW2 - sx2, oben = OBEN$1 + 24, hoehe = BH - 24, drittel = (i) => [sx2, oben + hoehe * i / 3, sb, hoehe / 3 + 20];
+  const ANS = [[0, OBEN$1, BW2, BH], [0, oben, 450, hoehe], [490 + DL, oben, 410, hoehe], [sx2, oben, sb, hoehe], drittel(0), drittel(1), drittel(2)];
+  let ans = 0;
   const zeigeAns = (i) => {
     const [x, y, w, h] = ANS[i];
+    ans = i;
     Object.assign(vb, { x, y, w, h });
     setVb();
-    root.querySelectorAll("[data-ans]").forEach((b) => b.classList.toggle("on", +b.dataset.ans === i));
+    root.querySelectorAll("[data-ans]").forEach((b) => b.classList.toggle("on", +b.dataset.ans === Math.min(i, 3)));
+    root.querySelector('[data-ans="3"]').textContent = ["Schrank", "Schrank oben", "Schrank Mitte", "Schrank unten"][Math.max(0, i - 3)];
   };
-  root.querySelectorAll("[data-ans]").forEach((b) => b.onclick = () => zeigeAns(+b.dataset.ans));
+  root.querySelectorAll("[data-ans]").forEach((b) => b.onclick = () => zeigeAns(+b.dataset.ans === 3 && ans >= 3 ? 3 + (ans - 2) % 4 : +b.dataset.ans));
   zeigeAns(innerWidth < innerHeight ? 1 : 0);
   $2("lb-side").onclick = () => root.classList.toggle(innerWidth > 1e3 ? "side-off" : "side-on");
   const szenSel = $2("lb-szen");
@@ -8537,19 +9399,24 @@ function startLab(exit) {
     sim2 = S = new Sim();
     fst2 = new Fst(sim2);
     ablauf2 = null;
-    spurNet = null;
-    zeichneSpur();
+    halte(null);
+    for (const i of [...gezogen.keys()]) {
+      gezogen.get(i).remove();
+      for (const el of kant[i].els) el.classList.remove("los");
+      delete modell2.schrank.draehte[i].eb;
+    }
+    gezogen.clear();
     gerastet.clear();
     holds.clear();
     const p = PRUEFUNGEN.find((x) => x.id === id), st = STOERUNGEN.find((x) => x.id === id);
     if (p) {
       p.setup(sim2);
       ablauf2 = new Ablauf(p);
-      info.innerHTML = `<b>${p.titel}</b><br>${p.auftrag}`;
+      info.innerHTML = basis2 = `<b>${p.titel}</b><br>${p.auftrag}`;
     }
     if (st) {
       st.setup(sim2);
-      info.innerHTML = `<b>${st.id} ${st.titel}</b><br>Kunde: ${st.kunde}`;
+      info.innerHTML = basis2 = `<b>${st.id} ${st.titel}</b><br>Kunde: ${st.kunde}`;
     }
     last2.value = String(Math.round(sim2.last * 100));
     $2("lb-lastv").textContent = `${last2.value} %`;
@@ -8619,6 +9486,8 @@ function startLab(exit) {
       ablauf2 == null ? void 0 : ablauf2.step(sim2);
     }
     if (!detBox.classList.contains("hidden")) det.update(sim2, dt * speed);
+    if (kasten.offen) kasten.neu();
+    if (notruf.offen) notruf.neu();
     const s = sim2, L = liveNetze(s), cy = s.carY, off = Y$1(cy) - CAR0;
     q("#car").setAttribute("transform", `translate(0 ${off.toFixed(1)})`);
     const dA = s.carDoor.A * 44, dB = s.carDoor.B * 44;
@@ -8656,11 +9525,13 @@ function startLab(exit) {
     sp.setAttribute("transform", s.glied("S10.1").closed ? "" : `rotate(8 114 ${Y$1(0.55)})`);
     q("#sperr").setAttribute("transform", s.glied("S3.1").closed ? "" : `rotate(35 ${GBX + 8} ${GBY + 14})`);
     q("#stoessel").setAttribute("transform", s.y101T > 0 ? "translate(0 5)" : "");
-    hkj.setAttribute("d", dStr([haengekabel$2(0).slice(1)]));
+    hkj.setAttribute("d", pfadD([haengekabel$2(0).slice(1).map(([x, y]) => Z(x, y))]));
     for (const k2 of kant) if (k2.dyn) {
-      const d = dStr(weg(k2.a, k2.b, k2.net));
+      k2.pts = gezeichnet(weg(k2.a, k2.b, k2.net), k2.net);
+      const d = pfadD(k2.pts);
       for (const e of k2.els) e.setAttribute("d", d);
-      for (const e of k2.hl) e.setAttribute("d", d);
+      const h = leuchtet.get(k2);
+      h == null ? void 0 : h.el.setAttribute("d", hlD(k2, h.rueck));
     }
     for (let k2 = 0; k2 < N; k2++) {
       const o = s.doors[k2].open * 44;
@@ -8703,7 +9574,8 @@ function startLab(exit) {
     q(".fut").textContent = !L.has("L1.FU") ? "" : s.faehrt() ? `${Math.abs(s.v * 50 / 1.6).toFixed(1)}Hz` : "RDY";
     q(".lmt").textContent = L.has("DC.X24") ? `${Math.round(s.last * 100)}%` : "";
     q(".copt").textContent = s.on() ? pad$1(s.near()) : "";
-    if (spurNet && (spurT += dt) > 0.3) {
+    notizT -= dt;
+    if ((schwebt || fest) && (spurT += dt) > 0.3) {
       spurT = 0;
       zeichneSpur();
     }
@@ -8992,6 +9864,107 @@ const NETZ_AN = {
   "PE.B": "PE.X31"
 };
 const netzAn = (pin) => NETZ_AN[pin.replace(/^(K\.[^LR]+)[LR]$/, "$1")];
+const ums = (d) => [V$1(0.034, YF + 0.03 + d, -0.297 - d), V$1(-0.05, YF + 0.05 + d, -0.3 - d)];
+const zumNt = (d) => [V$1(-0.105 + d, YF + 0.034, -0.08), V$1(-0.125 + d, YF + 0.034, 5e-3)];
+const vorn = (d) => [V$1(-0.355, YF + 0.013, 0.05), V$1(-0.33, YF + 4e-3 + d, 0.058 + d), V$1(-0.1, YF + 4e-3 + d, 0.058 + d), V$1(-0.065, YF + 0.012 + d, 0.02)];
+const DRAEHTE = [
+  ["X18.4", "K.34L", "bn"],
+  ["X18.4", "K.41L", "bn", 0.04],
+  ["X18.5", "K.35L", "bu"],
+  ["X18.5", "K.42L", "bu", 0.04],
+  ["X6.7", "K.39L", "rt", 0.05],
+  ["X6.8", "K.40L", "rs", 0.053],
+  ["X10.7", "K.46L", "rt", 0.05],
+  ["X10.8", "K.47L", "rs", 0.053],
+  ["X24.7", "K.181L", "rs", 0.05],
+  ["X24.5", "K.183L", "rs", 0.053],
+  ["X24.9", "K5.A1", "rt", 0.05],
+  ["X24.3", "K5.A2", "rs", 0.053],
+  ["K5.14", "X24.6", "rs", 0, [...ums(0), V$1(-0.24, YF + 0.045, -0.25)]],
+  ["K5.24", "X24.4", "rs", 0, [...ums(3e-3), V$1(-0.24, YF + 0.048, -0.253)]],
+  ["K5.11", "K.182L", "rs", 0, ums(6e-3)],
+  ["K5.21", "K.184L", "rs", 0, ums(9e-3)],
+  ["X19.7", "NT.L", "sw", 0, zumNt(0)],
+  ["X19.9", "NT.N", "bu", 0, zumNt(4e-3)],
+  ["NT.P", "K.1L", "sw", 0, vorn(0)],
+  ["NT.M", "K.12L", "sw", 0, vorn(3e-3)],
+  ["X26.1", "TN.13", "dbu", 0.055],
+  ["X26.2", "TN.14", "dbu", 0.058],
+  ["X26.3", "TS.13", "rt", 0.061],
+  ["X26.4", "TS.14", "rt", 0.064]
+];
+const BRUECKEN = [
+  ["X1.4", "X1.6"],
+  ["X20.1", "X20.2"],
+  ["X27.1", "X27.2", "bn"],
+  ["X27.2", "X27.4", "bn"],
+  ["X27.5", "X27.6", "bn"]
+];
+const BAHN = [
+  // 24 V zu den Eingängen und Schutzleiter zur Platinenschraube
+  ["X30.1", "X6.1"],
+  ["X6.1", "X6.3"],
+  ["X6.3", "X6.5"],
+  ["X30.1", "X10.1"],
+  ["X10.1", "X10.3"],
+  ["X10.3", "X10.5"],
+  ["X30.1", "X14.1"],
+  ["X14.1", "X14.4"],
+  ["X1.2", "X1.5"],
+  ["X1.5", "X1.8"],
+  ["X1.2", "BP"],
+  ["X2.2", "X2.5"],
+  ["X2.2", "BP"],
+  ["X3.2", "X3.5"],
+  ["X3.2", "BP"],
+  ["X32.7", "X27.5"],
+  ["X27.6", "X21.3"],
+  ["X32.5", "X27.1"],
+  ["X27.2", "X21.1"],
+  ["X27.4", "X21.2"],
+  ["X32.9", "X27.7"],
+  ["X32.8", "X21.4"],
+  ["X21.5", "X1.1"],
+  ["X21.6", "X1.9"],
+  ["X1.7", "X1.6"],
+  ["X1.4", "X1.3"],
+  ["X1.1", "X2.6"],
+  ["X2.4", "X2.3"],
+  ["X2.1", "X32.4"],
+  ["X32.3", "X3.6"],
+  ["X3.4", "X3.3"],
+  ["X3.3", "X32.2"],
+  ["X3.1", "X32.1"],
+  ["X31.2", "X18.4"],
+  ["X31.1", "X18.5"],
+  ["X31.6", "K10.11"],
+  ["X31.6", "X19.7"],
+  ["K10.14", "X19.1"],
+  ["X31.5", "X19.3"],
+  ["X19.3", "X19.6"],
+  ["X19.6", "X19.9"],
+  ["X30.1", "X30.22"],
+  ["X30.1", "X22.1"],
+  ["X30.1", "X24.9"],
+  ["X24.9", "X6.7"],
+  ["X24.9", "X10.7"],
+  ["X30.10", "X11.3"],
+  ["X31.8", "X26.4"],
+  ["X31.7", "X26.3"],
+  ["X31.6", "X21.9"],
+  ["X31.5", "X21.7"],
+  ["X30.11", "X30.12"],
+  ["X30.12", "X24.1"],
+  ["X30.2", "X12.1"],
+  ["X30.14", "X12.2"],
+  ["X18.1", "X19.2"],
+  ["X18.1", "X21.8"],
+  ["X31.9", "X21.8"],
+  ["BP", "X18.1"],
+  ["X19.2", "X19.5"],
+  ["X19.5", "X19.8"]
+];
+const stiftOff = (s, k2, p) => s.art === "header" ? [((k2 - 1) % 11 - 5) * p, (Math.floor((k2 - 1) / 11) - 0.5) * 5e-3] : [(s.asc ? 1 : -1) * (k2 - (s.n + 1) / 2) * p, 0];
 const REIHE = [
   ...["184", "183", "182", "181", "47", "46", "45", "44", "43", "42", "41", "40", "39", "38", "37", "36", "35", "34"].map((n) => [n, ["35", "37", "42", "44"].includes(n) ? "blau" : ["38", "45"].includes(n) ? "pe" : "kl"]),
   ["X200", "end"],
@@ -9120,8 +10093,8 @@ function heben(liste) {
       if (Math.abs(k2.pts[i].z - Z0) < 0.02) continue;
       const p = k2.pts[i], ix = Math.floor(p.x / C), iz = Math.floor(p.z / C), y = p.y + lift[i];
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const q of grid.get(`${ix + a},${iz + b}`) ?? []) {
-        const md = k2.r + q.r + 4e-4, dx = p.x - q.p.x, dz = p.z - q.p.z, h2 = dx * dx + dz * dz, dy2 = q.p.y - y;
-        if (h2 >= md * md || dy2 <= -md || dy2 >= md + 0.02) continue;
+        const md = k2.r + q.r + 4e-4, dx = p.x - q.p.x, dz = p.z - q.p.z, h2 = dx * dx + dz * dz, dy = q.p.y - y;
+        if (h2 >= md * md || dy <= -md || dy >= md + 0.02) continue;
         lift[i] = Math.max(lift[i], q.p.y + Math.sqrt(md * md - h2) - p.y);
       }
     }
@@ -9618,11 +10591,7 @@ function buildInspektion(w, c, birne) {
     tI.box(mat, k0.x, BY + m.H / 2, k0.z, m.w, m.H, m.d);
     if (s.art !== "header") tI.box(M2.schwarz, k0.x, BY + 15e-4, k0.z, m.w + 1e-3, 3e-3, m.d + 1e-3);
     for (let k2 = 1; k2 <= s.n; k2++) {
-      let off = (s.asc ? 1 : -1) * (k2 - (s.n + 1) / 2) * m.p, quer = 0;
-      if (s.art === "header") {
-        off = ((k2 - 1) % 11 - 5) * m.p;
-        quer = (Math.floor((k2 - 1) / 11) - 0.5) * 5e-3;
-      }
+      const [off, quer] = stiftOff(s, k2, m.p);
       const base = k0.clone().addScaledVector(A, off).addScaledVector(Q, quer);
       let p, o;
       if (s.dir === "y") {
@@ -9763,9 +10732,9 @@ function buildInspektion(w, c, birne) {
     tI.box(M2.schwarz, x, TY, zc, 0.019, 0.034, 0.03);
     tI.box(M2.grauKl, x, TY, Z1 - T - 15e-4, 0.03, 0.03, 3e-3);
     tI.cyl(M2.galv, x, TY, Z1 - T - 4e-3, 0.012, 2e-3, "z", 16);
-    for (const [k2, dy2] of [["13", 9e-3], ["14", -9e-3]]) {
-      tI.cyl(M2.zinn, x, TY + dy2, Z1 - T - 0.0302, 2e-3, 8e-4, "z", 8);
-      pins.set(`${i ? "TS" : "TN"}.${k2}`, { p: V$1(x, TY + dy2, Z1 - T - 0.03), o: V$1(0, 0, -1) });
+    for (const [k2, dy] of [["13", 9e-3], ["14", -9e-3]]) {
+      tI.cyl(M2.zinn, x, TY + dy, Z1 - T - 0.0302, 2e-3, 8e-4, "z", 8);
+      pins.set(`${i ? "TS" : "TN"}.${k2}`, { p: V$1(x, TY + dy, Z1 - T - 0.03), o: V$1(0, 0, -1) });
     }
   });
   const peB = V$1(-0.4265, YF + 0.016, -0.328);
@@ -9885,90 +10854,12 @@ function buildInspektion(w, c, birne) {
       if (nz && frei2 && zu.length) birnenAder(nz, zu[0]);
     });
   });
-  draht("X18.4", "K.34L", "bn");
-  draht("X18.4", "K.41L", "bn", 0.04);
-  draht("X18.5", "K.35L", "bu");
-  draht("X18.5", "K.42L", "bu", 0.04);
-  draht("X6.7", "K.39L", "rt", 0.05);
-  draht("X6.8", "K.40L", "rs", 0.053);
-  draht("X10.7", "K.46L", "rt", 0.05);
-  draht("X10.8", "K.47L", "rs", 0.053);
-  draht("X24.7", "K.181L", "rs", 0.05);
-  draht("X24.5", "K.183L", "rs", 0.053);
-  draht("X24.9", "K5.A1", "rt", 0.05);
-  draht("X24.3", "K5.A2", "rs", 0.053);
-  const ums = (d) => [V$1(0.034, YF + 0.03 + d, -0.297 - d), V$1(-0.05, YF + 0.05 + d, -0.3 - d)];
-  draht("K5.14", "X24.6", "rs", 0, [...ums(0), V$1(-0.24, YF + 0.045, -0.25)]);
-  draht("K5.24", "X24.4", "rs", 0, [...ums(3e-3), V$1(-0.24, YF + 0.048, -0.253)]);
-  draht("K5.11", "K.182L", "rs", 0, ums(6e-3));
-  draht("K5.21", "K.184L", "rs", 0, ums(9e-3));
-  const zumNt = (d) => [V$1(-0.105 + d, YF + 0.034, -0.08), V$1(-0.125 + d, YF + 0.034, 5e-3)];
-  draht("X19.7", "NT.L", "sw", 0, zumNt(0));
-  draht("X19.9", "NT.N", "bu", 0, zumNt(4e-3));
-  const vorn2 = (d) => [V$1(-0.355, YF + 0.013, 0.05), V$1(-0.33, YF + 4e-3 + d, 0.058 + d), V$1(-0.1, YF + 4e-3 + d, 0.058 + d), V$1(-0.065, YF + 0.012 + d, 0.02)];
-  draht("NT.P", "K.1L", "sw", 0, vorn2(0));
-  draht("NT.M", "K.12L", "sw", 0, vorn2(3e-3));
-  draht("X26.1", "TN.13", "dbu", 0.055);
-  draht("X26.2", "TN.14", "dbu", 0.058);
-  draht("X26.3", "TS.13", "rt", 0.061);
-  draht("X26.4", "TS.14", "rt", 0.064);
-  bruecke("X1.4", "X1.6");
-  bruecke("X20.1", "X20.2");
-  bruecke("X27.1", "X27.2", "bn");
-  bruecke("X27.2", "X27.4", "bn");
-  bruecke("X27.5", "X27.6", "bn");
+  for (const [a, b, f2, h, via] of DRAEHTE) draht(a, b, f2, h, via);
+  for (const [a, b, f2] of BRUECKEN) bruecke(a, b, f2);
   const fuss = (id) => {
     const q = pin(id);
     return (q.o.y > 0.5 ? q.p.clone() : q.p.clone().addScaledVector(q.o, -5e-3)).setY(BY + 4e-4);
   };
-  const BAHN = [
-    ["X32.7", "X27.5"],
-    ["X27.6", "X21.3"],
-    ["X32.5", "X27.1"],
-    ["X27.2", "X21.1"],
-    ["X27.4", "X21.2"],
-    ["X32.9", "X27.7"],
-    ["X32.8", "X21.4"],
-    ["X21.5", "X1.1"],
-    ["X21.6", "X1.9"],
-    ["X1.7", "X1.6"],
-    ["X1.4", "X1.3"],
-    ["X1.1", "X2.6"],
-    ["X2.4", "X2.3"],
-    ["X2.1", "X32.4"],
-    ["X32.3", "X3.6"],
-    ["X3.4", "X3.3"],
-    ["X3.3", "X32.2"],
-    ["X3.1", "X32.1"],
-    ["X31.2", "X18.4"],
-    ["X31.1", "X18.5"],
-    ["X31.6", "K10.11"],
-    ["X31.6", "X19.7"],
-    ["K10.14", "X19.1"],
-    ["X31.5", "X19.3"],
-    ["X19.3", "X19.6"],
-    ["X19.6", "X19.9"],
-    ["X30.1", "X30.22"],
-    ["X30.1", "X22.1"],
-    ["X30.1", "X24.9"],
-    ["X24.9", "X6.7"],
-    ["X24.9", "X10.7"],
-    ["X30.10", "X11.3"],
-    ["X31.8", "X26.4"],
-    ["X31.7", "X26.3"],
-    ["X31.6", "X21.9"],
-    ["X31.5", "X21.7"],
-    ["X30.11", "X30.12"],
-    ["X30.12", "X24.1"],
-    ["X30.2", "X12.1"],
-    ["X30.14", "X12.2"],
-    ["X18.1", "X19.2"],
-    ["X18.1", "X21.8"],
-    ["X31.9", "X21.8"],
-    ["BP", "X18.1"],
-    ["X19.2", "X19.5"],
-    ["X19.5", "X19.8"]
-  ];
   for (const [a, b] of BAHN) {
     const pa2 = fuss(a), pb = fuss(b);
     ader2(einNetz(a, b), [pa2, V$1(pb.x, pa2.y, pa2.z), pb]);
@@ -10490,13 +11381,13 @@ function federForm(r, windungen, draht) {
   return g;
 }
 function rahmen$1(w, g, sgn, zo = 0) {
-  const Z = (a) => sgn * (a - zo), V2 = (u, v, a) => new THREE.Vector3(-u, v, Z(a));
+  const Z2 = (a) => sgn * (a - zo), V2 = (u, v, a) => new THREE.Vector3(-u, v, Z2(a));
   const f2 = {
     g,
-    Z,
+    Z: Z2,
     V: V2,
-    box: (mat, u, v, a, b, h, t2) => w.box(g, mat, -u, v, Z(a), b, h, t2),
-    cyl: (mat, u, v, a, r, h, achse = "z", seg2 = 20) => w.cyl(g, mat, -u, v, Z(a), r, h, achse, seg2),
+    box: (mat, u, v, a, b, h, t2) => w.box(g, mat, -u, v, Z2(a), b, h, t2),
+    cyl: (mat, u, v, a, r, h, achse = "z", seg2 = 20) => w.cyl(g, mat, -u, v, Z2(a), r, h, achse, seg2),
     /** Blechteil: Umriss [u, v], |z| von a0 bis a1; Löcher [u, v, r] oder Langlöcher [u0, v, u1, r]; (ou, ov) = Nullpunkt der Gruppe */
     blech: (mat, umriss, a0, a1, loecher = [], ou = 0, ov = 0) => {
       const s = new THREE.Shape(umriss.map(([u, v]) => new THREE.Vector2(ou - u, v - ov)));
@@ -10513,7 +11404,7 @@ function rahmen$1(w, g, sgn, zo = 0) {
       const geo = new THREE.ExtrudeGeometry(s, { depth: a1 - a0, bevelEnabled: false, curveSegments: 8 });
       geo.translate(0, 0, -(a1 - a0) / 2);
       const m = new THREE.Mesh(geo, mat);
-      m.position.z = Z((a0 + a1) / 2);
+      m.position.z = Z2((a0 + a1) / 2);
       g.add(m);
       return m;
     },
@@ -11080,7 +11971,7 @@ function textTex(lines, w, h, bg, fg, font = 28, align = "left") {
 }
 const rnd = Math.random;
 function nahtlos(S2, x, y, r, f2) {
-  for (const dx of [-S2, 0, S2]) for (const dy2 of [-S2, 0, S2]) if (x + dx > -r && x + dx < S2 + r && y + dy2 > -r && y + dy2 < S2 + r) f2(x + dx, y + dy2);
+  for (const dx of [-S2, 0, S2]) for (const dy of [-S2, 0, S2]) if (x + dx > -r && x + dx < S2 + r && y + dy > -r && y + dy < S2 + r) f2(x + dx, y + dy);
 }
 function fleck(g, x, y, r, rgb, a) {
   const gr = g.createRadialGradient(x, y, 0, x, y, r);
@@ -11549,87 +12440,87 @@ class World {
   /** lustiges Werbeplakat im Edelstahlrahmen (Kabinenwand), ry dreht die Vorderseite (lokal +z) zum Raum */
   plakat(parent, x, y, z, ry, art) {
     const W = 0.4, H = 0.56;
-    const tex2 = canvas$1(400, 560, (g2) => {
+    const tex2 = canvas$1(400, 560, (g22) => {
       const zeilen2 = (t2, y0, px2, farbe2, lh = px2 * 1.2) => {
-        g2.fillStyle = farbe2;
-        g2.font = `bold ${px2}px Arial`;
-        g2.textAlign = "center";
-        t2.forEach((s, i) => g2.fillText(s, 200, y0 + i * lh));
+        g22.fillStyle = farbe2;
+        g22.font = `bold ${px2}px Arial`;
+        g22.textAlign = "center";
+        t2.forEach((s, i) => g22.fillText(s, 200, y0 + i * lh));
       };
       if (art === "pizza") {
-        g2.fillStyle = "#c8261e";
-        g2.fillRect(0, 0, 400, 560);
-        g2.fillStyle = "#f6e7c8";
-        g2.fillRect(16, 16, 368, 528);
+        g22.fillStyle = "#c8261e";
+        g22.fillRect(0, 0, 400, 560);
+        g22.fillStyle = "#f6e7c8";
+        g22.fillRect(16, 16, 368, 528);
         zeilen2(["ALHAMDAN", "PIZZA"], 70, 44, "#c8261e", 46);
-        g2.fillStyle = "#e0a040";
-        g2.beginPath();
-        g2.arc(200, 245, 92, 0, 7);
-        g2.fill();
-        g2.fillStyle = "#d23a22";
-        g2.beginPath();
-        g2.arc(200, 245, 80, 0, 7);
-        g2.fill();
-        g2.fillStyle = "#f2d36a";
+        g22.fillStyle = "#e0a040";
+        g22.beginPath();
+        g22.arc(200, 245, 92, 0, 7);
+        g22.fill();
+        g22.fillStyle = "#d23a22";
+        g22.beginPath();
+        g22.arc(200, 245, 80, 0, 7);
+        g22.fill();
+        g22.fillStyle = "#f2d36a";
         for (let i = 0; i < 9; i++) {
-          g2.beginPath();
-          g2.arc(200 + Math.cos(i * 2.4) * 52 * (i % 3 / 3 + 0.4), 245 + Math.sin(i * 2.4) * 52 * (i % 3 / 3 + 0.4), 10, 0, 7);
-          g2.fill();
+          g22.beginPath();
+          g22.arc(200 + Math.cos(i * 2.4) * 52 * (i % 3 / 3 + 0.4), 245 + Math.sin(i * 2.4) * 52 * (i % 3 / 3 + 0.4), 10, 0, 7);
+          g22.fill();
         }
-        g2.fillStyle = "#8a1a10";
+        g22.fillStyle = "#8a1a10";
         for (let i = 0; i < 7; i++) {
-          g2.beginPath();
-          g2.arc(200 + Math.cos(i * 0.9) * 45, 245 + Math.sin(i * 0.9) * 45, 9, 0, 7);
-          g2.fill();
+          g22.beginPath();
+          g22.arc(200 + Math.cos(i * 0.9) * 45, 245 + Math.sin(i * 0.9) * 45, 9, 0, 7);
+          g22.fill();
         }
-        g2.strokeStyle = "#f6e7c8";
-        g2.lineWidth = 5;
-        g2.beginPath();
-        g2.moveTo(200, 245);
-        g2.lineTo(292, 245);
-        g2.stroke();
-        g2.beginPath();
-        g2.moveTo(200, 245);
-        g2.lineTo(265, 180);
-        g2.stroke();
+        g22.strokeStyle = "#f6e7c8";
+        g22.lineWidth = 5;
+        g22.beginPath();
+        g22.moveTo(200, 245);
+        g22.lineTo(292, 245);
+        g22.stroke();
+        g22.beginPath();
+        g22.moveTo(200, 245);
+        g22.lineTo(265, 180);
+        g22.stroke();
         zeilen2(["Wir liefern in jede Etage.", "Sogar nach oben."], 378, 25, "#222", 32);
         zeilen2(["Beim Hochfahren bestellt,", "beim Runterfahren gegessen."], 448, 19, "#555", 25);
         zeilen2(["* Lieferung nicht in den Schacht."], 525, 14, "#999");
       } else {
-        const gr = g2.createLinearGradient(0, 0, 0, 560);
+        const gr = g22.createLinearGradient(0, 0, 0, 560);
         gr.addColorStop(0, "#1d5fa8");
         gr.addColorStop(1, "#0b2a50");
-        g2.fillStyle = gr;
-        g2.fillRect(0, 0, 400, 560);
+        g22.fillStyle = gr;
+        g22.fillRect(0, 0, 400, 560);
         zeilen2(["ALHAMDAN", "FITNESS"], 64, 42, "#f2a900", 44);
-        g2.strokeStyle = "#fff";
-        g2.lineWidth = 12;
-        g2.lineCap = "round";
-        g2.beginPath();
-        g2.arc(200, 175, 26, 0, 7);
-        g2.stroke();
-        g2.beginPath();
-        g2.moveTo(200, 203);
-        g2.lineTo(195, 280);
-        g2.lineTo(255, 285);
-        g2.lineTo(262, 340);
-        g2.moveTo(198, 230);
-        g2.lineTo(150, 262);
-        g2.moveTo(198, 230);
-        g2.lineTo(240, 250);
-        g2.stroke();
-        g2.strokeStyle = "#f2a900";
-        g2.lineWidth = 10;
-        g2.beginPath();
-        g2.moveTo(140, 300);
-        g2.lineTo(140, 340);
-        g2.moveTo(140, 300);
-        g2.lineTo(130, 300);
-        g2.stroke();
-        g2.fillStyle = "#9aa";
-        g2.fillRect(70, 345, 90, 8);
-        g2.fillRect(62, 332, 14, 34);
-        g2.fillRect(154, 332, 14, 34);
+        g22.strokeStyle = "#fff";
+        g22.lineWidth = 12;
+        g22.lineCap = "round";
+        g22.beginPath();
+        g22.arc(200, 175, 26, 0, 7);
+        g22.stroke();
+        g22.beginPath();
+        g22.moveTo(200, 203);
+        g22.lineTo(195, 280);
+        g22.lineTo(255, 285);
+        g22.lineTo(262, 340);
+        g22.moveTo(198, 230);
+        g22.lineTo(150, 262);
+        g22.moveTo(198, 230);
+        g22.lineTo(240, 250);
+        g22.stroke();
+        g22.strokeStyle = "#f2a900";
+        g22.lineWidth = 10;
+        g22.beginPath();
+        g22.moveTo(140, 300);
+        g22.lineTo(140, 340);
+        g22.moveTo(140, 300);
+        g22.lineTo(130, 300);
+        g22.stroke();
+        g22.fillStyle = "#9aa";
+        g22.fillRect(70, 345, 90, 8);
+        g22.fillRect(62, 332, 14, 34);
+        g22.fillRect(154, 332, 14, 34);
         zeilen2(["Treppensteigen?", "Haben wir abgeschafft."], 405, 27, "#fff", 34);
         zeilen2(["Jetzt 1 Monat Aufzugfahren gratis!"], 480, 19, "#f2a900");
         zeilen2(["* Muskeln nicht im Preis inbegriffen."], 525, 14, "#8fb0d8");
@@ -11642,7 +12533,7 @@ class World {
     parent.add(g);
     m.position.z = 2e-3;
     g.add(m);
-    for (const [dx, dy2, w, h] of [[0, H / 2 + 6e-3, W + 0.024, 0.012], [0, -H / 2 - 6e-3, W + 0.024, 0.012], [W / 2 + 6e-3, 0, 0.012, H], [-W / 2 - 6e-3, 0, 0.012, H]]) this.box(g, M$1.steel, dx, dy2, 3e-3, w, h, 6e-3);
+    for (const [dx, dy, w, h] of [[0, H / 2 + 6e-3, W + 0.024, 0.012], [0, -H / 2 - 6e-3, W + 0.024, 0.012], [W / 2 + 6e-3, 0, 0.012, H], [-W / 2 - 6e-3, 0, 0.012, H]]) this.box(g, M$1.steel, dx, dy, 3e-3, w, h, 6e-3);
     this.hit(g, { label: art === "pizza" ? "Werbung: Alhamdan Pizza" : "Werbung: Alhamdan Fitness", info: () => ({ titel: "Werbeplakat", zustand: art === "pizza" ? "Pizza in jede Etage" : "Treppensteigen abgeschafft", zweck: "Nur Werbung. Hat mit der Technik nichts zu tun." }) });
   }
   // ---------- Schacht ----------
@@ -11686,7 +12577,7 @@ class World {
       this.box(rg, M$1.railBlank, tip2 - inn * 0.016, railH / 2, 0, 0.032, railH, 0.0165);
       for (let y = 5; y < railH; y += 5) {
         this.box(rg, M$1.rail, fb - inn * 6e-3, y, 0, 0.012, 0.25, 0.089);
-        for (const dy2 of [-0.1, -0.04, 0.04, 0.1]) for (const z of [-0.03, 0.03]) this.cyl(rg, M$1.galv, fb + inn * 0.014, y + dy2, z, 8e-3, 8e-3, "x", 6);
+        for (const dy of [-0.1, -0.04, 0.04, 0.1]) for (const z of [-0.03, 0.03]) this.cyl(rg, M$1.galv, fb + inn * 0.014, y + dy, z, 8e-3, 8e-3, "x", 6);
       }
       kab.push([fb, inn]);
     }
@@ -11931,9 +12822,9 @@ class World {
       this.box(deko, M$1.ral7032, 3.37, y + 0.75, bz, 0.04, 0.35, 1.4);
       const pfz = sgn * 6.05;
       this.cyl(deko, M$1.dark, -3.05, y + 0.22, pfz, 0.18, 0.44, "y", 20);
-      for (const [dx, dy2, dz, r] of [[0, 0.75, 0, 0.26], [0.1, 0.95, 0.06, 0.2], [-0.08, 1.1, -0.05, 0.16], [0.02, 0.55, 0.1, 0.2]]) {
+      for (const [dx, dy, dz, r] of [[0, 0.75, 0, 0.26], [0.1, 0.95, 0.06, 0.2], [-0.08, 1.1, -0.05, 0.16], [0.02, 0.55, 0.1, 0.2]]) {
         const b = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), M$1.green);
-        b.position.set(-3.05 + dx, y + dy2, pfz + dz);
+        b.position.set(-3.05 + dx, y + dy, pfz + dz);
         deko.add(b);
       }
       this.cyl(deko, M$1.red, 3.32, y + 0.55, sgn * 2.6, 0.075, 0.5, "y", 18);
@@ -12029,7 +12920,7 @@ class World {
       for (const zn of [SZ - 0.05, SZ - 0.015]) this.box(s, M$1.black, (sx0 + sx1) / 2, y + 25e-4, sgn * zn, sx1 - sx0, 1e-3, 0.012).userData.immer = true;
       const G2 = 0.0245, plaetze = [["links", Sim.STOPPER.links - 0.51 - G2], ["rechts", Sim.STOPPER.rechts - 0.51 - G2]];
       if (k2 === 0) plaetze.push(["mitte", 0.01 + Sim.STOPPER.mitte + G2]);
-      const ab = { links: "geht wieder zu", rechts: "geht wieder ganz zu", mitte: "lässt sich wieder öffnen" };
+      const ab2 = { links: "geht wieder zu", rechts: "geht wieder ganz zu", mitte: "lässt sich wieder öffnen" };
       this.stopperObj[k2] = {};
       for (const [seite, dx] of plaetze) {
         const stein = new THREE.Group();
@@ -12045,7 +12936,7 @@ class World {
         }
         this.hit(stein, { label: `Türstopper ${{ links: "an den Türblättern", rechts: "an der Schließkante", mitte: "hinter dem Türblatt" }[seite]} (abziehen)`, use: () => {
           this.sim.stopper[k2].delete(seite);
-          this.act.toast(`Türstopper abgezogen: Schachttür ${String(k2).padStart(2, "0")} ${ab[seite]}.`);
+          this.act.toast(`Türstopper abgezogen: Schachttür ${String(k2).padStart(2, "0")} ${ab2[seite]}.`);
         } });
         const platz = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.066, 0.036), this.platzMat);
         platz.position.copy(stein.position);
@@ -12212,7 +13103,7 @@ class World {
     spiegel.rotation.y = -Math.PI / 2;
     spiegel.position.set(x1 - 0.084, 1.535, 0);
     c.add(spiegel);
-    for (const [dy2, dz, h, d] of [[0.591, 0, 0.012, sw + 0.012], [-0.591, 0, 0.012, sw + 0.012], [0, sw / 2, 1.19, 0.012], [0, -sw / 2, 1.19, 0.012]]) this.box(c, M$1.steel, x1 - 0.086, 1.535 + dy2, dz, 6e-3, h, d);
+    for (const [dy, dz, h, d] of [[0.591, 0, 0.012, sw + 0.012], [-0.591, 0, 0.012, sw + 0.012], [0, sw / 2, 1.19, 0.012], [0, -sw / 2, 1.19, 0.012]]) this.box(c, M$1.steel, x1 - 0.086, 1.535 + dy, dz, 6e-3, h, d);
     this.cyl(c, M$1.steel, x1 - 0.13, 0.9, 0, 0.019, D - 0.3, "z");
     for (const dz of [-1.3499999999999999 / 2, (D - 0.3) / 2]) this.cyl(c, M$1.steel, x1 - 0.105, 0.9, dz, 0.019, 0.05, "x");
     for (const dz of [-0.5, 0, 0.5]) this.box(c, M$1.steel, x1 - 0.1, 0.9, dz, 0.05, 0.018, 0.018);
@@ -12279,8 +13170,8 @@ class World {
     tab.add(kind);
     this.indicators.push({ ctx: kc.getContext("2d"), tex: ktex, last: "" });
     const rows = [[5, 4], [3, 2], [1, 0]];
-    rows.forEach(([nb, ab], r) => {
-      for (const [k2, dz] of [[nb, -0.055], [ab, 0.055]]) {
+    rows.forEach(([nb, ab2], r) => {
+      for (const [k2, dz] of [[nb, -0.055], [ab2, 0.055]]) {
         this.taste(
           tab,
           tx2 - 5e-3,
@@ -12458,41 +13349,41 @@ class World {
       };
       this.hit(this.carDoors[s].slow, h);
       this.hit(this.carDoors[s].fast, h);
-      const sgn = s === "A" ? 1 : -1, Z = (a) => sgn * a, ta = new THREE.Group();
+      const sgn = s === "A" ? 1 : -1, Z2 = (a) => sgn * a, ta = new THREE.Group();
       c.add(ta);
       const mir = (x) => sgn > 0 ? x : 2 * CX - x;
       for (const p of [this.carDoors[s].slow, this.carDoors[s].fast])
         this.box(p, blatt, 0, 0, sgn * 0.0128, DOOR_W / 2 + 0.02, DOOR_H, 6e-4).userData.noHit = true;
       const xa = CX - 0.82, xb = CX + 0.6, xm = (xa + xb) / 2;
       const fx = mir(CX - 0.52), f0 = Math.max(xa, fx - 0.075), f1 = Math.min(xb, fx + 0.075);
-      this.box(ta, M$1.ral7032, (xa + f0) / 2, 2.45, Z(0.826), f0 - xa, 0.5, 4e-3);
-      if (xb - f1 > 5e-3) this.box(ta, M$1.ral7032, (f1 + xb) / 2, 2.45, Z(0.826), xb - f1, 0.5, 4e-3);
-      this.box(ta, M$1.ral7032, (f0 + f1) / 2, 2.27, Z(0.826), f1 - f0, 0.14, 4e-3);
-      this.box(ta, M$1.ral7032, (f0 + f1) / 2, 2.585, Z(0.826), f1 - f0, 0.23, 4e-3);
-      this.box(ta, M$1.ral7032, xm, 2.698, Z(0.85), xb - xa, 4e-3, 0.05);
-      for (let x = xa + 0.06; x < xb; x += 0.08) this.cyl(ta, M$1.dark, x, 2.66, Z(0.8282), 4e-3, 1e-3, "z", 8);
+      this.box(ta, M$1.ral7032, (xa + f0) / 2, 2.45, Z2(0.826), f0 - xa, 0.5, 4e-3);
+      if (xb - f1 > 5e-3) this.box(ta, M$1.ral7032, (f1 + xb) / 2, 2.45, Z2(0.826), xb - f1, 0.5, 4e-3);
+      this.box(ta, M$1.ral7032, (f0 + f1) / 2, 2.27, Z2(0.826), f1 - f0, 0.14, 4e-3);
+      this.box(ta, M$1.ral7032, (f0 + f1) / 2, 2.585, Z2(0.826), f1 - f0, 0.23, 4e-3);
+      this.box(ta, M$1.ral7032, xm, 2.698, Z2(0.85), xb - xa, 4e-3, 0.05);
+      for (let x = xa + 0.06; x < xb; x += 0.08) this.cyl(ta, M$1.dark, x, 2.66, Z2(0.8282), 4e-3, 1e-3, "z", 8);
       for (const x of [xa + 0.3, xa + 0.62, xa + 0.95, xa + 1.2]) {
-        this.box(ta, M$1.dark, x, 2.6, Z(0.8283), 0.11, 0.03, 6e-4);
-        this.box(ta, M$1.dark, x + 0.1, 2.6, Z(0.8283), 0.04, 0.01, 6e-4);
+        this.box(ta, M$1.dark, x, 2.6, Z2(0.8283), 0.11, 0.03, 6e-4);
+        this.box(ta, M$1.dark, x + 0.1, 2.6, Z2(0.8283), 0.04, 0.01, 6e-4);
       }
-      this.box(ta, M$1.galv, xm, 2.31, Z(0.85), xb - xa, 0.012, 0.04);
+      this.box(ta, M$1.galv, xm, 2.31, Z2(0.85), xb - xa, 0.012, 0.04);
       const xp = xa + 0.1, xq = xb - 0.08, yr = 2.47, rr2 = 0.032, zr = 0.858;
-      this.box(ta, M$1.galv, xq + 0.04, yr, Z(0.833), 0.07, 0.06, 0.01);
-      this.cyl(ta, M$1.galv, xq + 0.055, yr, Z(0.842), 8e-3, 8e-3, "z", 6);
+      this.box(ta, M$1.galv, xq + 0.04, yr, Z2(0.833), 0.07, 0.06, 0.01);
+      this.cyl(ta, M$1.galv, xq + 0.055, yr, Z2(0.842), 8e-3, 8e-3, "z", 6);
       const winkel = new THREE.MeshStandardMaterial({ color: 12168554, metalness: 0.7, roughness: 0.4 });
-      this.cyl(ta, M$1.galv, xp, yr, Z(0.8), 0.014, 0.05, "z", 12);
-      this.box(ta, M$1.motorAlu, xp + 5e-3, yr, Z(0.762), 0.075, 0.08, 0.06);
-      this.cyl(ta, M$1.galv, xp - 0.04, yr, Z(0.762), 0.036, 0.012, "x", 24);
-      for (let i = 0; i < 6; i++) this.cyl(ta, M$1.dark, xp - 0.047, yr + 0.022 * Math.cos(i * 1.047), Z(0.762 + 0.022 * Math.sin(i * 1.047)), 5e-3, 3e-3, "x", 8);
-      this.cyl(ta, M$1.galv, xp + 0.105, yr, Z(0.762), 0.0315, 0.125, "x", 24);
-      this.cyl(ta, M$1.white, xp + 0.105, yr, Z(0.762), 0.032, 0.06, "x", 24);
-      this.cyl(ta, M$1.black, xp + 0.185, yr, Z(0.762), 0.027, 0.034, "x", 20);
-      this.box(ta, winkel, xp + 0.07, yr - 0.043, Z(0.772), 0.2, 6e-3, 0.1);
-      const ltg = (pts, r = 4e-3, m = M$1.black) => ta.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((q) => V3(q[0], q[1], Z(q[2])))), 24, r, 6), m));
+      this.cyl(ta, M$1.galv, xp, yr, Z2(0.8), 0.014, 0.05, "z", 12);
+      this.box(ta, M$1.motorAlu, xp + 5e-3, yr, Z2(0.762), 0.075, 0.08, 0.06);
+      this.cyl(ta, M$1.galv, xp - 0.04, yr, Z2(0.762), 0.036, 0.012, "x", 24);
+      for (let i = 0; i < 6; i++) this.cyl(ta, M$1.dark, xp - 0.047, yr + 0.022 * Math.cos(i * 1.047), Z2(0.762 + 0.022 * Math.sin(i * 1.047)), 5e-3, 3e-3, "x", 8);
+      this.cyl(ta, M$1.galv, xp + 0.105, yr, Z2(0.762), 0.0315, 0.125, "x", 24);
+      this.cyl(ta, M$1.white, xp + 0.105, yr, Z2(0.762), 0.032, 0.06, "x", 24);
+      this.cyl(ta, M$1.black, xp + 0.185, yr, Z2(0.762), 0.027, 0.034, "x", 20);
+      this.box(ta, winkel, xp + 0.07, yr - 0.043, Z2(0.772), 0.2, 6e-3, 0.1);
+      const ltg = (pts, r = 4e-3, m = M$1.black) => ta.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map((q) => V3(q[0], q[1], Z2(q[2])))), 24, r, 6), m));
       const gxl = CX - 0.24;
       ltg([[gxl - 0.21, 2.6, 0.76], [gxl - 0.27, 2.62, 0.755], [xp + 0.24, 2.55, 0.76], [xp + 0.2, yr + 5e-3, 0.762]]);
       ltg([[xp + 0.2, yr - 0.01, 0.762], [xp + 0.26, 2.41, 0.77], [gxl - 0.2, 2.45, 0.77]], 25e-4, M$1.white);
-      this.box(ta, M$1.galv, mir(CX - 0.1), 2.5, Z(0.832), 0.02, 0.03, 8e-3);
+      this.box(ta, M$1.galv, mir(CX - 0.1), 2.5, Z2(0.832), 0.02, 0.03, 8e-3);
       verschmelzen(ta);
       ta.traverse((o) => {
         o.userData.noHit = true;
@@ -12503,7 +13394,7 @@ class World {
       }
       const scheibe = (x) => {
         const g = new THREE.Group();
-        g.position.set(x, yr, Z(zr));
+        g.position.set(x, yr, Z2(zr));
         c.add(g);
         this.cyl(g, M$1.black, 0, 0, 0, rr2 - 1e-3, 0.022, "z", 28);
         this.cyl(g, M$1.black, 0, 0, sgn * -0.012, rr2 + 4e-3, 3e-3, "z", 28);
@@ -12527,12 +13418,12 @@ class World {
         t2.repeat.x = (xq - xp) / 8e-3;
         return t2;
       };
-      const trume = [-rr2, rr2].map((dy2) => {
-        const t2 = zahn(), b = this.box(c, new THREE.MeshStandardMaterial({ map: t2, roughness: 0.8 }), mir((xp + xq) / 2), yr + dy2, Z(zr), xq - xp, 5e-3, 0.015);
+      const trume = [-rr2, rr2].map((dy) => {
+        const t2 = zahn(), b = this.box(c, new THREE.MeshStandardMaterial({ map: t2, roughness: 0.8 }), mir((xp + xq) / 2), yr + dy, Z2(zr), xq - xp, 5e-3, 0.015);
         b.userData.noHit = true;
         return t2;
       });
-      const GL = 44, TEIL = 0.019, fest = CX - 0.1, KR = 0.055, yo = 2.5, yu = 2.39, kz = Z(0.836);
+      const GL = 44, TEIL = 0.019, fest = CX - 0.1, KR = 0.055, yo = 2.5, yu = 2.39, kz = Z2(0.836);
       const kette2 = new THREE.InstancedMesh(new THREE.BoxGeometry(TEIL * 0.82, 0.016, 0.02), M$1.black, GL);
       kette2.userData.noHit = true;
       kette2.frustumCulled = false;
@@ -12586,7 +13477,7 @@ class World {
         } else {
           this.box(hg, M$1.galv, -0.215, 0.3, -sgn * 0.022, 0.012, 0.07, 0.02);
           this.box(hg, M$1.black, -0.224, 0.3, -sgn * 0.025, 8e-3, 0.03, 0.022);
-          for (const dy2 of [-8e-3, 8e-3]) this.cyl(hg, M$1.brass, -0.24, 0.3 + dy2, -sgn * 0.025, 25e-4, 0.026, "x", 8);
+          for (const dy of [-8e-3, 8e-3]) this.cyl(hg, M$1.brass, -0.24, 0.3 + dy, -sgn * 0.025, 25e-4, 0.026, "x", 8);
         }
         verschmelzen(hg);
         hg.traverse((o) => {
@@ -12659,7 +13550,7 @@ class World {
       c.add(lgs);
       this.box(lgs, M$1.black, lx2, 2.53, lz, 0.21, 0.105, 0.055);
       this.box(lgs, M$1.black, lx2, 2.605, sgn * 0.821, 0.21, 0.045, 6e-3);
-      for (const dx of [-0.09, 0.09]) for (const dy2 of [2.49, 2.605]) this.cyl(lgs, M$1.galv, lx2 + dx, dy2, sgn * (dy2 > 2.6 ? 0.817 : 0.768), 5e-3, 3e-3, "z", 8);
+      for (const dx of [-0.09, 0.09]) for (const dy of [2.49, 2.605]) this.cyl(lgs, M$1.galv, lx2 + dx, dy, sgn * (dy > 2.6 ? 0.817 : 0.768), 5e-3, 3e-3, "z", 8);
       this.label(lgs, ["TX / RX INPUT"], lx2 - 0.04, 2.55, sgn * 0.7693, 0.09, 0.02, sgn > 0 ? Math.PI : 0, "#f4f4f0", "#111", 40).userData.noHit = true;
       const linse = this.cyl(lgs, new THREE.MeshStandardMaterial({ color: 14680036, emissive: 2271795, roughness: 0.2 }), lx2 + sgn * -0.06, 2.515, sgn * 0.768, 0.012, 6e-3, "z", 20);
       this.lgLeds.push([s, linse]);
@@ -12676,7 +13567,7 @@ class World {
       const tk = this.box(c, M$1.dark, kx, 2.4, sgn * 0.84, 0.06, 0.03, 0.025);
       this.box(tk, new THREE.MeshStandardMaterial({ color: 14542570, transparent: true, opacity: 0.45 }), 0, 0, -sgn * 0.014, 0.052, 0.024, 4e-3);
       this.box(tk, winkel, 0, 0, -sgn * 5e-4 + sgn * -0.0105, 0.085, 0.055, 2e-3);
-      for (const dx of [-0.036, 0.036]) for (const dy2 of [-0.021, 0.021]) this.cyl(tk, M$1.galv, dx, dy2, -sgn * 0.013, 4e-3, 3e-3, "z", 8);
+      for (const dx of [-0.036, 0.036]) for (const dy of [-0.021, 0.021]) this.cyl(tk, M$1.galv, dx, dy, -sgn * 0.013, 4e-3, 3e-3, "z", 8);
       this.box(tk, M$1.yellow, -0.052, 0, -sgn * 0.013, 0.016, 0.016, 1e-3);
       this.ankern(s === "A" ? "S120.1" : "S120.2", tk, "korb");
       this.ankern(s === "A" ? "TA" : "TB", ctl, "korb");
@@ -12712,9 +13603,9 @@ class World {
       this.box(haube, M$1.yellow, sgn * 0.1, 25e-4, -sgn * 0.055, 0.13, 1e-3, 0.09);
       this.label(haube, ["⚠ Vor Arbeiten am Antrieb", "Spannung abschalten"], sgn * -0.08, -0.13, -sgn * 0.1125, 0.21, 0.09, sgn > 0 ? Math.PI : 0, "#f4f4f0", "#8c1210", 30).userData.noHit = true;
       verschmelzen(haube);
-      let ab = false;
+      let ab2 = false;
       const haubeLage = () => {
-        if (ab) {
+        if (ab2) {
           haube.position.set(CX + 0.01, sgn > 0 ? 2.601 : 2.595, sgn > 0 ? -0.465 : -0.195);
           haube.rotation.x = -sgn * Math.PI / 2;
         } else {
@@ -12726,11 +13617,11 @@ class World {
       this.hit(haube, {
         label: `Haube Türantrieb ${s} (abnehmen / aufsetzen)`,
         use: () => {
-          ab = !ab;
+          ab2 = !ab2;
           haubeLage();
-          this.act.toast(ab ? "Haube abgenommen, sie liegt auf dem Dach an Seite B." : "Haube wieder aufgesetzt.");
+          this.act.toast(ab2 ? "Haube abgenommen, sie liegt auf dem Dach an Seite B." : "Haube wieder aufgesetzt.");
         },
-        info: () => ({ titel: "Schutzhaube Türantrieb", zustand: ab ? "abgenommen" : "montiert", zweck: "Deckt Steuergerät und Motor gegen herabfallende Teile und Berührung ab." })
+        info: () => ({ titel: "Schutzhaube Türantrieb", zustand: ab2 ? "abgenommen" : "montiert", zweck: "Deckt Steuergerät und Motor gegen herabfallende Teile und Berührung ab." })
       });
     }
     const roofY = 2.4;
@@ -12881,7 +13772,7 @@ class World {
     druck2.position.set(px2, py, fz + 4e-4);
     pi.add(druck2);
     druck2.userData.noHit = true;
-    for (const [dx, dy2] of [[-0.049, 0.186], [0.049, 0.186], [-0.049, -0.186], [0.049, -0.186]]) this.cyl(pi, M$1.galv, px2 + dx, py + dy2, fz + 1e-3, 4e-3, 2e-3, "z", 8);
+    for (const [dx, dy] of [[-0.049, 0.186], [0.049, 0.186], [-0.049, -0.186], [0.049, -0.186]]) this.cyl(pi, M$1.galv, px2 + dx, py + dy, fz + 1e-3, 4e-3, 2e-3, "z", 8);
     this.cyl(pi, M$1.black, px2, py + 0.21, 0.25, 0.014, 0.024, "y", 12);
     this.cyl(pi, M$1.yellow, px2, py + 0.14, fz + 8e-3, 0.03, 0.016, "z", 24);
     this.cyl(pi, M$1.dark, px2, py + 0.14, fz + 0.0165, 0.023, 2e-3, "z", 24);
@@ -12931,7 +13822,7 @@ class World {
       const xa = T2 - a * 0.045, xb = T2 + a * 0.065, xm = (xa + xb) / 2, bw = Math.abs(xb - xa);
       for (const sz of [1, -1]) {
         this.box(fg, M$1.galv, xm, -0.3, sz * 0.046, bw, 0.2, 0.068);
-        for (const [dx, dy2] of [[-0.03, 0.065], [0.03, 0.065], [-0.03, -0.065], [0.03, -0.065], [0, -0.03]]) this.cyl(fg, M$1.black, xm + dx, -0.3 + dy2, sz * 0.081, 0.011, 4e-3, "z", 16);
+        for (const [dx, dy] of [[-0.03, 0.065], [0.03, 0.065], [-0.03, -0.065], [0.03, -0.065], [0, -0.03]]) this.cyl(fg, M$1.black, xm + dx, -0.3 + dy, sz * 0.081, 0.011, 4e-3, "z", 16);
         this.box(fg, M$1.white, xm, -0.28, sz * 0.0803, 0.03, 0.05, 1e-3);
       }
       const fv = this.box(fg, M$1.galv, (T2 + a * 4e-3 + xb) / 2, -0.3, 0, Math.abs(xb - T2 - a * 4e-3), 0.2, 0.024);
@@ -13063,7 +13954,7 @@ class World {
   // ---------- Treibwerk im Schachtkopf ----------
   buildMachine() {
     const s = this.scene;
-    const my = SH_Y, Z = CAR_RZ, bt = SH_Y - 0.14, bb = bt - 0.11;
+    const my = SH_Y, Z2 = CAR_RZ, bt = SH_Y - 0.14, bb = bt - 0.11;
     const tealD = new THREE.MeshStandardMaterial({ color: 2324348, roughness: 0.5 });
     const alu2 = new THREE.MeshStandardMaterial({ color: 13225168, roughness: 0.35, metalness: 0.6 });
     const edel = new THREE.MeshStandardMaterial({ color: 12104358, roughness: 0.25, metalness: 0.8 });
@@ -13092,7 +13983,7 @@ class World {
       const f2 = new THREE.Mesh(new RoundedBoxGeometry(0.252, 0.252, 0.026, 3, 0.06), M$1.teal);
       f2.position.set(SH_X, my, z);
       mg.add(f2);
-      for (const dx of [-0.095, 0.095]) for (const dy2 of [-0.095, 0.095]) this.cyl(mg, M$1.dark, SH_X + dx, my + dy2, z + (z > -0.4 ? 0.014 : -0.014), 0.011, 4e-3, "z", 6);
+      for (const dx of [-0.095, 0.095]) for (const dy of [-0.095, 0.095]) this.cyl(mg, M$1.dark, SH_X + dx, my + dy, z + (z > -0.4 ? 0.014 : -0.014), 0.011, 4e-3, "z", 6);
     }
     for (const z of [-0.34, -0.43]) this.cyl(mg, tealD, SH_X, my, z, 0.13, 0.012, "z", 36);
     this.box(mg, M$1.blue, SH_X, bt + 6e-3, -0.385, 0.23, 0.012, 0.23);
@@ -13136,22 +14027,22 @@ class World {
     sheave.position.set(SH_X, my, 0);
     mg.add(sheave);
     this.rollen.push([sheave, "z", -2 / SHEAVE_R]);
-    this.cyl(sheave, M$1.yellow, 0, 0, Z, SHEAVE_R - 3e-3, 0.092, "z", 40);
+    this.cyl(sheave, M$1.yellow, 0, 0, Z2, SHEAVE_R - 3e-3, 0.092, "z", 40);
     for (let k2 = 0; k2 < 7; k2++) this.cyl(sheave, M$1.dark, 0, 0, RZ$1(k2), SHEAVE_R - 15e-4, 5e-3, "z", 40);
-    for (const dz of [-0.043, 0.043]) this.cyl(sheave, M$1.yellow, 0, 0, Z + dz, SHEAVE_R + 5e-3, 6e-3, "z", 40);
-    this.cyl(sheave, M$1.yellow, 0, 0, Z + 0.052, 0.045, 0.012, "z", 24);
+    for (const dz of [-0.043, 0.043]) this.cyl(sheave, M$1.yellow, 0, 0, Z2 + dz, SHEAVE_R + 5e-3, 6e-3, "z", 40);
+    this.cyl(sheave, M$1.yellow, 0, 0, Z2 + 0.052, 0.045, 0.012, "z", 24);
     for (let i = 0; i < 3; i++) {
       const a = Math.PI / 2 + i * Math.PI * 2 / 3;
-      this.cyl(sheave, M$1.galv, 0.025 * Math.cos(a), 0.025 * Math.sin(a), Z + 0.061, 8e-3, 8e-3, "z", 6);
-      this.cyl(sheave, M$1.dark, 0.075 * Math.cos(a), 0.075 * Math.sin(a), Z + 0.0465, 0.014, 1e-3, "z", 12);
+      this.cyl(sheave, M$1.galv, 0.025 * Math.cos(a), 0.025 * Math.sin(a), Z2 + 0.061, 8e-3, 8e-3, "z", 6);
+      this.cyl(sheave, M$1.dark, 0.075 * Math.cos(a), 0.075 * Math.sin(a), Z2 + 0.0465, 0.014, 1e-3, "z", 12);
     }
     verschmelzen(sheave);
     for (const m of sheave.children) m.userData.einzeln = true;
-    this.box(mg, M$1.galv, 0.579, my - 0.04, Z, 4e-3, 0.18, 0.13);
-    for (const dz of [-0.063, 0.063]) this.box(mg, M$1.galv, 0.589, my - 0.04, Z + dz, 0.02, 0.18, 3e-3);
-    this.box(mg, M$1.galv, 0.841, my - 0.05, Z, 4e-3, 0.13, 0.11);
+    this.box(mg, M$1.galv, 0.579, my - 0.04, Z2, 4e-3, 0.18, 0.13);
+    for (const dz of [-0.063, 0.063]) this.box(mg, M$1.galv, 0.589, my - 0.04, Z2 + dz, 0.02, 0.18, 3e-3);
+    this.box(mg, M$1.galv, 0.841, my - 0.05, Z2, 4e-3, 0.13, 0.11);
     for (const [x, y, w, h] of [[SH_X, my + 0.133, 0.03, 0.012], [SH_X + 0.092, my + 0.096, 0.02, 0.02]]) {
-      this.box(mg, M$1.yellow, x, y, Z, w, h, 0.1);
+      this.box(mg, M$1.yellow, x, y, Z2, w, h, 0.1);
       this.box(mg, M$1.yellow, x, y, -0.29, w, h, 0.05);
     }
     this.box(mg, M$1.galv, 0.61, my - 0.11, -0.287, 0.066, 0.02, 6e-3);
@@ -13162,14 +14053,14 @@ class World {
       mg.add(o);
       this.cyl(mg, M$1.galv, 0.84, TOP - 4e-3, z, 0.022, 8e-3, "y", 16);
     }
-    const kabel = (p, r, c) => {
+    const kabel2 = (p, r, c) => {
       const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(p.map((q) => V3(q[0], q[1], q[2]))), 48, r, 6, false), c < 0 ? gnGe() : new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
       mg.add(m);
     };
-    kabel([[SH_X, my + 0.02, -0.61], [0.76, my + 0.2, -0.6], [0.93, 19.46, -0.3], [0.93, 19.46, 0.3], [0.93, 19.42, 0.62], [0.952, 19.3, 0.88], [0.952, 18.9, 0.92], [0.952, 18.66, 0.93], [0.952, 18.62, 0.955]], 45e-4, 7323450);
-    kabel([[SH_X - 0.05, my + 0.16, -0.52], [0.73, my + 0.24, -0.5], [0.94, 19.45, -0.25], [0.94, 19.45, 0.3], [0.943, 19.4, 0.66], [0.943, 19.28, 0.89], [0.943, 18.9, 0.917], [0.943, 18.66, 0.927], [0.943, 18.62, 0.955]], 4e-3, 10132896);
-    kabel([[SH_X, my + 0.19, -0.36], [0.78, 19.45, -0.3], [0.92, 19.44, -0.1], [0.92, 19.42, 0.58], [0.944, 19.3, 0.88], [0.944, 18.9, 0.93], [0.944, 18.66, 0.932], [0.944, 18.62, 0.955]], 7e-3, 14181418);
-    kabel([[SH_X + 0.05, my + 0.13, -0.34], [SH_X + 0.12, my + 0.1, -0.24], [0.88, my - 0.05, -0.16], [0.89, bt - 0.02, -0.15]], 35e-4, -1);
+    kabel2([[SH_X, my + 0.02, -0.61], [0.76, my + 0.2, -0.6], [0.93, 19.46, -0.3], [0.93, 19.46, 0.3], [0.93, 19.42, 0.62], [0.952, 19.3, 0.88], [0.952, 18.9, 0.92], [0.952, 18.66, 0.93], [0.952, 18.62, 0.955]], 45e-4, 7323450);
+    kabel2([[SH_X - 0.05, my + 0.16, -0.52], [0.73, my + 0.24, -0.5], [0.94, 19.45, -0.25], [0.94, 19.45, 0.3], [0.943, 19.4, 0.66], [0.943, 19.28, 0.89], [0.943, 18.9, 0.917], [0.943, 18.66, 0.927], [0.943, 18.62, 0.955]], 4e-3, 10132896);
+    kabel2([[SH_X, my + 0.19, -0.36], [0.78, 19.45, -0.3], [0.92, 19.44, -0.1], [0.92, 19.42, 0.58], [0.944, 19.3, 0.88], [0.944, 18.9, 0.93], [0.944, 18.66, 0.932], [0.944, 18.62, 0.955]], 7e-3, 14181418);
+    kabel2([[SH_X + 0.05, my + 0.13, -0.34], [SH_X + 0.12, my + 0.1, -0.24], [0.88, my - 0.05, -0.16], [0.89, bt - 0.02, -0.15]], 35e-4, -1);
     verschmelzen(mg);
     this.hit(mg, { label: "Treibwerk", info: () => motorInfo() });
     this.box(s, M$1.blue, ROPE_L - 0.015, TOP - 0.28, CAR_RZ + 0.03, 0.15, 0.06, 0.36);
@@ -13438,7 +14329,7 @@ class World {
     for (const y of [0.07, 0.24]) {
       this.box(res, M$1.galv, 0.071, y, 15e-4, 0.048, 0.075, 3e-3);
       this.box(res, M$1.galv, 0.0485, y, 0.016, 3e-3, 0.075, 0.029);
-      for (const dy2 of [-0.018, 0.018]) this.cyl(res, M$1.dark, 0.083, y + dy2, 32e-4, 6e-3, 1e-3, "z", 12);
+      for (const dy of [-0.018, 0.018]) this.cyl(res, M$1.dark, 0.083, y + dy, 32e-4, 6e-3, 1e-3, "z", 12);
       this.cyl(res, M$1.galv, 0.083, y + 0.018, 45e-4, 55e-4, 3e-3, "z", 6);
     }
     this.cyl(res, std2(12618314, 0.4, 0.6), 0.083, 0.052, 45e-4, 65e-4, 2e-3, "z", 12);
@@ -13579,7 +14470,7 @@ class World {
       p.add(k2);
       this.box(k2, orange, -0.022, 0, 0, 0.012, 0.11, 0.055);
       for (const dz of [-0.026, 0, 0.026]) this.box(k2, orange, 0, 0, dz, 0.056, 0.11, dz ? 4e-3 : 0.012);
-      for (const dy2 of [-0.053, -0.018, 0.018, 0.053]) this.box(k2, orange, 0, dy2, 0, 0.05, 4e-3, 0.052);
+      for (const dy of [-0.053, -0.018, 0.018, 0.053]) this.box(k2, orange, 0, dy, 0, 0.05, 4e-3, 0.052);
     };
     keil(g, HK_X, HK_Y - 0.03, 0.69, 0);
     keil(g, HK_X, HK_Y + 0.01, HK_Z, 0);
@@ -13628,7 +14519,7 @@ class World {
     for (const [z0, z1] of [[-0.5, -0.05], [0.05, 0.35]]) {
       this.box(pg, M$1.galv, 0.709, 1.15, (z0 + z1) / 2, 3e-3, 2, z1 - z0);
       for (const z of [z0, z1]) this.box(pg, M$1.galv, 0.703, 1.15, z, 0.01, 2, 3e-3);
-      for (const z of [z0 + 0.04, z1 - 0.04]) for (const y of [0.5, 1.05, 2]) for (const dy2 of [-0.05, 0, 0.05]) this.box(pg, M$1.dark, 0.709, y + dy2, z, 36e-4, 0.035, 5e-3);
+      for (const z of [z0 + 0.04, z1 - 0.04]) for (const y of [0.5, 1.05, 2]) for (const dy of [-0.05, 0, 0.05]) this.box(pg, M$1.dark, 0.709, y + dy, z, 36e-4, 0.035, 5e-3);
     }
     for (const x of [CX - 0.7, CX + 0.67]) {
       this.cyl(pg, M$1.teal, x, 0.046, 0, 0.058, 0.06, "y", 14);
@@ -13642,9 +14533,9 @@ class World {
     verschmelzen(pg);
     const PY2 = 0.3, PZ2 = 0.1, XA = GB_X - 0.031, PX2 = 0.691;
     this.box(s, M$1.blue, PX2, PY2, 0.045, 8e-3, 0.16, 0.19);
-    for (const dy2 of [-0.045, 0.045]) {
-      this.box(s, M$1.galv, PX2 - 0.015, PY2 + dy2, 0.055, 0.018, 0.04, 0.03);
-      this.cyl(s, M$1.galv, PX2 - 0.027, PY2 + dy2, 0.061, 9e-3, 8e-3, "x", 6);
+    for (const dy of [-0.045, 0.045]) {
+      this.box(s, M$1.galv, PX2 - 0.015, PY2 + dy, 0.055, 0.018, 0.04, 0.03);
+      this.cyl(s, M$1.galv, PX2 - 0.027, PY2 + dy, 0.061, 9e-3, 8e-3, "x", 6);
     }
     this.box(s, M$1.blue, (PX2 + 4e-3 + XA + 6e-3) / 2, PY2, PZ2, PX2 - 2e-3 - XA, 0.07, 0.06);
     this.cyl(s, M$1.galv, PX2 + 8e-3, PY2, PZ2, 0.016, 8e-3, "x", 6);
@@ -13919,14 +14810,13 @@ class World {
     if (h && !h.aus && jetzt - h.t0 >= (h.von === "kabine" ? 5e3 : 3e3)) {
       h.aus = true;
       const r = s.notrufTaster(h.von);
-      this.act.toast(r === "gefiltert" ? "Kein Notruf: Die Kabine steht mit ganz offener Tür in der Haltestelle (Notruffilter, man kann aussteigen)." : r === "tot" ? "Keine Reaktion: Die Sprechstelle hat keine Spannung." : r === "laeuft" ? "Der Notruf läuft schon." : "Notruf abgesetzt: Das gelbe Symbol leuchtet, die Sprechstelle wählt die Notrufzentrale …");
+      this.act.toast(notrufMeldung(r));
       if (r === "wahl") klingeln();
     }
     const nr = s.notruf;
     if (nr.phase !== n.phase || nr.versuch !== n.versuch) {
       if (nr.phase === "spricht" && n.phase !== "spricht") {
-        const wo2 = nr.von === "dach" ? "vom Fahrkorbdach" : nr.von === "grube" ? "aus der Schachtgrube" : "";
-        const text2 = wo2 ? `Alhamdan Notrufzentrale, guten Tag. Wir sehen einen Notruf ${wo2}, Aufzug Alhamdan-Haus. Ist das ein Probenotruf? Danke, die Prüfung ist eingetragen.` : "Alhamdan Notrufzentrale, guten Tag. Wir haben Ihren Notruf erhalten. Bitte bleiben Sie ruhig in der Kabine, ein Techniker ist unterwegs.";
+        const text2 = zentraleText(nr.von);
         this.act.toast(`Grünes Symbol: Sprechverbindung. Zentrale: „${text2.slice(text2.indexOf(". ") + 2)}“`);
         if (!stumm && "speechSynthesis" in window) {
           const u = new SpeechSynthesisUtterance(text2);
@@ -14008,181 +14898,6 @@ class World {
     this.fstTex.needsUpdate = true;
   }
 }
-const wo = (d, e) => (e === "a" ? d.ea : d.eb) ?? { an: e === "a" ? d.a : d.b, steckt: true };
-const setze = (d, e, x) => {
-  if (e === "a") d.ea = x;
-  else d.eb = x;
-};
-const verlegt = (d, e) => {
-  const x = wo(d, e);
-  return !x.steckt || x.an !== (e === "a" ? d.a : d.b);
-};
-const anKlemme = (w, k2) => w.schrank.draehte.flatMap((d) => ["a", "b"].filter((e) => wo(d, e).an === k2).map((e) => ({ d, e })));
-const heimNetz = (s, k2) => {
-  var _a3;
-  const x = (_a3 = klemme$1(k2)) == null ? void 0 : _a3.k;
-  return !x ? void 0 : x.sk === void 0 || x.sk === "N" ? x.netz : SK_NETZ(x.sk === "" ? 0 : s.idx(x.sk) + 1);
-};
-const punkt = (n) => n === "L1.F4" ? 0 : n.startsWith("SK.") ? +n.slice(3) : -1;
-const FOLGE = {
-  "L1.F4": ["Z1", { G1: "L1.F4", "F4.1": "L1.F4", K7: "L.K7", K1000: "L.K1000", S101: "L.S101", S140: "L.S140", S141: "L.S141" }],
-  "N.F4": ["Z1", { G1: "N.F4", A1: "N.K", "A7.1": "L.K7", "A7.2": "L.K7", K140: "L.S140", K141: "L.S141" }],
-  "DC.G1": ["G1", { A1: "DC.G1" }],
-  "GND.G1": ["G1", { A1: "GND.G1" }],
-  "L.Lo": ["Q1", { K1000: "L.F4V", F5: "L.F5", F110: "L1.FU" }],
-  // F110 ohne Spannung: K1002 und K1000.1 ziehen nicht an
-  "N.USV": ["A1000", { K1000: "N.F4V", "X31.1": "N.X31", K1002: "L1.FU" }],
-  "L.F1002": ["F1002", { Q1: "L.Lo" }]
-};
-const LEITER = ["L", "SK", "DC", "MOT"], RUECK = ["N", "PE", "GND"];
-const SCHUTZ = [
-  [/^(SK\.|L\.(K1F|XO3)$)/, "F4.1", (s) => {
-    s.glied("F4.1").closed = false;
-  }],
-  [/^L\.(F21|K10)$/, "F21", (s) => {
-    s.f21 = false;
-  }],
-  [/^L\.F5$/, "F5", (s) => {
-    s.sich.F5 = false;
-  }],
-  [/^L\.F1000$/, "F1000.1", (s) => {
-    s.sich["F1000.1"] = false;
-  }],
-  [/^(L1\.F4|L\.(F4H|K7|K1000|S140|S141|S101))$/, "F4", (s) => {
-    s.sich.F4 = false;
-  }],
-  [/^L\.(F1001|Q1N|S1000)$/, "F1001", (s) => {
-    s.sich.F1001 = false;
-  }],
-  [/^L\.(F1002|Lo|F4V)$/, "F1002", (s) => {
-    s.sich.F1002 = false;
-  }]
-];
-let kurzschluss = [];
-function auswerten(w, s) {
-  var _a3;
-  const ds = w.schrank.draehte, uf = /* @__PURE__ */ new Map();
-  const find = (x) => {
-    const p = uf.get(x);
-    if (p === void 0 || p === x) return x;
-    const r = find(p);
-    uf.set(x, r);
-    return r;
-  };
-  const geraete = /* @__PURE__ */ new Map(), heim = /* @__PURE__ */ new Map();
-  ds.forEach((d, i) => {
-    if (!d.netz) return;
-    const n = d.netz, knoten = (e) => {
-      const k2 = wo(d, e).an;
-      if (klemme$1(k2)) {
-        const h = heimNetz(s, k2);
-        if (h) heim.set(k2, h);
-        return k2;
-      }
-      const g = k2 === "raus" ? d.art === "feld" ? `raus#${i}` : `raus@${n}` : `${k2}@${n}`;
-      let a = geraete.get(n);
-      if (!a) geraete.set(n, a = /* @__PURE__ */ new Set());
-      a.add(g);
-      heim.set(g, n);
-      return g;
-    };
-    const A = knoten("a"), B2 = knoten("b");
-    if (wo(d, "a").steckt && wo(d, "b").steckt) uf.set(find(A), find(B2));
-  });
-  for (const k2 of heim.keys()) if (((_a3 = klemme$1(k2)) == null ? void 0 : _a3.k.art) === "PE") uf.set(find(k2), find("Tragschiene"));
-  const offen = /* @__PURE__ */ new Set(), ab = /* @__PURE__ */ new Set(), drahtBr = [], tot = /* @__PURE__ */ new Set(), fiel = [];
-  for (const [n, gs] of geraete) {
-    if (new Set([...gs].map(find)).size < 2) continue;
-    const p = punkt(n);
-    if (p > 0) offen.add(p);
-    else if (FOLGE[n]) {
-      const [q, folge] = FOLGE[n], r = find(`${q}@${n}`);
-      for (const [k2, z] of Object.entries(folge)) if (find(klemme$1(k2) ? k2 : `${k2}@${n}`) !== r) ab.add(z);
-    } else ab.add(n);
-    if (p > 0) {
-      const g = s.chain[p - 1].bmk === "TKC" ? "A1" : s.chain[p - 1].bmk, f2 = ds.findIndex((d) => d.netz === n && d.art === "feld");
-      const u = gs.has(`${g}@${n}`) ? `${g}@${n}` : f2 >= 0 ? `raus#${f2}` : void 0;
-      if (u) {
-        for (const [k2, h] of heim) if (h === n && klemme$1(k2) && find(k2) !== find(u)) tot.add(k2);
-      }
-    }
-  }
-  const gruppen = /* @__PURE__ */ new Map();
-  for (const [x, n] of heim) {
-    const r = find(x);
-    let a = gruppen.get(r);
-    if (!a) gruppen.set(r, a = /* @__PURE__ */ new Set());
-    a.add(n);
-  }
-  kurzschluss = [];
-  for (const g of gruppen.values()) if (g.size > 1) {
-    const ns = [...g], ps = ns.map(punkt).filter((p) => p >= 0), art = (n) => {
-      var _a4;
-      return ((_a4 = NETZE.get(n)) == null ? void 0 : _a4.art) ?? "";
-    };
-    for (let i = 1; i < ps.length; i++) drahtBr.push([ps[0], ps[i]]);
-    if (!ns.some((n) => RUECK.includes(art(n))) || !ns.some((n) => LEITER.includes(art(n)))) continue;
-    for (const n of ns.filter((n2) => LEITER.includes(art(n2)))) {
-      const sch2 = SCHUTZ.find(([re]) => re.test(n));
-      if (sch2) {
-        kurzschluss.push(sch2[2]);
-        if (!fiel.includes(sch2[1])) fiel.push(sch2[1]);
-      } else ab.add(n);
-    }
-  }
-  for (const f2 of kurzschluss) f2(s);
-  s.offen = offen;
-  s.ab = ab;
-  s.drahtBr = drahtBr;
-  w.schrank.tot = tot;
-  s.adernLos = ds.reduce((a, d) => a + (verlegt(d, "a") || verlegt(d, "b") ? 1 : 0), 0);
-  return fiel;
-}
-const bild = (s) => ({ offen: new Set(s.offen), kurz: kurzschluss.length, br: s.drahtBr.length, L: s.live(), on: s.on(), licht: s.carLight(), schacht: s.schachtLicht(), tuer: s.antrieb(), fahrt: s.antriebOk(), usv: s.usvOut(), usvEin: s.usvIn(), netz: s.k1002() });
-const unterschied = (s, v, n) => {
-  var _a3;
-  const t2 = [], z = s.chain.length;
-  if (v.on !== n.on) t2.push(n.on ? "Die Steuerung hat wieder Spannung." : "Die Steuerung hat keine Spannung mehr: FST dunkel, Sicherheitskreis ohne Spannung.");
-  else {
-    const weg2 = n.L.findIndex((x, i) => v.L[i] && !x), neu = n.L.findIndex((x, i) => !v.L[i] && x), p = [...n.offen].find((q) => !v.offen.has(q));
-    if (p !== void 0 && n.L.some((x, i) => v.L[i] && !x)) t2.push(`Sicherheitskreis unterbrochen zwischen ${s.chain[p - 1].bmk} und ${((_a3 = s.chain[p]) == null ? void 0 : _a3.bmk) ?? "K14/FST"}${n.L[z] ? "" : ", der Aufzug bleibt stehen"}.`);
-    else if (weg2 >= 0) t2.push(`Sicherheitskreis unterbrochen: ab ${s.pointName(weg2)} keine Spannung mehr${n.L[z] ? "" : ", der Aufzug bleibt stehen"}.`);
-    if (neu >= 0) t2.push(s.drahtBr.length ? `Sicherheitskreis überbrückt: ab ${s.pointName(neu)} wieder Spannung. Achtung, damit ist ein Schutzkontakt außer Kraft!` : `Sicherheitskreis ab ${s.pointName(neu)} wieder unter Spannung.`);
-  }
-  const b = s.drahtBr.at(-1);
-  if (b && n.br > v.br) t2.push(`Die Ader verbindet zwei Punkte des Sicherheitskreises (${s.pointName(Math.min(...b))} und ${s.pointName(Math.max(...b))}): alles dazwischen ist überbrückt und schützt nicht mehr. Lebensgefährlich!`);
-  if (v.licht !== n.licht) t2.push(n.licht ? "Fahrkorblicht wieder an." : "Fahrkorblicht aus. Die FST nimmt keine Rufe mehr an (Fernabschaltung).");
-  if (v.schacht !== n.schacht) t2.push(n.schacht ? "Schachtlicht wieder an." : "Schachtlicht aus.");
-  if (v.tuer !== n.tuer) t2.push(n.tuer ? "Die Türantriebe haben wieder Spannung." : "Die Türantriebe haben keine Spannung mehr: die Türen bewegen sich nicht.");
-  if (v.fahrt !== n.fahrt) t2.push(n.fahrt ? "Antrieb wieder vollständig angeschlossen." : "Antrieb unvollständig (Umrichter, Motor, Bremse oder Verbindung zum Fahrkorb): der Aufzug kann nicht fahren.");
-  if (v.kurz && !n.kurz) t2.push("Kurzschluss beseitigt. Die ausgelöste Sicherung jetzt von Hand wieder einschalten.");
-  if (v.on === n.on && v.netz !== n.netz) t2.push(n.netz ? "K1002 zieht wieder an: der Umrichter hat Netz." : "K1002 fällt ab: der Umrichter hat kein Netz mehr, Normalfahrt ist nicht möglich.");
-  if (v.usvEin !== n.usvEin) t2.push(n.usvEin ? "Die USV hat wieder Netz." : "Die USV hat kein Netz mehr und läuft auf Akku.");
-  if (v.usv !== n.usv) t2.push(n.usv ? "Die USV liefert wieder Strom." : "Der USV-Ausgang hat keine Spannung mehr.");
-  return t2;
-};
-function aendern(w, s, d, e, x) {
-  var _a3;
-  const vor = bild(s);
-  if (d.art === "kamm" && !x.steckt) {
-    setze(d, "a", { ...wo(d, "a"), steckt: false });
-    setze(d, "b", { ...wo(d, "b"), steckt: false });
-  } else if (d.art === "kamm") {
-    const l = (_a3 = klemme$1(x.an)) == null ? void 0 : _a3.l, i = l ? l.k.findIndex((k2) => `${l.id}.${k2.nr}` === x.an) : -1;
-    const j = !l ? -1 : i + 1 < l.k.length ? i + 1 : i - 1, nb = l && j >= 0 ? `${l.id}.${l.k[j].nr}` : x.an;
-    setze(d, "a", { an: j < i ? nb : x.an, steckt: x.steckt });
-    setze(d, "b", { an: j < i ? x.an : nb, steckt: x.steckt });
-  } else setze(d, e, x);
-  w.schrank.neu([d]);
-  const fiel = auswerten(w, s), t2 = unterschied(s, vor, bild(s));
-  if (fiel.length) t2.unshift(`Kurzschluss! ${fiel.join(", ")} hat ausgelöst.`);
-  if (!t2.length && !verlegt(d, e)) t2.push(d.art === "kamm" ? "Steckbrücke wieder richtig gesteckt." : "Ader wieder richtig angeklemmt.");
-  if (!t2.length) {
-    const n = d.netz ? NETZE.get(d.netz) : void 0;
-    t2.push(!n ? "Meldeleitung: die Steuerung bekommt dieses Signal nicht mehr (oder wieder)." : n.art === "PE" ? "Schutzleiter: die Anlage läuft weiter, aber bei einem Isolationsfehler stünde das Gehäuse unter Spannung. Lebensgefährlich!" : "Im Moment keine Wirkung: es fällt erst auf, wenn dieser Abzweig gebraucht wird.");
-  }
-  return t2.join(" ");
-}
 const R = 0.22, STEP = 0.36;
 const HOEHE$1 = [1.8, 1.15, 0.45], AUGE = [1.7, 1, 0.28];
 class Player {
@@ -14240,14 +14955,14 @@ class Player {
     return this.haltung > 0;
   }
   /** Umsehen um dx/dy Pixel (Maus oder Finger); beim Zoomen entsprechend feiner */
-  look(dx, dy2, k2) {
+  look(dx, dy, k2) {
     k2 *= this.cam.fov / 70;
     if (this.free) {
       this.freeYaw -= dx * k2;
-      this.freePitch = clampPitch(this.freePitch - dy2 * k2);
+      this.freePitch = clampPitch(this.freePitch - dy * k2);
     } else {
       this.yaw -= dx * k2;
-      this.pitch = clampPitch(this.pitch - dy2 * k2);
+      this.pitch = clampPitch(this.pitch - dy * k2);
     }
   }
   eye() {
@@ -14412,10 +15127,23 @@ class Player {
 }
 const clampPitch = (p) => Math.max(-1.5, Math.min(1.5, p));
 const RX = 0.94, RZ = 0.915, R_IN = 3e-3, R_OUT = 0.012;
+const ist = (k2, bmk) => {
+  const b = bmk === "USV2" ? "A1000" : key(bmk);
+  return k2 === b || LEISTE.has(b) && k2.startsWith(b + ".");
+};
+const name = (k2) => k2 === "HV" ? "Hausverteilung" : k2.startsWith("raus") ? "Kabeleinführung" : "-" + k2;
 class Stromweg3D {
   // Adern im Fahrkorb: hängen an der Kabine, beim Fahren kein Neuaufbau
   constructor(world2, box2) {
-    __publicField(this, "netz", null);
+    __publicField(this, "fest", null);
+    __publicField(this, "schwebt", null);
+    __publicField(this, "alle", []);
+    __publicField(this, "stand", "");
+    __publicField(this, "draht", /* @__PURE__ */ new Map());
+    __publicField(this, "nr", -1);
+    __publicField(this, "zuletzt", 0);
+    __publicField(this, "suche", /* @__PURE__ */ new WeakMap());
+    // Polygonzüge mit Hüllkugel: die meisten liegen weit neben dem Strahl
     __publicField(this, "group", new THREE.Group());
     __publicField(this, "mats", {
       live: new THREE.MeshBasicMaterial({ color: 16765500, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false }),
@@ -14441,14 +15169,84 @@ class Stromweg3D {
     const kk = key(k2);
     return [...NETZE.keys()].filter((n) => enden(n).includes(kk));
   }
-  zeige(n) {
-    this.netz = n;
-    this.sig = this.sigK = "";
-    if (!n) {
-      this.clear();
-      this.clear(this.korbGrp);
-      this.box.classList.add("hidden");
+  get an() {
+    return !!(this.schwebt ?? this.fest);
+  }
+  /** alle Adern mit ihrem Verlauf; neu nur, wenn sich die Kabine bewegt hat */
+  adern() {
+    var _a3, _b2;
+    const stand = this.world.sim.carY.toFixed(1) + this.world.korb.lage();
+    if (stand === this.stand) return this.alle;
+    this.stand = stand;
+    const S2 = this.world.schrank.obj, out = [], knoten = /* @__PURE__ */ new Map();
+    this.world.schrank.draehte.forEach((d, i) => {
+      const [a, b] = [d.a, d.b].map((x) => x === "raus" ? `raus#${i}` : x), net2 = d.netz ?? "";
+      let pts = this.draht.get(d);
+      if (!pts) this.draht.set(d, pts = d.pts.map((p) => ({ p: S2.localToWorld(p.clone()), r: R_IN })));
+      out.push({ nr: out.length, net: net2, a, b, linien: [pts], pin: d.pin });
+      if (net2) knoten.set(net2, [...knoten.get(net2) ?? [], a, b]);
+    });
+    this.world.car.updateWorldMatrix(true, false);
+    for (const n of NETZE.keys()) {
+      const da = knoten.get(n) ?? [], zone2 = (k2) => {
+        var _a4;
+        return (_a4 = this.world.anker.get(k2)) == null ? void 0 : _a4[0].zone;
+      };
+      const feld2 = enden(n).filter((k2) => zone2(k2) && zone2(k2) !== "cab" && !da.includes(k2)), raus = da.filter((k2) => k2.startsWith("raus"));
+      for (const k2 of feld2) for (const von of raus.length ? raus : [da[0] ?? feld2[0]]) if (k2 !== von) out.push({
+        nr: out.length,
+        net: n,
+        a: von,
+        b: k2,
+        kabel: von.startsWith("raus"),
+        linien: [this.weg(von, k2, zone2(k2) !== "korb")],
+        korb: zone2(k2) === "korb" ? (_a3 = this.world.korb.adern.get(n)) == null ? void 0 : _a3.map((w) => w.map((p) => this.world.car.localToWorld(p.clone()))) : void 0
+      });
+      for (const k2 of new Set(da)) if (((_b2 = klemme$1(k2)) == null ? void 0 : _b2.k.art) === "PE") out.push({ nr: out.length, net: n, a: "X1", b: k2, kabel: true, linien: [] });
     }
+    return this.alle = out;
+  }
+  naechste(ray2, adern, max, tol) {
+    const s = new THREE.Vector3(), q = new THREE.Vector3();
+    let best = null, min = 1;
+    const rand = tol(max);
+    for (const a of adern) {
+      let zuege = this.suche.get(a);
+      if (!zuege) this.suche.set(a, zuege = [...a.linien.map((l) => l.map((x) => x.p)), ...a.korb ?? []].map((l) => [l, new THREE.Sphere().setFromPoints(l)]));
+      for (const [l, kugel] of zuege) {
+        if (ray2.distanceSqToPoint(kugel.center) > (kugel.radius + rand) ** 2) continue;
+        for (let i = 1; i < l.length; i++) {
+          const d2 = ray2.distanceSqToSegment(l[i - 1], l[i], s, q), t2 = s.distanceTo(ray2.origin);
+          if (t2 > max) continue;
+          const m = d2 / tol(t2) ** 2;
+          if (m < min) {
+            min = m;
+            best = a;
+          }
+        }
+      }
+    }
+    return best;
+  }
+  /** worauf zeigt der Strahl: die nächste Ader, sonst am angezielten Gerät seine nächstliegende. Ohne Strahl: nichts */
+  zeigt(ray2, weit = 0, ziel = null) {
+    if (!ray2) {
+      this.schwebt = null;
+      return;
+    }
+    const max = weit + 0.2;
+    this.schwebt = this.naechste(ray2, this.adern(), max, (t2) => Math.max(6e-3, 0.01 * t2));
+    if (this.schwebt || !ziel) return;
+    const netze = new Set(this.netzeVon(ziel.obj, ziel.hit));
+    if (netze.size) this.schwebt = this.naechste(ray2, this.adern().filter((a) => netze.has(a.net)), max, () => 10);
+  }
+  /** Klick: die Ader unter dem Zeiger festhalten, ins Leere löst sie */
+  halte() {
+    this.fest = this.schwebt;
+    return !!this.fest;
+  }
+  aus() {
+    this.fest = this.schwebt = null;
   }
   clear(g = this.group) {
     for (const c of [...g.children]) {
@@ -14457,10 +15255,24 @@ class Stromweg3D {
     }
   }
   update(t2) {
-    if (!this.netz) return;
-    const s = this.world.sim, L = liveNetze(s), sp = spur(s, this.netz);
-    const sigK = [...sp.netze].map((n) => L.has(n) ? 1 : 0).join("") + sp.live + this.world.korb.lage(), sig = sigK + s.carY.toFixed(2);
+    const d = this.schwebt ?? this.fest;
+    if (!d) {
+      if (this.sig) {
+        this.clear();
+        this.clear(this.korbGrp);
+        this.box.classList.add("hidden");
+        this.sig = this.sigK = "";
+        this.nr = -1;
+      }
+      return;
+    }
     this.mats.live.opacity = 0.65 + 0.3 * Math.sin(t2 * 6);
+    if (d.nr === this.nr && t2 - this.zuletzt < 0.15) return;
+    this.nr = d.nr;
+    this.zuletzt = t2;
+    const s = this.world.sim, L = liveNetze(s), adern = this.adern(), a = adern[d.nr], w = this.wegVon(a, adern);
+    const imKorb = new Set(w.teile.filter((x) => x.korb).map((x) => x.net));
+    const sigK = a.nr + ":" + w.teile.map((x) => x.nr + (L.has(x.net) ? "+" : "-")).join() + w.netze.join() + this.world.korb.lage(), sig = sigK + this.stand;
     if (sig === this.sig) return;
     const neuK = sigK !== this.sigK;
     this.sig = sig;
@@ -14468,21 +15280,19 @@ class Stromweg3D {
     this.clear();
     if (neuK) this.clear(this.korbGrp);
     const leer = () => ({ live: [], plan: [], pe: [] }), geo = leer(), geoK = leer();
-    for (const n of sp.netze) {
-      const art = NETZE.get(n).art, m = art === "PE" ? "pe" : L.has(n) ? "live" : "plan", dick = n === this.netz ? 1.7 : 1;
-      const ks = enden(n).filter((k2) => this.world.anker.has(k2)), zone2 = (k2) => this.world.anker.get(k2)[0].zone, cab = (k2) => zone2(k2) === "cab";
-      const nk = ks.filter((k2) => zone2(k2) !== "korb"), kk = ks.filter((k2) => zone2(k2) === "korb");
-      const S2 = this.world.schrank.obj, korb = this.world.korb.adern.get(n);
-      for (const w of this.world.schrank.adern.get(n) ?? []) this.linie(w.map((p) => ({ p: S2.localToWorld(p.clone()), r: R_IN })), dick, geo[m]);
-      for (let i = 1; i < nk.length; i++) if (!cab(nk[0]) || !cab(nk[i])) this.linie(this.weg(nk[0], nk[i], true), dick, geo[m]);
-      if (kk.length && nk.length) this.linie(this.weg(nk[0], kk[0], false), dick, geo[m]);
-      if (korb) {
-        if (neuK) for (const w of korb) this.linie(w.map((p) => ({ p, r: R_IN })), dick, geoK[m]);
-      } else for (let i = 1; i < kk.length; i++) this.linie(this.weg(kk[0], kk[i], true), dick, geo[m]);
-      for (const k2 of ks) for (const a of this.world.anker.get(k2)) {
-        const p = a.obj.getWorldPosition(new THREE.Vector3()), r = (a.zone === "cab" || a.obj.userData.klein ? R_IN : R_OUT) * 2.6 * dick;
-        geo[m].push(new THREE.SphereGeometry(r, 10, 6).translate(p.x, p.y, p.z));
-      }
+    const mat = (n) => {
+      var _a3;
+      return ((_a3 = NETZE.get(n)) == null ? void 0 : _a3.art) === "PE" ? "pe" : L.has(n) ? "live" : "plan";
+    }, punkte = /* @__PURE__ */ new Map();
+    for (const x of w.teile) {
+      const dick = x.nr === a.nr ? 1.7 : 1;
+      for (const l of x.linien) this.linie(l, dick, geo[mat(x.net)]);
+      for (const k2 of [x.a, x.b]) punkte.set(k2, x.net);
+    }
+    if (neuK) for (const n of imKorb) for (const l of this.world.korb.adern.get(n) ?? []) this.linie(l.map((p) => ({ p, r: R_IN })), 1, geoK[mat(n)]);
+    for (const [k2, n] of punkte) for (const x of this.world.anker.get(k2) ?? []) {
+      const p = x.obj.getWorldPosition(new THREE.Vector3()), r = (x.zone === "cab" || x.obj.userData.klein ? R_IN : R_OUT) * 2.6;
+      geo[mat(n)].push(new THREE.SphereGeometry(r, 10, 6).translate(p.x, p.y, p.z));
     }
     for (const [g, grp] of [[geo, this.group], [geoK, this.korbGrp]]) for (const [m, gs] of Object.entries(g)) if (gs.length) {
       const mesh = new THREE.Mesh(mergeGeometries(gs), this.mats[m]);
@@ -14492,9 +15302,13 @@ class Stromweg3D {
       };
       mesh.frustumCulled = false;
       grp.add(mesh);
-      gs.forEach((g2) => g2.dispose());
+      gs.forEach((g22) => g22.dispose());
     }
-    this.text(s, sp, L);
+    this.text(s, a, w, L);
+  }
+  wegVon(a, adern) {
+    if (a.net) return aderWeg(this.world.sim, a, adern, ist);
+    return { teile: [a], netze: [], ueber: [], quelle: "", ende: a.b, abzweige: [], luecken: [] };
   }
   linie(pts, dick, out) {
     const Y2 = new THREE.Vector3(0, 1, 0);
@@ -14509,7 +15323,7 @@ class Stromweg3D {
   }
   /** Weg von Bauteil a zu Bauteil b; Mehrfach-Anker (Sperrmittel aller Türen, Schachtleuchten) werden in Reihe durchlaufen */
   weg(ka, kb, reihe) {
-    const A = this.world.anker.get(ka), B2 = this.world.anker.get(kb);
+    const A = this.world.anker.get(ka) ?? [{ obj: this.world.schrank.obj, zone: "cab" }], B2 = this.world.anker.get(kb);
     const a = this.byY(A).at(-1), b = this.byY(B2)[0];
     const pa2 = this.hoch(a, ka), pb = this.hoch(b, kb);
     let pts;
@@ -14547,17 +15361,21 @@ class Stromweg3D {
     const hk = [...HK_KORB.map((q) => q.clone().setY(q.y + s.carY)).reverse(), ...haengekabel$1(s.carY).reverse(), ...[...HK_FEST].reverse()];
     return [...hk.map((q) => ({ p: q, r: R_OUT })), V2(xk, 2, zd), ...kanal2(1)];
   }
-  text(s, sp, L) {
-    const n = NETZE.get(this.netz), chips = [`<span class="g q">${sp.quelle}</span>`];
-    sp.weg.forEach((w, i) => {
-      if (i > 0) {
-        const c = VERB.find((v) => v.a === sp.weg[i - 1] && v.b === w && v.bmk === sp.ueber[i - 1]), zu = c ? c.zu(s) : true;
-        chips.push(`<span class="ar ${zu ? "" : "off"}">➜</span><span class="g ${zu ? "on" : "bad"}">${sp.ueber[i - 1]}${zu ? "" : " ✖ offen"}</span>`);
-      }
-      chips.push(`<span class="ar ${L.has(w) ? "" : "off"}">➜</span><span class="g n ${L.has(w) ? "on" : "off"}${w === this.netz ? " sel" : ""}">${NETZE.get(w).name}</span>`);
-    });
-    const e = [...new Set([this.netz, ...sp.unten].map((x) => NETZE.get(x).ende).filter(Boolean))];
-    this.box.innerHTML = `<b>👓 Stromweg: ${n.name}</b> <small>(${n.id})</small><br>${spannung(s, n, L.has(n.id))} · <small>${sp.live ? "Gelb = Strom fließt gerade." : "Spannungslos: grau = Weg laut Plan."} Grün = Schutzleiter. Ins Leere klicken = aus.</small><div class="chips">${chips.join("")}</div>${e.length ? `<b>Endet bei:</b> ${e.join(" · ")}` : ""}`;
+  text(s, a, w, L) {
+    const n = NETZE.get(a.net), wo2 = `<small>${name(a.a)} → ${name(a.b)}</small>`;
+    if (!n) this.box.innerHTML = `<b>👓 Signalader der FST${a.pin ? ` (Pin ${a.pin})` : ""}</b><br>${wo2}<br><small>Nicht in der Netzliste. Ins Leere klicken = aus.</small>`;
+    else {
+      const chips = [`<span class="g q">${w.quelle ? name(w.quelle) : w.netze[0]}</span>`];
+      w.netze.forEach((x, i) => {
+        var _a3;
+        if (i > 0) {
+          const zu = ((_a3 = VERB.find((v) => v.a === w.netze[i - 1] && v.b === x && v.bmk === w.ueber[i - 1])) == null ? void 0 : _a3.zu(s)) ?? true;
+          chips.push(`<span class="ar ${zu ? "" : "off"}">➜</span><span class="g ${zu ? "on" : "bad"}">${w.ueber[i - 1]}${zu ? "" : " ✖ offen"}</span>`);
+        }
+        chips.push(`<span class="ar ${L.has(x) ? "" : "off"}">➜</span><span class="g n ${L.has(x) ? "on" : "off"}${x === a.net ? " sel" : ""}">${NETZE.get(x).name}</span>`);
+      });
+      this.box.innerHTML = `<b>👓 Ader: ${n.name}</b> <small>(${n.id})</small><br>${wo2} · ${spannung(s, n, L.has(n.id))} · <small>${L.has(n.id) ? "Gelb = Strom fließt gerade." : "Spannungslos: grau = Weg laut Plan."} Ins Leere klicken = aus.</small><div class="chips">${chips.join("")}</div><b>Endet bei:</b> ${name(w.ende)}`;
+    }
     this.box.classList.remove("hidden");
   }
   /** Selbstprüfung (DEV): jede Ader braucht im 3D-Modell mindestens zwei Enden */
@@ -14586,7 +15404,23 @@ class Stromweg3D {
       else if (l.feld && !kk.innen && !b.includes("feld")) f2.push(`Klemme ${t2}: Feldader fehlt`);
       else if (((_c = l.br) == null ? void 0 : _c.some((p) => p.includes(kk.nr))) && !b.includes("bruecke")) f2.push(`Klemme ${t2}: Brücke fehlt`);
     }
-    const s = this.world.sim;
+    const adern = this.adern(), s = this.world.sim, kreis = /* @__PURE__ */ new Map();
+    for (const a of adern) {
+      if (!a.net) continue;
+      const w = this.wegVon(a, adern), wer = `Weg ${a.net} ${a.a}–${a.b}`, grad = /* @__PURE__ */ new Map(), q = w.teile[0];
+      for (const x of w.teile) for (const k2 of [x.a, x.b]) grad.set(x.net + "|" + k2, (grad.get(x.net + "|" + k2) ?? 0) + 1);
+      if (w.luecken.length) f2.push(`${wer}: reißt ab in ${w.luecken.join(", ")}`);
+      if (!w.teile.includes(a)) f2.push(wer + ": die Ader selbst fehlt");
+      if (!q || !(ist(q.a, w.quelle) || ist(q.b, w.quelle))) f2.push(`${wer}: beginnt nicht an der Quelle ${w.quelle}`);
+      if ([...grad.values()].some((g) => g > 2)) f2.push(wer + ": verzweigt");
+      if (w.teile.some((x, i) => {
+        const y = w.teile[i + 1];
+        return x.kabel && (y == null ? void 0 : y.kabel) && x.net === y.net && x.b === y.b && w.teile.indexOf(x) > w.teile.indexOf(a);
+      })) f2.push(wer + ": läuft vom Gerät zurück in den Schrank");
+      if (a.net.startsWith("SK.")) kreis.set(a.net, kreis.get(a.net) || w.netze.includes(SK_NETZ(s.chain.length)));
+      if (new Set(w.netze).size !== w.netze.length) f2.push(wer + ": ein Netz zweimal");
+    }
+    for (const [n, bis] of kreis) if (!bis) f2.push(`Weg ${n}: keine Ader führt bis ans Ende des Sicherheitskreises`);
     if (!s.adernLos) {
       auswerten(this.world, s);
       f2.push(...[...s.offen].map((p) => `Adernmodell: Sicherheitskreis SK.${p} zerfällt`), ...[...s.ab].map((n) => `Adernmodell: ${n} zerfällt`));
@@ -14670,13 +15504,13 @@ function baueHand(links) {
   mk(g, new THREE.SphereGeometry(0.02, 12, 8).scale(1, 0.6, 1.3), M.nitril, -0.024 * s, -8e-3, -0.03);
   mk(g, zyl(0.04, 0.037, 0.045, "z", 18).scale(1.13, 0.82, 1), M.strick, 0, 0, 0.015).userData.bund = true;
   mk(g, zyl(0.0412, 0.0412, 8e-3, "z", 18).scale(1.13, 0.82, 1), M.bundRand, 0, 0, 0.026).userData.bund = true;
-  const X = [-0.03, -98e-4, 0.0102, 0.029], Z = [-0.092, -0.095, -0.092, -0.085];
+  const X = [-0.03, -98e-4, 0.0102, 0.029], Z2 = [-0.092, -0.095, -0.092, -0.085];
   const L = [[0.042, 0.026, 0.021], [0.046, 0.029, 0.022], [0.043, 0.027, 0.021], [0.034, 0.021, 0.018]], R2 = [92e-4, 95e-4, 9e-3, 8e-3];
   const f2 = X.map((x, i) => {
     let p22 = g;
     const k2 = [];
     for (let j = 0; j < 3; j++) {
-      const jg = j ? gruppe(p22, 0, 0, -L[i][j - 1]) : gruppe(p22, x * s, 2e-3, Z[i]);
+      const jg = j ? gruppe(p22, 0, 0, -L[i][j - 1]) : gruppe(p22, x * s, 2e-3, Z2[i]);
       mk(jg, kapsel(R2[i] * (1 - 0.07 * j), L[i][j]), M.nitril);
       if (j === 2) mk(jg, new THREE.SphereGeometry(R2[i] * 0.9, 8, 6).scale(1, 0.75, 1.1), M.nitril, 0, -1e-3, -L[i][j] + 2e-3);
       k2.push(jg);
@@ -15155,19 +15989,19 @@ class Koerper {
       this.wechsel = Math.min(1, this.wechsel + dt * 3.2);
       if (vor < 0.5 && this.wechsel >= 0.5) {
         this.aktuell = this.ziel;
-        this.werkzeug.forEach((g2, i) => {
-          g2.visible = i === this.aktuell;
+        this.werkzeug.forEach((g22, i) => {
+          g22.visible = i === this.aktuell;
         });
       }
     }
     if (this.gesteT < 1) this.gesteT = Math.min(1, this.gesteT + dt / DAUER[this.geste]);
     this.sinken += ((z.zoom ? 0.4 : 0) - this.sinken) * k2(10);
-    let dy2 = P.yaw - this.yawAlt;
-    dy2 = Math.atan2(Math.sin(dy2), Math.cos(dy2));
+    let dy = P.yaw - this.yawAlt;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     const dp = P.pitch - this.pitchAlt;
     this.yawAlt = P.yaw;
     this.pitchAlt = P.pitch;
-    this.schwX += (Math.max(-0.05, Math.min(0.05, dy2 * 0.9)) - this.schwX) * k2(9);
+    this.schwX += (Math.max(-0.05, Math.min(0.05, dy * 0.9)) - this.schwX) * k2(9);
     this.schwY += (Math.max(-0.05, Math.min(0.05, -dp * 0.9)) - this.schwY) * k2(9);
     const T2 = this.aktuell, runter = Math.sin(Math.PI * this.wechsel) * 0.3 + this.sinken;
     const bx = Math.sin(P.bobT) * 0.012 * a, by = -Math.abs(Math.cos(P.bobT)) * 0.012 * a + Math.sin(this.t * 1.7) * 3e-3;
@@ -15219,42 +16053,42 @@ class Koerper {
     }
     ellbogen(this.Lk, -0.44 - mit, -0.5 - runter, -0.14);
     if (T2 === 1 && this.meter.alt !== z.anzeige) {
-      const { g: g2, tex: tex2 } = this.meter;
+      const { g: g22, tex: tex2 } = this.meter;
       this.meter.alt = z.anzeige;
-      g2.fillStyle = "#b9c7a6";
-      g2.fillRect(0, 0, 128, 64);
-      g2.fillStyle = "#111";
-      g2.font = "bold 38px monospace";
-      g2.textAlign = "right";
-      g2.fillText(z.anzeige, 110, 46);
-      g2.font = "bold 14px sans-serif";
-      g2.fillText("V~", 124, 18);
-      g2.textAlign = "left";
-      g2.fillText("AUTO", 6, 16);
+      g22.fillStyle = "#b9c7a6";
+      g22.fillRect(0, 0, 128, 64);
+      g22.fillStyle = "#111";
+      g22.font = "bold 38px monospace";
+      g22.textAlign = "right";
+      g22.fillText(z.anzeige, 110, 46);
+      g22.font = "bold 14px sans-serif";
+      g22.fillText("V~", 124, 18);
+      g22.textAlign = "left";
+      g22.fillText("AUTO", 6, 16);
       tex2.needsUpdate = true;
     }
     if (T2 === 5 && this.scan.alt !== z.ziel) {
-      const { g: g2, tex: tex2 } = this.scan;
+      const { g: g22, tex: tex2 } = this.scan;
       this.scan.alt = z.ziel;
-      g2.fillStyle = "#0d2233";
-      g2.fillRect(0, 0, 256, 160);
-      g2.fillStyle = "#3fb8ff";
-      g2.font = "bold 18px sans-serif";
-      g2.fillText("SCANNER", 12, 26);
-      g2.fillRect(12, 34, 232, 2);
-      g2.fillStyle = "#e8f4ff";
-      g2.font = "16px sans-serif";
+      g22.fillStyle = "#0d2233";
+      g22.fillRect(0, 0, 256, 160);
+      g22.fillStyle = "#3fb8ff";
+      g22.font = "bold 18px sans-serif";
+      g22.fillText("SCANNER", 12, 26);
+      g22.fillRect(12, 34, 232, 2);
+      g22.fillStyle = "#e8f4ff";
+      g22.font = "16px sans-serif";
       const w = (z.ziel || "Auf ein Bauteil zielen").split(" ");
       let line = "", y = 62;
       for (const s2 of w) {
-        if (g2.measureText(line + s2).width > 228 && line) {
-          g2.fillText(line, 12, y);
+        if (g22.measureText(line + s2).width > 228 && line) {
+          g22.fillText(line, 12, y);
           y += 22;
           line = "";
         }
         line += s2 + " ";
       }
-      g2.fillText(line, 12, y);
+      g22.fillText(line, 12, y);
       tex2.needsUpdate = true;
     }
     this.leds[0].emissiveIntensity = z.leuchte ? 2.5 : 0;
@@ -15362,7 +16196,7 @@ class VR {
     __publicField(this, "tafelSig", "");
     __publicField(this, "ziele", []);
     // am Oberschenkel: rechts der Dreikant, links die Lampe. Griff dort = nehmen (solange gehalten), loslassen = zurück ans Bein
-    __publicField(this, "dinge", ["dreikant", "lampe"].map((name, i) => ({ name, m: modell(name), seite: i ? -1 : 1, platz: new THREE.Vector3(), hand: null })));
+    __publicField(this, "dinge", ["dreikant", "lampe"].map((name2, i) => ({ name: name2, m: modell(name2), seite: i ? -1 : 1, platz: new THREE.Vector3(), hand: null })));
     // Bildrate: höchste der Brille bis 120 Hz, kommt sie nicht mit (über 10 % Bilder zu spät), eine Stufe tiefer
     __publicField(this, "raten", []);
     __publicField(this, "rateI", 0);
@@ -15985,13 +16819,13 @@ function linie(g, pts, c = "#111", w = 1.5, dash = []) {
   g.setLineDash([]);
 }
 function ader(g, x0, y, x1, art, fremd = false) {
-  const c = FARBE[art] ?? 8947848;
+  const c = FARBE$1[art] ?? 8947848;
   if (c < 0) {
     linie(g, [x0, y, x1, y], "#2f9a3a", 5);
     linie(g, [x0, y, x1, y], "#e8d21a", 5, [6, 6]);
     return;
   }
-  linie(g, [x0, y, x1, y], hex(fremd && art === "L" ? FARBE.fremd : c), 5);
+  linie(g, [x0, y, x1, y], hex(fremd && art === "L" ? FARBE$1.fremd : c), 5);
 }
 function rahmen(g, s, nr, n) {
   g.fillStyle = "#fbfbf7";
@@ -16077,15 +16911,15 @@ function tabellen(titel, bezug, sp, zeilen2, vorspann = "") {
 }
 function wrap(g, s, x, y, w, size, lh) {
   g.font = `${size}px ${SCHRIFT}`;
-  let zeile = "", yy = y + lh / 2;
+  let zeile2 = "", yy = y + lh / 2;
   for (const wort of s.split(" ")) {
-    if (zeile && g.measureText(zeile + " " + wort).width > w) {
-      txt(g, zeile, x, yy, size, { c: "#333" });
-      zeile = wort;
+    if (zeile2 && g.measureText(zeile2 + " " + wort).width > w) {
+      txt(g, zeile2, x, yy, size, { c: "#333" });
+      zeile2 = wort;
       yy += lh;
-    } else zeile = zeile ? zeile + " " + wort : wort;
+    } else zeile2 = zeile2 ? zeile2 + " " + wort : wort;
   }
-  if (zeile) txt(g, zeile, x, yy, size, { c: "#333" });
+  if (zeile2) txt(g, zeile2, x, yy, size, { c: "#333" });
 }
 const kette = new Sim().chain;
 const klemmenVon = /* @__PURE__ */ new Map(), skPunkte = /* @__PURE__ */ new Map();
@@ -16167,7 +17001,7 @@ function deckblatt() {
 function sicherheitskreis() {
   const LED = { FKNHLT: "Fahrkorb-Nothalt", NHLT: "Schacht-Nothalt", TKC: "Drehtür C", TKB: "Türkontakt B", TKA: "Türkontakt A", SPA: "Sperrmittel A", SPB: "Sperrmittel B" };
   return { titel: "Sicherheitskreis (Stromlaufplan)", bezug: "Bezug: Blatt 15–19", zeichne: (g) => {
-    const SPALTEN = 3, PRO = Math.ceil(kette.length / SPALTEN), sw = (XE - X0) / SPALTEN, dy2 = (UNTEN - OBEN - 240) / PRO;
+    const SPALTEN = 3, PRO = Math.ceil(kette.length / SPALTEN), sw = (XE - X0) / SPALTEN, dy = (UNTEN - OBEN - 240) / PRO;
     const punkt2 = (x2, y2, i) => {
       g.fillStyle = "#111";
       g.beginPath();
@@ -16178,17 +17012,17 @@ function sicherheitskreis() {
       if (wo2.length) txt(g, kurz(wo2), x2 + 12, y2 - 1, 12, { c: "#555", w: sw - 80 });
     };
     kette.forEach((gl, i) => {
-      const sx22 = Math.floor(i / PRO), x2 = X0 + 90 + sx22 * sw, y2 = OBEN + 40 + i % PRO * dy2;
+      const sx22 = Math.floor(i / PRO), x2 = X0 + 90 + sx22 * sw, y2 = OBEN + 40 + i % PRO * dy;
       if (i % PRO === 0) {
         if (i === 0) {
           txt(g, "L1a hinter F4 und Z1", x2, y2 - 28, 14, { b: true, a: "center" });
         } else txt(g, `▼ von Spalte ${sx22}`, x2, y2 - 26, 13, { a: "center", c: "#555" });
-        linie(g, [x2, y2 - 16, x2, y2], hex(FARBE.SK), 3);
+        linie(g, [x2, y2 - 16, x2, y2], hex(FARBE$1.SK), 3);
       }
       punkt2(x2, y2, i);
-      const a = y2 + dy2 * 0.28, b = y2 + dy2 * 0.62;
-      linie(g, [x2, y2, x2, a], hex(FARBE.SK), 3);
-      linie(g, [x2, b, x2, y2 + dy2], hex(FARBE.SK), 3);
+      const a = y2 + dy * 0.28, b = y2 + dy * 0.62;
+      linie(g, [x2, y2, x2, a], hex(FARBE$1.SK), 3);
+      linie(g, [x2, b, x2, y2 + dy], hex(FARBE$1.SK), 3);
       linie(g, [x2 - 2, a, x2 + 12, a], "#111", 2);
       linie(g, [x2, b, x2 + 16, a - 6], "#111", 2.5);
       linie(g, [x2 - 8, (a + b) / 2, x2 + 4, (a + b) / 2], "#111", 1, [3, 3]);
@@ -16196,21 +17030,21 @@ function sicherheitskreis() {
       txt(g, gl.name, x2 + 30, a + 22, 13, { w: sw - 130 });
       txt(g, `${gl.ort} · ${gl.blatt}${gl.led ? ` · LED ${gl.led}` : ""}`, x2 + 30, a + 40, 12, { c: "#555", w: sw - 130 });
       if (gl.rueck) {
-        linie(g, [x2 - 40, y2 + 6, x2 - 52, y2 + 6, x2 - 52, y2 + dy2 - 6, x2 - 40, y2 + dy2 - 6], "#1f5fbf", 2, [6, 4]);
-        txt(g, "Rückholung", x2 - 58, y2 + dy2 / 2, 11, { a: "right", c: "#1f5fbf", i: true });
+        linie(g, [x2 - 40, y2 + 6, x2 - 52, y2 + 6, x2 - 52, y2 + dy - 6, x2 - 40, y2 + dy - 6], "#1f5fbf", 2, [6, 4]);
+        txt(g, "Rückholung", x2 - 58, y2 + dy / 2, 11, { a: "right", c: "#1f5fbf", i: true });
       }
-      if (i % PRO === PRO - 1 && i < kette.length - 1) txt(g, `weiter in Spalte ${sx22 + 2} ▶`, x2, y2 + dy2 + 14, 13, { a: "center", c: "#555" });
+      if (i % PRO === PRO - 1 && i < kette.length - 1) txt(g, `weiter in Spalte ${sx22 + 2} ▶`, x2, y2 + dy + 14, 13, { a: "center", c: "#555" });
     });
-    const n = kette.length, sx2 = Math.floor((n - 1) / PRO), x = X0 + 90 + sx2 * sw, y = OBEN + 40 + ((n - 1) % PRO + 1) * dy2;
+    const n = kette.length, sx2 = Math.floor((n - 1) / PRO), x = X0 + 90 + sx2 * sw, y = OBEN + 40 + ((n - 1) % PRO + 1) * dy;
     punkt2(x, y, n);
-    linie(g, [x, y, x, y + 34], hex(FARBE.SK), 3);
+    linie(g, [x, y, x, y + 34], hex(FARBE$1.SK), 3);
     g.strokeStyle = "#111";
     g.lineWidth = 2;
     g.strokeRect(x - 60, y + 34, 120, 40);
     txt(g, "-K14", x, y + 54, 16, { b: true, a: "center" });
     txt(g, "SK geschlossen → FST gibt frei:", x + 75, y + 46, 13, { b: true });
     txt(g, "Fahrschütze K1, K2 · Bremsschütze K7, K7.1", x + 75, y + 64, 13, { c: "#333", w: sw - 120 });
-    linie(g, [x, y + 74, x, y + 100], hex(FARBE.N), 3);
+    linie(g, [x, y + 74, x, y + 100], hex(FARBE$1.N), 3);
     txt(g, "N1 (-X23.19, FST X15.6 / X20.2)", x, y + 114, 13, { a: "center", c: "#1f5fbf", b: true });
     const ly2 = UNTEN - 40;
     txt(g, "Abfrage-LEDs der FST:", X0, ly2, 14, { b: true });
@@ -16416,7 +17250,7 @@ function betriebsmittel() {
 function abfragen() {
   const z = Object.entries(A1SK).sort(([a], [b]) => nat(a, b)).map(([pin, gl]) => {
     var _a3;
-    const i = kette.findIndex((g2) => g2.bmk === gl), g = kette[i];
+    const i = kette.findIndex((g22) => g22.bmk === gl), g = kette[i];
     return [`-A1 ${pin}`, `hinter -${gl} ${(g == null ? void 0 : g.name) ?? ""}`, SK_NETZ(i + 1), kurz((skPunkte.get(gl) ?? []).filter((p) => !p.startsWith("-A1"))), ((_a3 = A1TXT[pin]) == null ? void 0 : _a3[0]) ?? ""];
   });
   return tabellen(
@@ -16701,7 +17535,7 @@ function weiter() {
 }
 let laedt = false;
 const frame = () => new Promise((r) => renderer.xr.isPresenting ? setTimeout(r, 20) : requestAnimationFrame(r));
-async function newLevel(st, isBlind, ab = null) {
+async function newLevel(st, isBlind, ab2 = null) {
   if (laedt) return;
   laedt = true;
   $("laden").classList.remove("hidden");
@@ -16709,7 +17543,7 @@ async function newLevel(st, isBlind, ab = null) {
   await frame();
   await frame();
   try {
-    aufbauen(st, isBlind, ab);
+    aufbauen(st, isBlind, ab2);
     await renderer.compileAsync(world.scene, camera);
     await frame();
   } finally {
@@ -16717,8 +17551,8 @@ async function newLevel(st, isBlind, ab = null) {
     laedt = false;
   }
 }
-function aufbauen(st, isBlind, ab) {
-  ablauf = ab;
+function aufbauen(st, isBlind, ab2) {
+  ablauf = ab2;
   ablaufN = -1;
   pausiert = false;
   fortHtml = "";
@@ -16751,7 +17585,7 @@ function aufbauen(st, isBlind, ab) {
   world.klemmeUse = klemmePanel;
   inHand = null;
   auswerten(world, sim);
-  stromweg == null ? void 0 : stromweg.zeige(null);
+  stromweg == null ? void 0 : stromweg.aus();
   stromweg = new Stromweg3D(world, $("spur3d"));
   world.scene.environment = envMap;
   world.scene.environmentIntensity = 0.35;
@@ -16778,7 +17612,7 @@ function aufbauen(st, isBlind, ab) {
   tenantServed = false;
   tenantT = 0;
   randomT = 40;
-  $("auftrag").innerHTML = st === FREI ? `<b>Freies Spiel</b><br>${st.kunde}` : ab ? `<b>Prüfung ${st.id}: ${st.titel}</b><br>${st.kunde}<br><small>Schaltschrank: Flur Etage 05 (Seite A), neben der Schachttür. Arbeitsbericht neben dem Schrank.</small>` : `<b>Auftrag ${blind ? "(Blind-Modus)" : st.id}</b><br>Kunde: ${st.kunde}<br><small>Schaltschrank: Flur Etage 05 (Seite A), neben der Schachttür. Arbeitsbericht neben dem Schrank.</small>`;
+  $("auftrag").innerHTML = st === FREI ? `<b>Freies Spiel</b><br>${st.kunde}` : ab2 ? `<b>Prüfung ${st.id}: ${st.titel}</b><br>${st.kunde}<br><small>Schaltschrank: Flur Etage 05 (Seite A), neben der Schachttür. Arbeitsbericht neben dem Schrank.</small>` : `<b>Auftrag ${blind ? "(Blind-Modus)" : st.id}</b><br>Kunde: ${st.kunde}<br><small>Schaltschrank: Flur Etage 05 (Seite A), neben der Schachttür. Arbeitsbericht neben dem Schrank.</small>`;
   $("hud").classList.remove("hidden");
   state = "play";
   $("panel").classList.add("hidden");
@@ -16891,15 +17725,15 @@ tpad.addEventListener("pointerdown", (e) => {
 });
 tpad.addEventListener("pointermove", (e) => {
   if (e.pointerId === stickId) {
-    let dx = (e.clientX - sx) / STICK_R, dy2 = (e.clientY - sy) / STICK_R;
-    const l = Math.hypot(dx, dy2);
+    let dx = (e.clientX - sx) / STICK_R, dy = (e.clientY - sy) / STICK_R;
+    const l = Math.hypot(dx, dy);
     if (l > 1) {
       dx /= l;
-      dy2 /= l;
+      dy /= l;
     }
-    knob.style.transform = `translate(${dx * STICK_R}px, ${dy2 * STICK_R}px)`;
+    knob.style.transform = `translate(${dx * STICK_R}px, ${dy * STICK_R}px)`;
     if (l < 0.15) player.stick.set(0, 0);
-    else player.stick.set(dx, -dy2);
+    else player.stick.set(dx, -dy);
   } else if (e.pointerId === lookId) {
     player.look(e.clientX - lx, e.clientY - ly, 6e-3);
     lx = e.clientX;
@@ -17034,7 +17868,7 @@ function setGlasses(on) {
   }
   glasses = on;
   world.brille = on;
-  if (!on) stromweg == null ? void 0 : stromweg.zeige(null);
+  if (!on) stromweg == null ? void 0 : stromweg.aus();
   if (!on && GLASS_TOOLS.includes(tool)) tool = 0;
   $("glasses").classList.toggle("on", on);
   renderTools();
@@ -17107,8 +17941,8 @@ function doorFromShaft(k2) {
   if (!inShaft()) return toast("Von außen nur mit dem Dreikantschlüssel (Werkzeug 4).");
   const d = sim.doors[k2];
   if (d.open < 0.5) return toast(sim.dreikant(k2) ? `Schachttür ${pad(k2)} von innen entriegelt.` : zuText(k2));
-  const dy2 = floorY(k2) - player.pos.y;
-  if (dy2 > -0.5 && dy2 < 1.4) {
+  const dy = floorY(k2) - player.pos.y;
+  if (dy > -0.5 && dy < 1.4) {
     const sgn = sideOf(k2) === "A" ? 1 : -1;
     player.bewege(CX, floorY(k2), sgn * (SZ + WALL + 0.6), sgn > 0 ? Math.PI : 0);
   } else toast("Zu weit weg, um hinauszusteigen.");
@@ -17137,23 +17971,11 @@ function useTool(a = aim()) {
   }
 }
 function stromwegClick(a) {
-  if (!a) {
-    if (stromweg.netz) toast("Stromweg aus.");
-    return stromweg.zeige(null);
-  }
-  const nets = stromweg.netzeVon(a.obj, a.hit);
-  if (!nets.length) return toast("Hier hängt keine Ader aus dem Schaltplan dran. Auf ein Gerät, eine Klemme oder einen Schalter zielen.");
-  if (nets.length === 1) return stromweg.zeige(nets[0]);
-  const dot = (n) => {
-    const c = farbe(n);
-    return c < 0 ? "linear-gradient(90deg,#3a9a3a 50%,#f0d01e 50%)" : `#${c.toString(16).padStart(6, "0")}`;
-  };
-  panel(`<h1>Welche Ader?</h1><p>${a.hit.label}: hier hängen ${nets.length} Adern. Welche soll leuchten?</p><div class="wahl">${nets.map((n) => `<button data-net="${n}"><i style="background:${dot(n)}"></i>${NETZE.get(n).name}</button>`).join("")}</div><button id="x">Abbrechen</button>`);
-  $("x").onclick = closePanel;
-  document.querySelectorAll("[data-net]").forEach((b) => b.onclick = () => {
-    stromweg.zeige(b.dataset.net);
-    closePanel();
-  });
+  const war = stromweg.an;
+  stromweg.zeigt(ray.ray, zielD, a);
+  if (stromweg.halte()) return;
+  if (war) return toast("Stromweg aus.");
+  toast("Auf eine Ader zielen, oder auf ein Gerät, eine Klemme oder einen Schalter aus dem Schaltplan.");
 }
 function klemmePanel(k2) {
   var _a3, _b2;
@@ -17207,10 +18029,10 @@ function klemmePanel(k2) {
   $("x").onclick = closePanel;
   document.querySelectorAll("[data-k]").forEach((b) => b.onclick = knopf[+b.dataset.k][1]);
 }
-function klemmeTaste(ab) {
+function klemmeTaste(ab2) {
   var _a3, _b2;
   const k2 = (_a3 = aim()) == null ? void 0 : _a3.hit.klemme;
-  if (!k2) return toast(ab ? "Q: Fadenkreuz auf eine Reihenklemme richten." : "I: Fadenkreuz auf eine Reihenklemme richten.");
+  if (!k2) return toast(ab2 ? "Q: Fadenkreuz auf eine Reihenklemme richten." : "I: Fadenkreuz auf eine Reihenklemme richten.");
   const es2 = anKlemme(world, k2), los = es2.find(({ d, e }) => !wo(d, e).steckt);
   const tun = (d, e, an, steckt) => {
     klick();
@@ -17218,7 +18040,7 @@ function klemmeTaste(ab) {
     toast(aendern(world, sim, d, e, { an, steckt }));
   };
   const platz = (d, e) => d.art === "kamm" ? wo(d, "a").an : wo(d, e).an;
-  if (ab) {
+  if (ab2) {
     const steckt = es2.filter(({ d, e }) => wo(d, e).steckt), fest = steckt.find(({ d, e }) => wo(d, e).an !== (e === "a" ? d.a : d.b)) ?? steckt[0];
     if (fest) {
       inHand = fest;
@@ -17326,6 +18148,10 @@ function hud(dt) {
   var _a3;
   if ((toastT -= dt) <= 0) $("toast").classList.remove("on");
   const a = state === "play" ? aim() : null;
+  if (state === "play") {
+    if (glasses && tool === 4) stromweg.zeigt(ray.ray, zielD, a);
+    else stromweg.zeigt(null);
+  }
   $("hover").textContent = (a ? a.hit.label : "") + (inHand ? "  ·  Ader in der Hand: Hand oder I an der Zielklemme" : "");
   if (isTouch()) {
     tbtn("zoom").classList.toggle("on", zoom);
@@ -17515,8 +18341,8 @@ function todKamera(dt) {
   const s = sterben;
   if (!s) return;
   s.t += dt;
-  const ab = s.art === "strom" ? 0.7 : 0, dauer = s.art === "kipp" ? 1.1 : s.art === "strom" ? 0.8 : 0.45;
-  const k2 = Math.min(1, Math.max(0, s.t - ab) / dauer), e = k2 * k2;
+  const ab2 = s.art === "strom" ? 0.7 : 0, dauer = s.art === "kipp" ? 1.1 : s.art === "strom" ? 0.8 : 0.45;
+  const k2 = Math.min(1, Math.max(0, s.t - ab2) / dauer), e = k2 * k2;
   if (k2 >= 1 && !s.unten) {
     s.unten = true;
     if (s.art !== "quetsch") {
@@ -17529,7 +18355,7 @@ function todKamera(dt) {
   camera.position.y -= e * fall;
   _te.set(e * (s.art === "sturz" ? 1.15 : s.art === "quetsch" ? -0.35 : 0.3), 0, e * s.seite * (s.art === "quetsch" ? 0.2 : 1.3));
   camera.quaternion.copy(s.quat).multiply(_tq.setFromEuler(_te));
-  if (s.art === "strom" && s.t < ab) shake = Math.max(shake, 0.5);
+  if (s.art === "strom" && s.t < ab2) shake = Math.max(shake, 0.5);
 }
 function death(titel, warum, art = "kipp") {
   if (state !== "play") return;
@@ -17716,7 +18542,7 @@ renderer.setAnimationLoop((now) => {
     camera.rotation.z += (Math.random() - 0.5) * shake * 0.2;
     camera.position.y -= shake * 0.02;
   }
-  koerper == null ? void 0 : koerper.update(dt, { tool, zoom: camera.fov < 45, halten: !!holding, anzeige: meterV, ziel: $("hover").textContent ?? "", leuchte: !!(stromweg == null ? void 0 : stromweg.netz) });
+  koerper == null ? void 0 : koerper.update(dt, { tool, zoom: camera.fov < 45, halten: !!holding, anzeige: meterV, ziel: $("hover").textContent ?? "", leuchte: !!(stromweg == null ? void 0 : stromweg.an) });
   if (sterben && koerper) koerper.body.visible = false;
   const lr = vr.an && vr.strahl(_lr, "lampe") ? _lr : null;
   world.lampe.intensity = (vr.an ? lr : lampeAn) ? 7 : 0;
