@@ -181,8 +181,10 @@ body.touch #flow { top: 56px; font-size: 9px; }
 .ibox-gross { fill: #2b62b8; } .pendel { fill: #f2c200; }
 .schrank { fill: #b9bcbf; stroke: #777; } .platte { fill: #d8dadb; }
 .tableau { fill: #e9eaeb; stroke: #9a9da0; } .warn { fill: #f2c200; stroke: #222; } #labsvg .warnt { font-size: 8px; font-weight: 700; fill: #111; text-anchor: middle; }
-.deckel { fill: #cfd2d4; stroke: #a7abae; cursor: pointer; transition: opacity .2s; } .deckel.kk { fill: #8d9196; } .deckel.offen { opacity: .12; }
-#lab.brille .deckel { opacity: .14; pointer-events: none; } #lab.brille .hkj { opacity: .25; pointer-events: none; }
+.kanal { fill: #c6cbcf; stroke: #8b9197; } .kanal.kk { fill: #a9afb5; }
+#lab.brille .hkj { opacity: .25; pointer-events: none; }
+/* Taste „Verdrahtung ausblenden“: alle Adern weg, der Weg unter der Brille (eigene Ebene) bleibt */
+#lab.ohne-adern :is(#wires, .kk-a, .nr-a) { display: none; } #lab.ohne-adern .nr-hit { pointer-events: none; }
 #lab.brille #labsvg { box-shadow: inset 0 0 80px rgba(63,208,255,.35); }
 
 /* Adern */
@@ -261,11 +263,9 @@ body.touch #flow { top: 56px; font-size: 9px; }
 .kk-kl { fill: #c4c7c2; stroke: #555; stroke-width: .6; } .kk-kl.blau { fill: #4d8ae0; } .kk-kl.pe { fill: #6cb45a; } .kk-end { fill: #777; }
 .kk-k5 { fill: #2456b0; } .kk-nt { fill: #232323; } .kk-ta { fill: #222; } .kk-rel { fill: #151515; }
 .kk-st { fill: #3fae6c; stroke: #0d3; stroke-width: .5; } .kk-st.orange { fill: #e8761e; } .kk-st.hebel { fill: #b6b9b5; } .kk-st.stift, .kk-st.header { fill: #e8e8e2; }
-.kk-mantel { fill: none; stroke: #2b2d31; stroke-linejoin: round; opacity: .75; pointer-events: none; }
+.kk-mantel { fill: none; stroke: #2b2d31; stroke-linejoin: round; opacity: .6; pointer-events: none; }
 .kk-a { fill: none; stroke-width: 2; stroke-linecap: round; pointer-events: none; } .kk-a.bahn { stroke-width: 1; opacity: .7; } .kk-a.gnye { stroke: #2f9a45; stroke-dasharray: 5 5; }
 .kk-kanal { fill: #b9bfc4; stroke: #6f777e; stroke-width: 1.5; } .kk-schlitz { fill: none; stroke: #6f777e; stroke-width: 7; stroke-dasharray: 3 7; pointer-events: none; }
-.kk-hit { fill: none; stroke: transparent; stroke-width: 7; pointer-events: stroke; cursor: pointer; }
-.kk-stift { fill: #ddd; stroke: #333; stroke-width: .8; cursor: pointer; }
 .kk-bild text { font: 700 8px 'Segoe UI', Arial, sans-serif; fill: #111; text-anchor: middle; pointer-events: none; }
 .kk-bild text.kk-nr { font-size: 7px; } .kk-bild text.kk-pin { font-size: 5.5px; fill: #fff; } .kk-bild text.kk-bez.w, .kk-bild text.kk-gross { fill: #fff; } .kk-bild text.kk-gross { font-size: 14px; } .kk-bild text.kk-kabel { font-size: 12px; fill: #fff; }
 .kk-bild svg.spur .kk-a { opacity: .15; } .kk-bild svg.spur .kk-mantel { opacity: .35; }
